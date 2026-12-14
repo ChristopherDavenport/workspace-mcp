@@ -16,6 +16,7 @@ func TestReadingToolsNameReadRootsOnlyWhenTheWorkspaceHasThem(t *testing.T) {
 		name string
 		desc func(*Files) string
 	}{
+		{"read", func(f *Files) string { return Read(f).Description() }},
 		{"glob", func(f *Files) string { return Glob(f).Description() }},
 		{"grep", func(f *Files) string { return Grep(f).Description() }},
 		{"ls", func(f *Files) string { return LS(f).Description() }},
