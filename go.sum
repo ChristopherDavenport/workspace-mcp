@@ -6,6 +6,8 @@ github.com/ChristopherDavenport/agentturn v0.0.46 h1:g+UbkuX79LKKVsPodVAWu8nQ0av
 github.com/ChristopherDavenport/agentturn v0.0.46/go.mod h1:jzJ+hd3YT+x5KEov+oRAcRgaeIgf7QUwSOqtHhOL758=
 github.com/ChristopherDavenport/agentworkspace v0.0.15 h1:39J/sS6twazg3WBgQDDTPfT7tddXwbS0EdTj7lqWhTs=
 github.com/ChristopherDavenport/agentworkspace v0.0.15/go.mod h1:SvUSPNOIoOBhmtDKnGn1QBdgaDXTUwutX49JKjIkpQs=
+github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.15 h1:D7b4cZP3jQjLquW/t5JmuyEJ2J/MVxljOsxwLxk7L2g=
+github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.15/go.mod h1:+ECq2L0chMVkFFRDXLanGRzRFDlZjJF/PTbJ1COJv7I=
 github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.15 h1:FW0JkXEdNNtp7U2uhN8N52MPS5oC/njAmCMiT8wZaTM=
 github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.15/go.mod h1:I2j7B1g0D5iUp7hBD36r7xIBgMsZvt1Mh1BRmD+5B5A=
 github.com/ChristopherDavenport/openresponses v0.0.24 h1:7rdkP3uEriydIcuXe7iMpn0d7QzYo03c4W9KKuei8q0=

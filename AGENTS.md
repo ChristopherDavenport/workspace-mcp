@@ -11,7 +11,8 @@ until it is switched to this one.
 
 - Module path: `github.com/ChristopherDavenport/workspace-mcp`. Go 1.26.
 - One module, no nested modules yet. The root package is `tools`.
-- The module depends on `agenttool`, `agentworkspace`, `agentpolicy` and
+- The module depends on `agenttool`, `agentworkspace` (and its
+  `mcpworkspace/wire`, which `handshake` imports), `agentpolicy` and
   `openresponses`, and the standard library. `make deps` enforces it for
   the packages a build uses; `agentturn` is allowed there alone, since
   `agentpolicy` imports it. The tests also import
@@ -37,6 +38,11 @@ until it is switched to this one.
   a set is built for), `Set` and `Builder`, and `Standard`, the standard
   set (`StandardID`, `StandardVersion`). It imports `tools` only, and
   `tools` never imports it.
+- `handshake`: the capability a server offers at initialize and a client
+  asks (`Key`, `Version`, `OldKey`, `Offering`, `Asked`, and their
+  helpers). It imports the standard library and agentworkspace's
+  `mcpworkspace/wire` only, and its test pins that, so a relay can name
+  it without a server or a client.
 
 ## Conventions
 

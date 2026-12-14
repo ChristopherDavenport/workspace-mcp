@@ -6,6 +6,7 @@ require (
 	github.com/ChristopherDavenport/agentpolicy v0.0.22
 	github.com/ChristopherDavenport/agenttool v0.0.37
 	github.com/ChristopherDavenport/agentworkspace v0.0.15
+	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.15
 	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.15
 	github.com/ChristopherDavenport/openresponses v0.0.24
 )
