@@ -12,8 +12,11 @@
 // server that is running, and the processes it started with it. SIGKILL
 // cannot be handled, so a host that sends it leaves those processes running.
 // A process that starts its own session with setsid survives the call's end.
-// A second stop signal, sent while the first is being handled, ends the
-// process at once, without waiting for the call to finish its cleanup.
+// A stop signal that arrives while the call or server is winding down is
+// caught too, and the cleanup finishes: it waits out the processes' stop
+// ladder, which takes a few seconds. A host that cannot wait that long
+// should send SIGKILL instead, which ends the program and leaves those
+// processes running.
 package main
 
 import (
@@ -51,18 +54,6 @@ func main() {
 func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
 	defer stop()
-	// The first stop signal cancels ctx, and the call or server winds down.
-	// Then the handlers are removed, so a second signal ends the process at
-	// once rather than waiting on that cleanup. stop alone is not enough:
-	// toolbundle.Main registers os.Interrupt for its own context, and that
-	// registration would keep catching a second SIGINT. Reset removes it too.
-	// The processes the first signal was ending are not waited for by a second
-	// one, so a process that a second signal kills may leave them running.
-	go func() {
-		<-ctx.Done()
-		stop()
-		signal.Reset(stopSignals...)
-	}()
 	// The bundle's tools act in the current directory. Its workspace is
 	// closed once the program has returned, so a process a bash call left
 	// running ends with the call.
