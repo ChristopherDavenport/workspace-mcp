@@ -114,9 +114,8 @@ Three things a host must know about the offering:
   calls on one place, as checkout's `DockerMaker` does, or the host does not
   issue them together.
 - Under a task store, a `fetch` or `return` that fails ends its task
-  completed, not failed: the result is the error's text, and the record
-  beside it carries the partial result, since a task that ends with an error
-  keeps only the text.
+  completed with isError, as a failed inline call does: the result is the
+  error's text, and the record beside it carries the partial result.
 
 ## Packages
 

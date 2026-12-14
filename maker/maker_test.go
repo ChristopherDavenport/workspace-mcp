@@ -822,3 +822,80 @@ func TestTheTaskPath(t *testing.T) {
 		t.Errorf("methods called %v", f.names)
 	}
 }
+
+// Over MCP, a failed task is an error with its partial: a client that takes
+// tasks calls fetch and return on a maker whose method returns a partial
+// beside an error, and each task ends completed with its error (Err, which
+// the server sent as isError) and its record carrying the partial. An inline
+// call of connect.Maker, which takes no task, gets the same partial and the
+// error back.
+func TestAFailedTaskOverMCPIsAnErrorWithItsPartial(t *testing.T) {
+	ctx := context.Background()
+	fetchPartial := workspace.FetchResult{Ran: true, Output: "installed two of three", Files: []string{"go.sum"}}
+	f := &fake{
+		fetch: func(context.Context, string, workspace.FetchRequest) (workspace.FetchResult, error) {
+			return fetchPartial, errors.New("package \"github.com/x/z\" did not resolve")
+		},
+		ret: func(context.Context, string) (workspace.Returned, error) {
+			return partialReturn(), errors.New("repository \"tools\" did not land: merge refused")
+		},
+	}
+	x := overMCPExecutor(t, maker.Set(f))
+	tctx := agenttool.ContextWithTasks(ctx, &agenttool.LocalTasks{})
+
+	for _, c := range []struct {
+		tool, args, want string
+		partial          any
+	}{
+		{"fetch", `{"id":"p1","ecosystem":"go","add":["github.com/x/z"]}`, "did not resolve", fetchPartial},
+		{"return", `{"id":"p1"}`, "merge refused", partialReturn()},
+	} {
+		t.Run(c.tool, func(t *testing.T) {
+			res, err := x.Call(tctx, connect.Call{Tool: c.tool, Call: agenttool.Call{Args: json.RawMessage(c.args)}})
+			if err != nil || res.Task == nil {
+				t.Fatalf("immediate %+v, error %v", res, err)
+			}
+			st := awaitTask(t, res.Task)
+			if st.Status != agenttool.TaskCompleted || st.Err == nil || !strings.Contains(st.Err.Error(), c.want) {
+				t.Fatalf("end %+v: want completed with an error naming %q", st, c.want)
+			}
+			if st.Result == nil || !strings.Contains(st.Result.Output.Text, c.want) {
+				t.Fatalf("result %+v does not carry the error's text", st.Result)
+			}
+			rec, err := agenttool.RecordOf(st.Result.Details)
+			if err != nil || rec == nil || rec.NS != maker.RecordNS {
+				t.Fatalf("record %+v, error %v", rec, err)
+			}
+			var got struct {
+				Partial json.RawMessage `json:"partial"`
+			}
+			if err := json.Unmarshal(rec.Data, &got); err != nil {
+				t.Fatal(err)
+			}
+			wantJSON, err := json.Marshal(c.partial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gotV, wantV any
+			if err := json.Unmarshal(got.Partial, &gotV); err != nil {
+				t.Fatalf("partial %s: %v", got.Partial, err)
+			}
+			if err := json.Unmarshal(wantJSON, &wantV); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(gotV, wantV) {
+				t.Errorf("partial\n got %v\nwant %v", gotV, wantV)
+			}
+		})
+	}
+
+	// The inline call, over the same server: the partial and the error.
+	m := connect.Maker(x)
+	got, err := m.Return(ctx, "p1")
+	if err == nil || !strings.Contains(err.Error(), "merge refused") {
+		t.Fatalf("inline return error %v", err)
+	}
+	if !reflect.DeepEqual(got, partialReturn()) {
+		t.Errorf("inline return partial\n got %#v\nwant %#v", got, partialReturn())
+	}
+}

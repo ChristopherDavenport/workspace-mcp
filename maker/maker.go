@@ -28,10 +28,10 @@
 // gives it an empty directory and no processes.
 //
 // Under a task store, fetch and return run as tasks. A call that fails ends
-// its task completed, not failed: the task's result is the error's text, and
-// its record carries the partial result beside it, since a task that ends
-// with an error keeps only the text. Without a task store, the error is the
-// call's error, as the Maker returns it.
+// its task completed, with isError: the task's result is the error's text,
+// and its record carries the partial result beside it, as a failed inline
+// call does. Without a task store, the error is the call's error, as the
+// Maker returns it, with the same record.
 package maker
 
 import (
@@ -126,7 +126,7 @@ func fetchTool(m workspace.Maker) agenttool.Tool {
 			if err := req.Check(); err != nil {
 				return failed(err, nil)
 			}
-			return runTask(ctx, func(tctx context.Context) (agenttool.Result, error) {
+			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				r, err := m.Fetch(tctx, a.ID, req)
 				return done(r, err)
 			}, runningAs("fetch"))
@@ -141,7 +141,7 @@ func returnTool(m workspace.Maker) agenttool.Tool {
 			if err := needID(a.ID); err != nil {
 				return failed(err, nil)
 			}
-			return runTask(ctx, func(tctx context.Context) (agenttool.Result, error) {
+			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				r, err := m.Return(tctx, a.ID)
 				return done(r, err)
 			}, runningAs("return"))
@@ -378,28 +378,6 @@ func partialOf(v any) json.RawMessage {
 		return nil
 	}
 	return b
-}
-
-// runTask runs a method's work as a task when ctx takes tasks, and inline
-// when it takes none, as agenttool.RunAsTaskFunc does. Inline, the work's
-// error is the call's error. As a task, the error is the task's result: a
-// task that ends with an error keeps only its text (agenttool's ErrorResult),
-// so the record and its partial result would be lost. The task ends
-// completed, its result the error's text, as ErrorResult builds it, with the
-// record beside it.
-func runTask(ctx context.Context, work func(context.Context) (agenttool.Result, error), immediate func(agenttool.Task) agenttool.Result) (agenttool.Result, error) {
-	if _, ok := agenttool.TasksFrom(ctx); !ok {
-		return work(ctx)
-	}
-	return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
-		res, err := work(tctx)
-		if err != nil {
-			details := res.Details
-			res = agenttool.ErrorResult(err)
-			res.Details = details
-		}
-		return res, nil
-	}, immediate)
 }
 
 // failed is an error result: its text is the error, and its record carries
