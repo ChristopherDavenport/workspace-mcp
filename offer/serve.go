@@ -18,6 +18,7 @@ import (
 	"github.com/ChristopherDavenport/agenttool"
 	"github.com/ChristopherDavenport/agenttool/mcpserver"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
 	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace/wire"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -65,6 +66,24 @@ type ServeOptions struct {
 	// for them, and a client refuses to start one of a server that does
 	// not offer them.
 	Processes bool
+	// Place is the made part of the place statement: what the harness that
+	// built the place knows of it, from what it built the place with. nil is
+	// none. It is checked with Validate when the server is built, and a
+	// made part that fails is refused. Only a made statement from the party
+	// that built the place may relax policy, so the program that hands this
+	// in is that party. The server serves the statement as the resource
+	// workspace:///place, and its text as the instructions, when it says
+	// anything.
+	Place *workspace.Place
+	// Observe says the server adds the place's own members at start: the
+	// ecosystems the workspace's directory declares (a local workspace only)
+	// and the toolchains on the place's path, which it finds by running each
+	// ecosystem's version command in the workspace (place.Observe). Off by
+	// default: a server reads nothing of the place unless the program asks.
+	Observe bool
+	// Ecosystems are the languages that Observe looks for. nil is
+	// ecosystem.Defaults.
+	Ecosystems []ecosystem.Ecosystem
 }
 
 // Server is an executor's MCP server, NewServer's: each session it
@@ -81,6 +100,9 @@ type Server struct {
 	starts  bool                    // the server serves the process methods (ServeOptions.Processes, on a workspace that starts one)
 	procs   *mcpworkspace.Processes // nil unless starts
 	ceiling int64                   // o.MaxReadBytes, or tools.DefaultMaxRead
+	// statement is the place statement the server serves, computed once,
+	// when it is built (ServeOptions.Place and Observe).
+	statement placeStatement
 
 	mu       sync.Mutex
 	middle   []sdk.Middleware
@@ -155,6 +177,11 @@ func NewServer(o ServeOptions, env toolset.Env, sets ...toolset.Builder) (*Serve
 		d = env.Workspace.Descriptor()
 	}
 	s.desc = handshake.Descriptor{Kind: d.Kind, Ref: d.Ref, Host: d.Host, Instance: d.Instance, Root: d.Root}
+	st, err := statementOf(o, env.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	s.statement = st
 	_, starter := env.Workspace.(workspace.Starter)
 	s.starts = o.Processes && starter
 	x, _, err := s.build(s.ceiling, false)
@@ -444,12 +471,14 @@ func (s *Server) session() (*sdk.Server, error) {
 		return nil, errServerClosed
 	}
 	srv := sdk.NewServer(&sdk.Implementation{Name: s.o.Name, Version: s.o.Version}, &sdk.ServerOptions{
+		Instructions: s.statement.text,
 		Capabilities: &sdk.ServerCapabilities{
 			Tools:     &sdk.ToolCapabilities{ListChanged: false},
 			Resources: &sdk.ResourceCapabilities{ListChanged: false},
 		},
 	})
 	mcpworkspace.ServeFiles(srv, s.env.Workspace.FS())
+	s.statement.add(srv)
 	if s.procs != nil {
 		if err := s.procs.Register(srv); err != nil {
 			return nil, err
