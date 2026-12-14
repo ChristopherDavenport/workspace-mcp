@@ -12,12 +12,13 @@ until it is switched to this one.
 - Module path: `github.com/ChristopherDavenport/workspace-mcp`. Go 1.26.
 - One module, no nested modules yet. The root package is `tools`.
 - The module depends on `agenttool` (its `mcpclient` and `mcpserver`,
-  which `connect` speaks MCP through), `agentworkspace` (its `mcpworkspace`
-  and that package's `wire`, which `handshake` imports), `agentpolicy`,
-  `openresponses`, the MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`)
-  and the standard library. `agentturn` is required directly, by `connect`'s
-  binding of sets to agenttool tools, and comes in through `agentpolicy`
-  too. The SDK's own requirements (`google/jsonschema-go`, `segmentio/asm`
+  which `connect` and `offer` speak MCP through), `agentworkspace` (its
+  `mcpworkspace` and that package's `wire`, which `handshake` imports),
+  `agentpolicy`, `openresponses`, the MCP Go SDK
+  (`github.com/modelcontextprotocol/go-sdk`) and the standard library.
+  `agentturn` is required directly, by `internal/bind`'s binding of sets to
+  agenttool tools, which `connect` and `offer` share, and comes in through
+  `agentpolicy` too. The SDK's own requirements (`google/jsonschema-go`, `segmentio/asm`
   and `segmentio/encoding`, `yosida95/uritemplate/v3`, and the
   `golang.org/x` modules `oauth2`, `sync`, `sys/cpu` and `time`) are
   allowed as the SDK's dependencies and no further. `make deps` enforces
@@ -49,11 +50,22 @@ until it is switched to this one.
   helpers). It imports the standard library and agentworkspace's
   `mcpworkspace/wire` only, and its test pins that, so a relay can name
   it without a server or a client.
-- `connect`: the client of an offering, the executor that runs a session's
-  tool sets wherever they are: `Remote` and `Dial` over MCP, `InProcess` on
-  this machine with no wire, the `Executor` seam between them, and the
-  process and task methods a server offers (`process.go`, `tasks.go`,
-  `files.go`). Its `set.go` binds sets to agenttool tools.
+- `connect`: the client of an offering, and its in-process form: `Connect`,
+  `Dial` and `HTTPTransport` reach a server over MCP, `InProcess` runs the
+  sets on this machine with no wire, and the `Executor` seam sits between
+  them. It also holds the process and task methods a server offers
+  (`process.go`, `tasks.go`, `files.go`). Its `set.go` and `executor.go`
+  re-export the binding in `internal/bind`.
+- `offer`: the server of an offering. `NewServer` serves each session its
+  own tool sets, built over an `Env` at the read limit the session asked
+  for, and `Handler` serves the same over streamable HTTP (`serve.go`,
+  `http.go`). Its non-test code does not import `connect`, and `connect`
+  does not import `offer`.
+- `internal/bind`: the binding both sides share. A `Local` builds a
+  session's sets in one process (`Build`, with `Sets`, `Records` and
+  `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool
+  tools whose calls go through the executor (`executor.go`, `set.go`). Only
+  this module may import it.
 
 ## Conventions
 

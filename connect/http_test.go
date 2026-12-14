@@ -18,6 +18,7 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace/wire"
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

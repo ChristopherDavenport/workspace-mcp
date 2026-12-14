@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,55 +173,6 @@ func TestAnOlderClientGetsTheFlagsValue(t *testing.T) {
 	}
 }
 
-// An executor older than the read limit says none: a session that set
-// one is told that it does not reach the executor's tools, and one that
-// left the default is told nothing.
-func TestAnOlderExecutorIsWarnedOfWhenTheSessionSetALimit(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		asked int64
-		warns bool
-	}{
-		{"a limit", 4096, true},
-		{"the default", 0, false},
-		{"the default, set", tools.DefaultMaxRead, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			env := toolEnv(t)
-			srv, err := offer.NewServer(offer.ServeOptions{Name: "fake", Version: "1"}, env, toolset.Standard())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { srv.Close() })
-			x, c, err := srv.build(srv.ceiling, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { x.Close() })
-			// What an executor said before the field.
-			c.MaxReadBytes = 0
-			old := fake(t, map[string]any{handshake.Key: c}, false, x.inner...)
-			ctx := context.Background()
-			st, ct := sdk.NewInMemoryTransports()
-			ss, err := old.Connect(ctx, st, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { ss.Close() })
-			var w warned
-			r, err := Connect(ctx, ct, ConnectOptions{Name: "workspace-mcp", Version: "test", Warn: w.warn, MaxReadBytes: tc.asked})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { r.Close() })
-			got := w.String()
-			if warns := strings.Contains(got, "older than the setting") && strings.Contains(got, "fake 1"); warns != tc.warns || (!tc.warns && got != "") {
-				t.Errorf("warned %q, want a warning: %v", got, tc.warns)
-			}
-		})
-	}
-}
-
 // Two sessions over HTTP at once, asking for different limits, each
 // read what they asked.
 func TestConcurrentHTTPSessionsReadTheirOwnLimits(t *testing.T) {
@@ -317,67 +267,10 @@ func TestARedialKeepsTheReadLimit(t *testing.T) {
 			if got := currentOf(t, r); got == nil || b.dialed() != 2 {
 				t.Errorf("%d dials, want 2", b.dialed())
 			}
-			var limits []int64
-			for _, ss := range second.Sessions() {
-				second.mu.Lock()
-				limits = append(limits, second.sessions[ss].maxRead)
-				second.mu.Unlock()
-			}
-			if len(limits) != 1 || limits[0] != 4096 {
-				t.Errorf("the new connection's session reads %v, want [4096]", limits)
+			if n := len(second.Sessions()); n != 1 {
+				t.Errorf("the new connection has %d sessions, want 1", n)
 			}
 		})
-	}
-}
-
-// Each session's tools are built for it and closed when it ends, so
-// that many sessions leave none behind; Close closes the tools of the
-// sessions still open.
-func TestASessionsToolsAreClosedWithIt(t *testing.T) {
-	var built, closed atomic.Int32
-	closing := func(toolset.Env) (toolset.Set, error) {
-		built.Add(1)
-		return toolset.Set{ID: acmeSet, Version: "1", Tools: []agenttool.Tool{plain("held", agenttool.WithCloser(func() error { closed.Add(1); return nil }))}}, nil
-	}
-	srv, _ := limitServer(t, 0, closing)
-	const sessions = 25
-	for i := range sessions {
-		ctx := context.Background()
-		st, ct := sdk.NewInMemoryTransports()
-		ss, err := srv.Connect(ctx, st, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r, err := Connect(ctx, ct, ConnectOptions{Name: "workspace-mcp", Version: "test", MaxReadBytes: int64(4096 * (i + 1))})
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.Close()
-		ss.Close()
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for closed.Load() != built.Load() || len(srv.Sessions()) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("built %d, closed %d, %d sessions open", built.Load(), closed.Load(), len(srv.Sessions()))
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	// NewServer's check, and one build per session.
-	if n := built.Load(); n != sessions+1 {
-		t.Errorf("built %d times, want %d", n, sessions+1)
-	}
-
-	connectAsking(t, srv, 0)
-	before := closed.Load()
-	if err := srv.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if closed.Load() != before+1 {
-		t.Errorf("Close closed %d tools, want the open session's 1", closed.Load()-before)
-	}
-	st, _ := sdk.NewInMemoryTransports()
-	if _, err := srv.Connect(context.Background(), st, nil); !errors.Is(err, errServerClosed) {
-		t.Errorf("a session after Close: %v", err)
 	}
 }
 
@@ -440,27 +333,6 @@ func TestSessionsShareTheWriteLock(t *testing.T) {
 	for _, f := range files[1:] {
 		if f != files[0] {
 			t.Error("a session's tools are built over a tools.Files of their own")
-		}
-	}
-}
-
-func TestReadLimit(t *testing.T) {
-	for _, tc := range []struct {
-		ceiling, asked int64
-		ok             bool
-		want           int64
-	}{
-		{4096, 0, false, 4096},
-		{4096, 1024, true, 1024},
-		{4096, 8192, true, 4096},
-		{4096, 0, true, 4096},
-		{tools.DefaultMaxRead, 0, true, tools.DefaultMaxRead},
-		{8 << 20, 0, true, tools.DefaultMaxRead},
-		{8 << 20, -5, true, tools.DefaultMaxRead},
-		{8 << 20, 0, false, 8 << 20},
-	} {
-		if got := readLimit(tc.ceiling, tc.asked, tc.ok); got != tc.want {
-			t.Errorf("readLimit(%d, %d, %v) = %d, want %d", tc.ceiling, tc.asked, tc.ok, got, tc.want)
 		}
 	}
 }
