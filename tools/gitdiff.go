@@ -161,8 +161,8 @@ func GitDiffIn(ctx context.Context, f *Files, dir, base string, max int64) (GitC
 }
 
 // baseTreeKey checks the repositories at the gitlinks of base's tree (HEAD's
-// when base is empty), which the index need not have. It has no strict
-// value of its own, so they are read strictly.
+// when base is empty), which the index need not have. The diff runs under
+// gitEnv, so they are read as checkoutConfigKey reads its own, not strictly.
 func baseTreeKey(exec execFn, base string) (string, error) {
 	if base == "" {
 		base = "HEAD"
@@ -185,9 +185,9 @@ func baseTreeKey(exec execFn, base string) (string, error) {
 			continue
 		}
 		k := filepath.Join(dir, path)
-		why, isRepo := nestedRepoWhy(exec, k, true)
+		why, isRepo := nestedRepoWhy(exec, k, false)
 		if why == "" && isRepo {
-			why = nestedKey(exec, k, true)
+			why = nestedKey(exec, k, false)
 		}
 		if why != "" {
 			return why, nil

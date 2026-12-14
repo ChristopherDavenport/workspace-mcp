@@ -12,8 +12,9 @@ import (
 // TestANestedHooksPathWithholdsOnlyAStrictCheck: a submodule whose config
 // sets only core.hooksPath (husky's) is a reason for a strict check, which
 // the line runs without the auto-allow environment, but not for a check of
-// a line that runs with it: GitHead and an auto-allowed git status read the
-// repository, while execConfigKey with strict still refuses it.
+// a line that runs with it: GitHead, GitDiff, ReadCheckout and an
+// auto-allowed git status read the repository, while execConfigKey with
+// strict still refuses it.
 func TestANestedHooksPathWithholdsOnlyAStrictCheck(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
@@ -32,6 +33,12 @@ func TestANestedHooksPathWithholdsOnlyAStrictCheck(t *testing.T) {
 	}
 	if c := (&Analyzer{Files: f}).Check(ctx, "git status"); !c.Auto {
 		t.Errorf("git status is not auto-allowed: %s", c.Render())
+	}
+	if c, err := GitDiff(ctx, f, "", 1<<20); err != nil || c.Withheld != "" {
+		t.Errorf("GitDiff: withheld %q, %v; want read", c.Withheld, err)
+	}
+	if c, err := ReadCheckout(ctx, f, "."); err != nil || c.Withheld != "" {
+		t.Errorf("ReadCheckout: withheld %q, %v; want read", c.Withheld, err)
 	}
 	if key, err := execConfigKey(ctx, f, dir, false); err != nil || key != "" {
 		t.Errorf("non-strict check: %q, %v; want none", key, err)
