@@ -29,11 +29,12 @@ const (
 	// listCap is the most items of one list a statement renders. The rest are
 	// counted, as "and N more omitted".
 	listCap = 20
-	// maxBytes is the most bytes a rendered statement has. A longer one is cut
-	// at a line's end, and cutLine ends it.
+	// maxBytes is the most bytes a rendered statement has. A longer one keeps the
+	// lines that fit, and cutLine ends it when any line was left out.
 	maxBytes = 8 << 10
-	// cutLine is the last line of a statement cut to maxBytes.
-	cutLine = "(the statement is cut here)"
+	// cutLine is the last line of a statement that had a line left out to fit
+	// maxBytes.
+	cutLine = "(some of the statement is left out here)"
 )
 
 // heading is the first line of a rendered statement.
@@ -44,8 +45,9 @@ const heading = "The place you work in:"
 // limits, ecosystems, toolchains, notes), each naming its source in brackets.
 // An absent member is left out, and a statement with no member renders "".
 // A list of more than listCap items shows the first listCap and says how many
-// it left out, and the text is cut at a line's end to maxBytes. Render reads p
-// and does not change it, and it gives the same text for the same statement.
+// it left out, and a text over maxBytes keeps the lines that fit, saying when
+// one was left out. Render reads p and does not change it, and it gives the same
+// text for the same statement.
 func Render(p workspace.Place) string {
 	var body []string
 	add := func(s string) { body = append(body, s) }
@@ -265,7 +267,9 @@ func cleaned(ss []string) []string {
 }
 
 // fit is the lines joined with newlines, and when that is longer than maxBytes,
-// the lines that fit with cutLine after them, so the text is cut at a line's end.
+// the lines that fit, in order, with cutLine after them when any line was left
+// out. A line that does not fit is skipped, not the lines after it, so a long
+// line does not hide the short ones that follow it.
 func fit(lines []string) string {
 	text := strings.Join(lines, "\n")
 	if len(text) <= maxBytes {
@@ -273,18 +277,23 @@ func fit(lines []string) string {
 	}
 	var kept []string
 	size := 0 // the bytes of kept, joined with newlines
+	skipped := false
 	for _, l := range lines {
 		n := len(l)
 		if len(kept) > 0 {
 			n++
 		}
 		if size+n+1+len(cutLine) > maxBytes {
-			break
+			skipped = true
+			continue
 		}
 		kept = append(kept, l)
 		size += n
 	}
-	return strings.Join(append(kept, cutLine), "\n")
+	if skipped {
+		kept = append(kept, cutLine)
+	}
+	return strings.Join(kept, "\n")
 }
 
 // clean is s as one line of a statement's text: format characters and variation

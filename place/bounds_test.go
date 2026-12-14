@@ -153,8 +153,35 @@ func TestRenderBoundsItsLists(t *testing.T) {
 	}
 }
 
+// TestRenderKeepsTheLinesAfterOneThatDoesNotFit pins the cap's skip: a line too
+// long for the budget is left out, the short lines after it still render, and
+// cutLine says so once.
+func TestRenderKeepsTheLinesAfterOneThatDoesNotFit(t *testing.T) {
+	huge := workspace.Ecosystem{
+		Name:   "go",
+		Source: workspace.SourceMade,
+		Caches: seq(20, func(int) workspace.Cache {
+			return workspace.Cache{Path: "/" + strings.Repeat("a", 199), Access: workspace.AccessRW}
+		}),
+		Env: seq(20, func(int) string { return strings.Repeat("V", 200) }),
+	}
+	place := workspace.Place{
+		Ecosystems: []workspace.Ecosystem{huge},
+		Toolchains: []workspace.Toolchain{{Source: workspace.SourceObserved, Name: "go", Version: "go1.26.12"}},
+		Notes:      []workspace.Note{{Source: workspace.SourceMade, Text: "Run make check."}},
+	}
+	got := Render(place)
+	if n := len(got); n > maxBytes {
+		t.Errorf("Render is %d bytes, more than the %d cap", n, maxBytes)
+	}
+	want := heading + "\nToolchains [observed]: go go1.26.12.\nNote [made]: Run make check.\n" + cutLine
+	if got != want {
+		t.Errorf("Render:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // TestRenderCutsTheTextAtAWholeLine pins the whole statement's cap: a text longer
-// than maxBytes is cut at a line's end and ends with cutLine, and a shorter one
+// than maxBytes keeps the lines that fit and ends with cutLine, and a shorter one
 // is not cut at all.
 func TestRenderCutsTheTextAtAWholeLine(t *testing.T) {
 	long := "/" + strings.Repeat("a", 190)

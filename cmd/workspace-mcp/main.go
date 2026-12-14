@@ -178,9 +178,22 @@ type serveOptions struct {
 	observe   bool
 }
 
-// within reports whether the file at path lies in dir, as both resolve: the
-// served directory's tools could rewrite a made part there for the next start.
+// within reports whether the file at path lies in dir, either as the path is
+// written (made absolute and clean) or as both resolve: the served directory's
+// tools could rewrite a made part there for the next start. So a link inside dir
+// to a file outside it is within, as a link outside dir to a file inside it is.
 func within(path, dir string) (bool, error) {
+	pa, err := filepath.Abs(path)
+	if err != nil {
+		return false, err
+	}
+	da, err := filepath.Abs(dir)
+	if err != nil {
+		return false, err
+	}
+	if lies(pa, da) {
+		return true, nil
+	}
 	f, err := resolve(path)
 	if err != nil {
 		return false, err
@@ -189,7 +202,12 @@ func within(path, dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return f == d || strings.HasPrefix(f, strings.TrimSuffix(d, string(filepath.Separator))+string(filepath.Separator)), nil
+	return lies(f, d), nil
+}
+
+// lies reports whether the clean absolute path p is d or lies under it.
+func lies(p, d string) bool {
+	return p == d || strings.HasPrefix(p, strings.TrimSuffix(d, string(filepath.Separator))+string(filepath.Separator))
 }
 
 // resolve is path made absolute with its links resolved.

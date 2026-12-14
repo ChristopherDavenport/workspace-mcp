@@ -130,13 +130,21 @@ func TestServeRefusesAPlaceFileInsideTheServedDirectory(t *testing.T) {
 	if err := os.Symlink(inside, link); err != nil {
 		t.Fatal(err)
 	}
+	// A link inside the directory to a file outside it is refused too: the path as
+	// written lies inside the directory, where a call could replace the link.
+	outsideFile := writePlace(t, body)
+	innerLink := filepath.Join(dir, "linked.json")
+	if err := os.Symlink(outsideFile, innerLink); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, place string
 		want        int
 	}{
 		{"inside", inside, 2},
 		{"a link into it", link, 2},
-		{"outside", writePlace(t, body), 0},
+		{"a link inside it to a file outside", innerLink, 2},
+		{"outside", outsideFile, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
