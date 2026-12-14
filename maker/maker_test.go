@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -641,5 +642,38 @@ func TestAFetchDirIsClean(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A cancelled call reaches the maker over either transport: while the
+// maker's Return runs, the client's cancel ends the maker's context within 5
+// seconds.
+func TestACancelledCallReachesTheMaker(t *testing.T) {
+	for _, tr := range transports {
+		t.Run(tr.name, func(t *testing.T) {
+			entered := make(chan struct{})
+			ended := make(chan struct{})
+			f := &fake{ret: func(ctx context.Context, _ string) (workspace.Returned, error) {
+				close(entered)
+				<-ctx.Done()
+				close(ended)
+				return workspace.Returned{}, ctx.Err()
+			}}
+			m := tr.open(t, maker.Set(f))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() { _, _ = m.Return(ctx, "p1") }()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the maker's Return was not called")
+			}
+			cancel()
+			select {
+			case <-ended:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the maker's context was not cancelled within 5 s of the client's cancel")
+			}
+		})
 	}
 }

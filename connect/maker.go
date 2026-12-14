@@ -43,6 +43,19 @@ type makerFailure struct {
 //
 // The harness's calls are its own, so a call made here runs inline, not as
 // a task: an executor that answers one as a task is an error.
+//
+// A context that ends a call ends the maker's method: over MCP the client
+// sends the server a cancel, and the server's context ends with it. What a
+// cancelled or lost call loses, though, is this:
+//
+//   - A cancelled or lost call over MCP returns no partial result, even when
+//     the server already kept work (a Return that landed some repositories).
+//   - The call can return before the server's Maker has stopped.
+//   - A cancelled Make may leave a place that only Sweep finds.
+//
+// So a harness calls Return and Abandon with a context that is not its turn's
+// cancellable one (context.WithoutCancel, with a timeout of its own), and it
+// calls Sweep at start, to find what an earlier cancelled Make left.
 func Maker(x Executor) workspace.Maker { return maker{x: x} }
 
 type maker struct{ x Executor }
