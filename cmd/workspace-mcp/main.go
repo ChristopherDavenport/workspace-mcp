@@ -85,7 +85,7 @@ func serve(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", ".", "the directory the tools act in")
 	processes := fs.Bool("processes", false, "serve the process methods, so that a client may start a process")
-	maxRead := fs.Int64("max-read", 0, "the most bytes of a file a read returns (0 is the tools' default)")
+	maxRead := fs.Int64("max-read", 0, "the most bytes of a file that read scans, edit rewrites and bash's analyzer reads (0 is the tools' default); a call's output is bounded separately")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

@@ -39,8 +39,9 @@ workspace-mcp schema | help [tool] | version
 `serve` takes these flags. `--dir` is the directory the tools act in, and
 defaults to the current directory. `--processes` serves the process methods,
 so that a client may start a process; without it a client's start is refused.
-`--max-read` is the most bytes of a file a read returns, and zero is the
-tools' default. The processes the tools start run with the environment from
+`--max-read` limits how much of a file `read` scans, `edit` rewrites and
+bash's analyzer reads, and zero is the tools' default. A call's output is
+bounded separately. The processes the tools start run with the environment from
 `tools.DefaultEnv`, without this machine's credentials. The server stops when
 the client hangs up or on a stop signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT);
 a stop signal ends a tool call the server is running, and the processes that
