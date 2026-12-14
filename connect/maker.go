@@ -36,9 +36,9 @@ type makerFailure struct {
 // Maker is the client of the maker offering x serves: a workspace.Maker
 // whose methods call the offering's tools by name through x. A result is
 // the tool's text, which is the JSON of the method's value. An error from
-// the tool comes back as the error with the result's text; a partial value
-// the tool returned beside it (Return, Abandon) is decoded into the value
-// the method returns too; and an error the offering marked as
+// the tool comes back as the error with the result's text; a value the tool
+// returned beside it (every method's, when it is not zero) is decoded into
+// the value the method returns too; and an error the offering marked as
 // workspace.ErrModeUnsupported answers errors.Is with it.
 //
 // The harness's calls are its own, so a call made here runs inline, not as

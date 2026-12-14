@@ -252,6 +252,54 @@ func TestEachMethodRoundTrips(t *testing.T) {
 				seen:    "p1", names: []string{"abandon"},
 			},
 			{
+				name: "make's made place comes back beside its error",
+				setup: func(f *fake) {
+					f.make = func(context.Context, workspace.MakeRequest) (workspace.Made, error) {
+						return made(), errors.New("ecosystem go did not set up")
+					}
+				},
+				run:     func(m workspace.Maker) (any, error) { return wrap(m.Make(ctx, req)) },
+				want:    made(),
+				wantErr: "ecosystem go did not set up",
+				seen:    req, names: []string{"make"},
+			},
+			{
+				name: "fetch's result comes back beside its error",
+				setup: func(f *fake) {
+					f.fetch = func(context.Context, string, workspace.FetchRequest) (workspace.FetchResult, error) {
+						return workspace.FetchResult{Ran: true, Exit: 1, Failed: "no space left", Output: "write failed"}, errors.New("fetch did not land: no space left")
+					}
+				},
+				run:     func(m workspace.Maker) (any, error) { return wrap(m.Fetch(ctx, "p1", fetchReq)) },
+				want:    workspace.FetchResult{Ran: true, Exit: 1, Failed: "no space left", Output: "write failed"},
+				wantErr: "fetch did not land: no space left",
+				seen:    fetchArgs{"p1", fetchReq}, names: []string{"fetch"},
+			},
+			{
+				name: "status's value comes back beside its error",
+				setup: func(f *fake) {
+					f.status = func(context.Context, string) (workspace.PlaceStatus, error) {
+						return workspace.PlaceStatus{Repos: []workspace.RepoStatus{{Path: ".", Head: "abc", Dirty: 1}}}, errors.New("repository \".\" is busy")
+					}
+				},
+				run:     func(m workspace.Maker) (any, error) { return wrap(m.Status(ctx, "p1")) },
+				want:    workspace.PlaceStatus{Repos: []workspace.RepoStatus{{Path: ".", Head: "abc", Dirty: 1}}},
+				wantErr: "repository \".\" is busy",
+				seen:    "p1", names: []string{"status"},
+			},
+			{
+				name: "sweep's list comes back beside its error",
+				setup: func(f *fake) {
+					f.sweep = func(context.Context) ([]workspace.Swept, error) {
+						return []workspace.Swept{{ID: "p0", Action: "removed"}}, errors.New("p9: busy")
+					}
+				},
+				run:     func(m workspace.Maker) (any, error) { return wrap(m.Sweep(ctx)) },
+				want:    []workspace.Swept{{ID: "p0", Action: "removed"}},
+				wantErr: "p9: busy",
+				names:   []string{"sweep"},
+			},
+			{
 				name: "an error without a partial result is the error alone",
 				setup: func(f *fake) {
 					f.make = func(context.Context, workspace.MakeRequest) (workspace.Made, error) {

@@ -120,7 +120,7 @@ func fetchTool(m workspace.Maker) agenttool.Tool {
 			if err := req.Check(); err != nil {
 				return failed(err, nil)
 			}
-			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+			return runTask(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				r, err := m.Fetch(tctx, a.ID, req)
 				return done(r, err)
 			}, runningAs("fetch"))
@@ -135,9 +135,9 @@ func returnTool(m workspace.Maker) agenttool.Tool {
 			if err := needID(a.ID); err != nil {
 				return failed(err, nil)
 			}
-			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+			return runTask(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				r, err := m.Return(tctx, a.ID)
-				return withPartial(r, err)
+				return done(r, err)
 			}, runningAs("return"))
 		},
 		placeFacts)
@@ -151,7 +151,7 @@ func abandonTool(m workspace.Maker) agenttool.Tool {
 				return failed(err, nil)
 			}
 			r, err := m.Abandon(ctx, a.ID)
-			return withPartial(r, err)
+			return done(r, err)
 		},
 		placeFacts)
 }
@@ -187,10 +187,13 @@ func sweepTool(m workspace.Maker) agenttool.Tool {
 		"Find the places left behind and recover or remove them, and report what was done with each.",
 		func(ctx context.Context, _ SweepArgs) (agenttool.Result, error) {
 			s, err := m.Sweep(ctx)
+			if err != nil {
+				return failed(err, partialOf(s))
+			}
 			if s == nil {
 				s = []workspace.Swept{}
 			}
-			return done(s, err)
+			return done(s, nil)
 		}, nil)
 }
 
@@ -344,10 +347,11 @@ func jsonFields(t reflect.Type) []string {
 }
 
 // done is the result of a method that returned v and err: v as JSON, the
-// text content, or the error with no partial.
+// text content. Beside an error, v travels as the record's partial result
+// when it is not zero, so every method's partial value crosses the same way.
 func done(v any, err error) (agenttool.Result, error) {
 	if err != nil {
-		return failed(err, nil)
+		return failed(err, partialOf(v))
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -356,17 +360,40 @@ func done(v any, err error) (agenttool.Result, error) {
 	return agenttool.Text(string(b)), nil
 }
 
-// withPartial is done for a method that returns a partial Returned beside its
-// error, which travels with the error.
-func withPartial(r workspace.Returned, err error) (agenttool.Result, error) {
-	if err == nil {
-		return done(r, nil)
+// partialOf is a method's value as the partial result its error's record
+// carries: its JSON when it is not zero, and nil when it is or does not
+// marshal.
+func partialOf(v any) json.RawMessage {
+	if reflect.ValueOf(v).IsZero() {
+		return nil
 	}
-	b, merr := json.Marshal(r)
-	if merr != nil {
-		return agenttool.Result{}, merr
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
 	}
-	return failed(err, b)
+	return b
+}
+
+// runTask runs a method's work as a task when ctx takes tasks, and inline
+// when it takes none, as agenttool.RunAsTaskFunc does. Inline, the work's
+// error is the call's error. As a task, the error is the task's result: a
+// task that ends with an error keeps only its text (agenttool's ErrorResult),
+// so the record and its partial result would be lost. The task ends
+// completed, its result the error's text, as ErrorResult builds it, with the
+// record beside it.
+func runTask(ctx context.Context, work func(context.Context) (agenttool.Result, error), immediate func(agenttool.Task) agenttool.Result) (agenttool.Result, error) {
+	if _, ok := agenttool.TasksFrom(ctx); !ok {
+		return work(ctx)
+	}
+	return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+		res, err := work(tctx)
+		if err != nil {
+			details := res.Details
+			res = agenttool.ErrorResult(err)
+			res.Details = details
+		}
+		return res, nil
+	}, immediate)
 }
 
 // failed is an error result: its text is the error, and its record carries

@@ -79,8 +79,9 @@ the call's process group and survives the call's end.
 the method's arguments (`make` the fields of a `MakeRequest`, `fetch` an id and
 a `FetchRequest`, the others an id, `sweep` none), and checks its request
 before the maker sees it. A method's value comes back as JSON text. An error is
-an error result whose text is the error; a partial result (`return` and
-`abandon` return one beside an error) and the mode flag travel with it in the
+an error result whose text is the error; a method's value beside an error (a
+partial result, when it is not zero: `return` and `abandon` return one, and so
+do `fetch`, `sweep` and the others) and the mode flag travel with it in the
 result's record, which is how an MCP client reads them. `discards` and `status`
 only look; `fetch` and `return` run as tasks where the caller takes them.
 
