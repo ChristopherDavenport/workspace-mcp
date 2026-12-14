@@ -22,8 +22,30 @@ The field the harness sets on an allowed call is always `stamp`
 from `DefaultEnv` (or `ChildEnv`); the names a harness passes beyond the
 built-in credential rules are the variadic `secrets`.
 
+## Command
+
+`cmd/workspace-mcp` serves a directory's standard tools over MCP on standard
+input and output, for programs other than dax. A client connects to it as to
+any MCP server, and the tools act in the directory.
+
+```
+workspace-mcp serve [--dir D] [--processes] [--max-read N]
+workspace-mcp version
+workspace-mcp help
+```
+
+`serve` takes these flags. `--dir` is the directory the tools act in, and
+defaults to the current directory. `--processes` serves the process methods,
+so that a client may start a process; without it a client's start is refused.
+`--max-read` is the most bytes of a file a read returns, and zero is the
+tools' default. The processes the tools start run with the environment from
+`tools.DefaultEnv`, without this machine's credentials. The server stops when
+the client hangs up or on SIGINT or SIGTERM. `version` prints the version the
+binary was built at, or `(devel)` for a build from a working tree. Running
+`workspace-mcp` with no arguments prints the usage and exits with status 2.
+
 Still to come, per the workspace offering plan: serving the set as an MCP
-offering (`offer`), and connecting to one (`connect`).
+offering to dax (`offer`), and connecting to one (`connect`).
 
 Changes are listed in [CHANGELOG.md](CHANGELOG.md). Development is in
 [CONTRIBUTING.md](CONTRIBUTING.md).

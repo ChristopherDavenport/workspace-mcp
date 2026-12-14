@@ -66,6 +66,9 @@ until it is switched to this one.
   `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool
   tools whose calls go through the executor (`executor.go`, `set.go`). Only
   this module may import it.
+- `cmd/workspace-mcp`: the command that serves a directory's standard set
+  over MCP on standard input and output (`serve`, `version`, `help`). Its
+  `run` takes the streams, so its test drives it over pipes.
 
 ## Conventions
 
