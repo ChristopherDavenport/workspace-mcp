@@ -30,7 +30,9 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"syscall"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -143,6 +145,13 @@ func serve(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 	}
 	var made *workspace.Place
 	if *placeFile != "" {
+		if in, err := within(*placeFile, *dir); err != nil || in {
+			if err == nil {
+				err = errors.New("the made part must be outside the served directory, where the tools cannot rewrite it")
+			}
+			fmt.Fprintf(stderr, "workspace-mcp serve: --place %s: %v\n", *placeFile, err)
+			return 2
+		}
 		p, err := loadPlace(*placeFile)
 		if err != nil {
 			fmt.Fprintf(stderr, "workspace-mcp serve: --place %s: %v\n", *placeFile, err)
@@ -167,6 +176,29 @@ type serveOptions struct {
 	maxRead   int64
 	place     *workspace.Place // the made part of the place statement; nil is none
 	observe   bool
+}
+
+// within reports whether the file at path lies in dir, as both resolve: the
+// served directory's tools could rewrite a made part there for the next start.
+func within(path, dir string) (bool, error) {
+	f, err := resolve(path)
+	if err != nil {
+		return false, err
+	}
+	d, err := resolve(dir)
+	if err != nil {
+		return false, err
+	}
+	return f == d || strings.HasPrefix(f, strings.TrimSuffix(d, string(filepath.Separator))+string(filepath.Separator)), nil
+}
+
+// resolve is path made absolute with its links resolved.
+func resolve(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
 }
 
 // loadPlace reads the made part of a place statement from the JSON file at

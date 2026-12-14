@@ -133,9 +133,11 @@ short.
 ### The three sources
 
 - **Made**: the part the harness builds the place with. `offer.ServeOptions.Place`
-  takes it, and it must pass `Validate`, or the server is refused. `serve`
-  reads it from a file given as `--place`, and that file may carry only made
-  items, since an observed or declared item is the place's own word.
+  takes it, and it must pass `Validate` and `place.CheckMade`, or the server
+  is refused: every member and list item in it is made, and it has no
+  toolchains, since an observed or declared item is the place's own word.
+  `serve` reads it from a file given as `--place`, which must lie outside
+  `--dir`, where the tools could rewrite it for the next start.
 - **Declared**: `place.Declared` reads the ecosystems a local project
   declares. It asks the project's root only whether each ecosystem's detect
   names are regular files there (`Recognise`, `Lstat`), and opens none. A
@@ -147,7 +149,10 @@ short.
   turns on the declared and observed parts, and `Ecosystems` names the
   ecosystems considered (nil is the ecosystem defaults).
 
-`workspace.MergePlace` joins the made part and the other two. The made
+`place.Statement` builds the whole statement: it checks the made part, adds
+the declared and observed parts when asked, and joins them with
+`workspace.MergePlace`. `offer` uses it, and so can a harness that runs its
+sets in process and has no server. `workspace.MergePlace` joins the made part and the other two. The made
 members come from the made part alone, and the declared and observed items
 sit beside them.
 
@@ -159,8 +164,14 @@ An absent member gets no line, and a statement with no members renders as
 nothing. Every text a project or the place wrote (a note, a version, a
 name) is made one line: control and format characters and runs of white
 space become single spaces, invalid UTF-8 becomes the replacement character,
-and the text is capped at 200 bytes at a character's end. So nothing in a
-statement can add a line to the model's instructions. The same statement
+brackets become parentheses, so a text cannot pass for a source label, and
+the text is capped at 200 bytes at a character's end. So nothing in a
+statement can add a line to the model's instructions. Each list shows at
+most 20 items and then says how many more it leaves out, and the whole text
+is cut at 8 KiB at a line's end, so a server's statement cannot fill a
+prompt. An ecosystem shows the names of the variables it sets, never their
+values. A toolchain is named after its program, the first word of its
+version command. The same statement
 renders the same text in every program that uses the package.
 
 ### The trust rule

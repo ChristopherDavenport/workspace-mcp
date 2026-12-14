@@ -115,3 +115,38 @@ func TestServeRefusesAPlaceFileThatIsNotValid(t *testing.T) {
 		})
 	}
 }
+
+// TestServeRefusesAPlaceFileInsideTheServedDirectory: the tools act in --dir,
+// so a made part there could be rewritten by a call for the next start. It is
+// refused whether it is named inside or reached through a link.
+func TestServeRefusesAPlaceFileInsideTheServedDirectory(t *testing.T) {
+	const body = `{"network":{"source":"made","mode":"none"}}`
+	dir := t.TempDir()
+	inside := filepath.Join(dir, "place.json")
+	if err := os.WriteFile(inside, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "place.json")
+	if err := os.Symlink(inside, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, place string
+		want        int
+	}{
+		{"inside", inside, 2},
+		{"a link into it", link, 2},
+		{"outside", writePlace(t, body), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			code := serve(context.Background(), []string{"--dir", dir, "--place", tc.place}, strings.NewReader(""), &bytes.Buffer{}, &stderr)
+			if code != tc.want {
+				t.Fatalf("serve = %d, want %d (stderr %q)", code, tc.want, stderr.String())
+			}
+			if tc.want == 2 && !strings.Contains(stderr.String(), "outside the served directory") {
+				t.Errorf("stderr = %q, want the reason", stderr.String())
+			}
+		})
+	}
+}
