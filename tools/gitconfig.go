@@ -112,6 +112,9 @@ func execConfigKey(ctx context.Context, f *Files, dir string, strict bool) (key 
 	// Where git thinks the repository is must be where the workspace is.
 	if out, err := run("rev-parse", "--absolute-git-dir", "--show-toplevel"); err == nil {
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(lines) != 2 {
+			return "git's work tree and directory could not be read", nil
+		}
 		if len(lines) == 2 {
 			if why := repoElsewhere(exec, dir, lines[0], lines[1]); why != "" {
 				return why, nil
@@ -312,51 +315,6 @@ func configWhy(cfg []byte) string {
 	return ""
 }
 
-// nestedGitScript prints how the nested repository at $1 keeps its git
-// directory: kind is dir for a .git directory, file for a .git file (a
-// gitfile naming the directory, relative to $1 or absolute), or none
-// for no .git, when git takes $1 itself for a repository. Then the
-// directory, resolved, and config when it holds a config file. A .git
-// that is a link, or a gitfile that names nothing, exits 1: git would be
-// pointed at a repository this check could not read.
-const nestedGitScript = `p=$1
-if [ -L "$p/.git" ]; then exit 1; fi
-if [ -d "$p/.git" ]; then
-	kind=dir
-	g=$(cd -- "$p/.git" && pwd -P) || exit 1
-elif [ -f "$p/.git" ]; then
-	kind=file
-	line=$(head -n 1 -- "$p/.git") || exit 1
-	case "$line" in "gitdir: "*) ;; *) exit 1;; esac
-	g=${line#gitdir: }
-	case "$g" in /*) ;; *) g="$p/$g";; esac
-	g=$(cd -- "$g" 2>/dev/null && pwd -P) || exit 1
-elif [ -e "$p/.git" ]; then exit 1
-else
-	kind=none
-	g=$(cd -- "$p" && pwd -P) || exit 1
-fi
-printf '%s\n%s\n' "$kind" "$g"
-if [ -f "$g/config" ]; then echo config; fi`
-
-// nestedGit says how git reaches the nested repository at dir: its kind
-// (dir, file or none), its git directory, and whether it has a config
-// file. An error is a directory the check cannot resolve.
-func nestedGit(exec execFn, dir string) (kind, gitDir string, hasConfig bool, err error) {
-	out, err := exec("sh", "-c", nestedGitScript, "sh", dir)
-	if err != nil {
-		return "", "", false, err
-	}
-	if out.ExitCode != 0 {
-		return "", "", false, fmt.Errorf("exit status %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
-	}
-	lines := strings.Split(strings.TrimRight(string(out.Stdout), "\n"), "\n")
-	if len(lines) < 2 {
-		return "", "", false, fmt.Errorf("unexpected output %q", out.Stdout)
-	}
-	return lines[0], lines[1], len(lines) == 3, nil
-}
-
 // nestedDirs lists the directories below the work tree dir that git
 // enters as nested repositories: the gitlinks of its index (submodules),
 // and the untracked entries ls-files shows with a trailing slash, which
@@ -414,24 +372,53 @@ func nestedKey(exec execFn, top string) string {
 			if n.depth+1 > nestedMaxDepth {
 				return fmt.Sprintf("the nested repository %s is deeper than %d levels, past what the check reads", k, nestedMaxDepth)
 			}
-			kind, gitDir, hasConfig, err := nestedGit(exec, k)
-			if err != nil {
-				return fmt.Sprintf("the nested repository %s could not be read: %v", k, err)
+			why, isRepo := nestedRepoWhy(exec, k)
+			if why != "" {
+				return why
 			}
-			if hasConfig {
-				cfg := filepath.Join(gitDir, "config")
-				out, err := configOf(exec, gitDir, cfg)
-				if err != nil {
-					return fmt.Sprintf("the config of the nested repository %s could not be read: %v", k, err)
-				}
-				if why := configWhy(out); why != "" {
-					return fmt.Sprintf("%s (set in %s)", why, cfg)
-				}
-			}
-			if kind != "none" {
+			if isRepo {
 				queue = append(queue, nest{k, n.depth + 1})
 			}
 		}
 	}
 	return ""
+}
+
+// nestedRepoWhy asks git itself about the repository it finds at k, so
+// that the check reads what git reads: the gitfile, commondir, includes
+// and the work tree. isRepo is false for a directory with no .git.
+func nestedRepoWhy(exec execFn, k string) (string, bool) {
+	clean := []string{"env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_COMMON_DIR", "-u", "GIT_INDEX_FILE", "git", "-C", k}
+	git := func(args ...string) (string, bool) {
+		out, err := exec(append(append([]string{}, clean...), args...)...)
+		if err != nil || out.ExitCode != 0 {
+			return "", false
+		}
+		return string(out.Stdout), true
+	}
+	at, err := exec("sh", "-c", `[ -e "$1/.git" ] || [ -L "$1/.git" ] || exit 3; cd -P -- "$1" && pwd -P`, "sh", k)
+	if err != nil {
+		return "a nested repository could not be read", false
+	}
+	if at.ExitCode == 3 {
+		return "", false
+	}
+	top, ok := git("rev-parse", "--show-toplevel")
+	if at.ExitCode != 0 || !ok || top != string(at.Stdout) {
+		return "the nested repository " + k + " could not be read or works in another directory", false
+	}
+	list, ok := git("config", "--list", "-z", "--show-origin", "--show-scope")
+	if !ok {
+		return "the config of the nested repository " + k + " could not be read", false
+	}
+	fields := strings.Split(list, "\x00")
+	for i := 0; i+2 < len(fields); i += 3 {
+		if sc := fields[i]; sc == "system" || sc == "global" || sc == "command" {
+			continue
+		}
+		if why := configWhy([]byte(fields[i+2])); why != "" {
+			return why + " (set in " + fields[i+1] + ")", false
+		}
+	}
+	return "", true
 }

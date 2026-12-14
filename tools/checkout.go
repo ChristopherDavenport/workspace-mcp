@@ -209,6 +209,9 @@ func checkoutConfigKey(ctx context.Context, f *Files, rel string) (string, error
 		return key, nil
 	}
 	main, gitDir := lines[0], lines[1]
+	if got, err := f.Workspace().Exec(ctx, workspace.Command{Args: []string{"git", "rev-parse", "--absolute-git-dir"}, Dir: rel, Env: append(gitEnv(), "CDPATH=", "LC_ALL=C")}); err != nil || got.ExitCode != 0 || string(got.Stdout) != gitDir+"\n" {
+		return key, nil
+	}
 	if _, err := f.Rel(main); err != nil {
 		return key, nil
 	}
