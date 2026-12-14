@@ -68,7 +68,7 @@ func BashSubjects(f *Files, maxFile int64) agentpolicy.Subjects {
 // space at its ends (a newline) is outside the safe subset as given, so
 // it is never plan-stamped, whatever its trimmed form is.
 func bashFacts(ctx context.Context, an *Analyzer, args json.RawMessage, stamp bool) (calls []agenttool.FactCall, rewrite json.RawMessage, err error) {
-	if err := exactKeys(args, "command", an.Files.stampName()); err != nil {
+	if err := exactKeys(args, "command", StampField); err != nil {
 		return nil, nil, err
 	}
 	var in struct {
@@ -88,7 +88,7 @@ func bashFacts(ctx context.Context, an *Analyzer, args json.RawMessage, stamp bo
 	if writes {
 		line = lineStamp(in.Command, calls)
 	}
-	rewrite, err = stampWith(an.Files.stampName(), c, line, args)
+	rewrite, err = stampWith(c, line, args)
 	return calls, rewrite, err
 }
 
@@ -766,7 +766,7 @@ func pathFacts(f *Files, name, field, def string) func(context.Context, json.Raw
 		if err != nil {
 			return agenttool.Facts{}, err
 		}
-		rewrite, err := withStamp(f.stampName(), args, factsStamp(name, calls))
+		rewrite, err := withStamp(args, factsStamp(name, calls))
 		return agenttool.Facts{Calls: calls, Rewrite: rewrite}, err
 	}
 }
@@ -780,7 +780,7 @@ func pathFacts(f *Files, name, field, def string) func(context.Context, json.Raw
 func pathsFacts(f *Files, name, def string) func(context.Context, json.RawMessage) (agenttool.Facts, error) {
 	v := f.view()
 	return func(_ context.Context, args json.RawMessage) (agenttool.Facts, error) {
-		if err := exactKeys(args, f.stampName(), "path", "paths"); err != nil {
+		if err := exactKeys(args, StampField, "path", "paths"); err != nil {
 			return agenttool.Facts{}, err
 		}
 		var in struct {
@@ -805,7 +805,7 @@ func pathsFacts(f *Files, name, def string) func(context.Context, json.RawMessag
 		if err != nil {
 			return agenttool.Facts{}, err
 		}
-		rewrite, err := withStamp(f.stampName(), args, factsStamp(name, calls))
+		rewrite, err := withStamp(args, factsStamp(name, calls))
 		return agenttool.Facts{Calls: calls, Rewrite: rewrite}, err
 	}
 }

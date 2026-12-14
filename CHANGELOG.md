@@ -8,3 +8,4 @@ versions may break the API.
 ## Unreleased
 
 - Added: the standard workspace tools (read, write, edit, glob, grep, ls, bash, background), moved from dax's tool package with their facts claims, bash's analyzer and stamp, and their tests.
+- Added: `background` sets its task's status message to the last line of its output, so a client that cannot read the output sees where it is.

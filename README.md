@@ -13,12 +13,12 @@ The package is `github.com/ChristopherDavenport/workspace-mcp/tools`. It
 was moved from dax's tool package. To use it:
 
 ```go
-files := tools.NewFiles(ws, tools.WithStamp("dax_stamp", "Set by dax; leave it out"))
+files := tools.NewFiles(ws)
 set := tools.Builtins(files, tools.DefaultMaxRead)
 ```
 
-`WithStamp` names the field the harness sets on an allowed call; the
-default is `stamp`. Environments for a local workspace's processes come
+The field the harness sets on an allowed call is always `stamp`
+(`tools.StampField`). Environments for a local workspace's processes come
 from `DefaultEnv` (or `ChildEnv`); the names a harness passes beyond the
 built-in credential rules are the variadic `secrets`.
 

@@ -43,15 +43,12 @@ func exactKeys(args json.RawMessage, fields ...string) error {
 	return nil
 }
 
-// exactArgs is t, with the harness's stamp field moved to the key Args
-// decodes (Files.canonical), and refusing, when it runs, arguments with a
-// key that is one of the fields of Args in another case (exactKeys),
-// before the arguments are decoded into Args. f may be nil for a tool
-// with no stamp.
-func exactArgs[Args any](f *Files, t agenttool.Tool) agenttool.Tool {
+// exactArgs is t, refusing, when it runs, arguments with a key that is
+// one of the fields of Args in another case (exactKeys), before the
+// arguments are decoded into Args.
+func exactArgs[Args any](t agenttool.Tool) agenttool.Tool {
 	fields := jsonFields(reflect.TypeFor[Args]())
 	return agenttool.Wrap(t, func(ctx context.Context, c agenttool.Call) (agenttool.Result, error) {
-		c.Args = f.canonical(c.Args)
 		if err := exactKeys(c.Args, fields...); err != nil {
 			return agenttool.Result{}, err
 		}

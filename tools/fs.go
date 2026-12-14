@@ -65,12 +65,12 @@ func readCap(opts []ReadOption) int64 {
 // costs what a small one does. Past the cap, use grep to find the
 // line.
 func Read(ws *Files, opts ...ReadOption) agenttool.Tool {
-	return exactArgs[ReadArgs](ws, readTool(ws, agenttool.WithFacts(pathFacts(ws, "read", "path", "")), opts...))
+	return exactArgs[ReadArgs](readTool(ws, agenttool.WithFacts(pathFacts(ws, "read", "path", "")), opts...))
 }
 
 func readTool(ws *Files, claim agenttool.Option, opts ...ReadOption) agenttool.Tool {
 	limitBytes := readCap(opts)
-	return newTool(ws, "read", "Read a file. Returns numbered lines, at most limit lines (default 2000) or "+fmt.Sprint(maxReadBytes>>10)+" KiB in one call; tail returns the last lines instead. When it returns part of a file, a note at the end gives the lines returned, the file's line count and the offset to continue at. Use this, not cat, sed -n, head or tail in bash; to read several files, call read several times in one response. Only the first "+fmt.Sprint(limitBytes>>10)+" KiB of a file can be read; use grep to find a line in a larger one. An image (PNG, JPEG, GIF or WebP, up to "+fmt.Sprint(MaxImageBytes>>20)+" MiB) is returned as the image, for a model that takes images. An absolute path under one of the workspace's read roots (such as a module cache) can be read too.",
+	return agenttool.New("read", "Read a file. Returns numbered lines, at most limit lines (default 2000) or "+fmt.Sprint(maxReadBytes>>10)+" KiB in one call; tail returns the last lines instead. When it returns part of a file, a note at the end gives the lines returned, the file's line count and the offset to continue at. Use this, not cat, sed -n, head or tail in bash; to read several files, call read several times in one response. Only the first "+fmt.Sprint(limitBytes>>10)+" KiB of a file can be read; use grep to find a line in a larger one. An image (PNG, JPEG, GIF or WebP, up to "+fmt.Sprint(MaxImageBytes>>20)+" MiB) is returned as the image, for a model that takes images. An absolute path under one of the workspace's read roots (such as a module cache) can be read too.",
 		func(_ context.Context, in ReadArgs) (agenttool.Result, error) {
 			text := func(s string, err error) (agenttool.Result, error) {
 				return agenttool.Result{Output: openresponses.FunctionCallOutputData{Text: s}}, err
@@ -299,11 +299,11 @@ type WriteArgs struct {
 
 // Write returns a tool that creates or replaces a file.
 func Write(ws *Files) agenttool.Tool {
-	return exactArgs[WriteArgs](ws, writeTool(ws, agenttool.WithFacts(pathFacts(ws, "write", "path", ""))))
+	return exactArgs[WriteArgs](writeTool(ws, agenttool.WithFacts(pathFacts(ws, "write", "path", ""))))
 }
 
 func writeTool(ws *Files, claim agenttool.Option) agenttool.Tool {
-	return newTool(ws, "write", "Create or overwrite a file with the given content. Parent directories are created.",
+	return agenttool.New("write", "Create or overwrite a file with the given content. Parent directories are created.",
 		func(_ context.Context, in WriteArgs) (string, error) {
 			if err := ws.checkTouched("write", "", in.Path, in.Stamp); err != nil {
 				return "", err
@@ -330,12 +330,12 @@ type EditArgs struct {
 
 // Edit returns a tool that replaces one exact occurrence of a string.
 func Edit(ws *Files, opts ...ReadOption) agenttool.Tool {
-	return exactArgs[EditArgs](ws, editTool(ws, agenttool.WithFacts(pathFacts(ws, "edit", "path", "")), opts...))
+	return exactArgs[EditArgs](editTool(ws, agenttool.WithFacts(pathFacts(ws, "edit", "path", "")), opts...))
 }
 
 func editTool(ws *Files, claim agenttool.Option, opts ...ReadOption) agenttool.Tool {
 	limitBytes := readCap(opts)
-	return newTool(ws, "edit", "Replace old_string with new_string in a file. old_string must appear exactly once; include enough surrounding lines to make it unique. Returns the changed lines with "+fmt.Sprint(editContext)+" lines around them, numbered as read numbers them, so there is no need to read the file again to check the edit.",
+	return agenttool.New("edit", "Replace old_string with new_string in a file. old_string must appear exactly once; include enough surrounding lines to make it unique. Returns the changed lines with "+fmt.Sprint(editContext)+" lines around them, numbered as read numbers them, so there is no need to read the file again to check the edit.",
 		func(_ context.Context, in EditArgs) (string, error) {
 			if err := ws.checkTouched("edit", "", in.Path, in.Stamp); err != nil {
 				return "", err

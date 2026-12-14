@@ -24,8 +24,8 @@ until it is switched to this one.
 
 - `tools`: the eight standard tools (`Read`, `Write`, `Edit`, `Glob`,
   `Grep`, `LS`, `Bash`, `Process`), `Builtins`, `BuiltinsWith` and
-  `ReadOnly`; `Files`, a tool's view of a workspace, and `NewFiles` with
-  its `WithStamp` option; the analyzer (`Analyzer`, `BashSubjects`,
+  `ReadOnly`; `Files`, a tool's view of a workspace, and `NewFiles`; the
+  analyzer (`Analyzer`, `BashSubjects`,
   `PathSubjects`, `Check` in `check.go`, `plan.go`, `safebash.go`,
   `shell.go`); the stamp (`stamp.go`); the confinement a box may cover
   (`confine.go`); the environment a child gets (`env.go`); `read_output`
@@ -46,9 +46,10 @@ until it is switched to this one.
   `safeWords` and `readOnlyArgs` in `safebash.go`. Widening either needs
   a test in the analyzer's tests that runs it through real bash
   (`diff_test.go`), and a reason in the commit.
-- The stamp field is the harness's: `NewFiles(ws, WithStamp(field, desc))`
-  names it for every tool built over those `Files`. The default is
-  `stamp`. An argument struct decodes the stamp as `stamp` only.
+- The stamp field is `StampField` (`stamp`), fixed for every tool. Each
+  argument struct declares it with the same description, so the schema
+  names it and agenttool checks the arguments; there is no per-harness
+  name.
 - A new file tool gets a claim (`WithFacts`) that names only its own
   tool's subjects, and a case in the cross-workspace tests
   (`tools/helpers_test.go`'s `served` and `tunneled`).

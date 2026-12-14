@@ -7,6 +7,7 @@ package tools
 // 0001 §8 then ends what they started).
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/ChristopherDavenport/agenttool"
@@ -208,14 +210,13 @@ func Process(f *Files, maxFile int64, opts ...ProcessOption) agenttool.Tool {
 		"its end, with its exit status and the output you have not read, comes to you by itself as a message, so never sleep in bash to poll it. " +
 		"To wait for it, end your turn: its end wakes you. Look at its output early with " + taskguide.OutputTool + ", " +
 		"stop it with " + taskguide.CancelTool + ", and list it with " + taskguide.ListTool + ". Processes end with the session."
-	t := newTool(f, "background", desc,
+	t := agenttool.New("background", desc,
 		func(ctx context.Context, in startArgs) (agenttool.Result, error) {
 			return p.run(ctx, ProcessArgs{Action: in.Action, Command: in.Command, Stamp: in.Stamp})
 		}, agenttool.WithFacts(p.facts), agenttool.WithBarrier(), agenttool.WithCloser(p.close),
 		agenttool.WithTaskResumer(p.resume))
 	fields := jsonFields(reflect.TypeFor[ProcessArgs]())
 	return agenttool.Wrap(t, func(ctx context.Context, c agenttool.Call) (agenttool.Result, error) {
-		c.Args = f.canonical(c.Args)
 		if err := exactKeys(c.Args, fields...); err != nil {
 			return agenttool.Result{}, err
 		}
@@ -355,7 +356,7 @@ func (rw redactWriter) Write(b []byte) (int, error) {
 // for the arguments; list, output, wait and stop as the call itself, which
 // the process rules match by action.
 func (p *processes) facts(ctx context.Context, args json.RawMessage) (agenttool.Facts, error) {
-	if err := exactKeys(args, "action", "command", "id", "timeout_seconds", p.f.stampName()); err != nil {
+	if err := exactKeys(args, "action", "command", "id", "timeout_seconds", StampField); err != nil {
 		return agenttool.Facts{}, err
 	}
 	var in ProcessArgs
@@ -380,11 +381,10 @@ func (p *processes) facts(ctx context.Context, args json.RawMessage) (agenttool.
 			calls[i].Tool = "bash"
 		}
 	}
-	// rewrite is bashFacts' arguments, with the stamp in the harness's field.
-	field := p.f.stampName()
+	// rewrite is bashFacts' arguments, with the stamp in its field.
 	var stamped map[string]json.RawMessage
 	var value string
-	if rewrite == nil || json.Unmarshal(rewrite, &stamped) != nil || json.Unmarshal(stamped[field], &value) != nil || value == "" {
+	if rewrite == nil || json.Unmarshal(rewrite, &stamped) != nil || json.Unmarshal(stamped[StampField], &value) != nil || value == "" {
 		return agenttool.Facts{Calls: calls}, nil
 	}
 	var m map[string]json.RawMessage
@@ -392,7 +392,7 @@ func (p *processes) facts(ctx context.Context, args json.RawMessage) (agenttool.
 		return agenttool.Facts{}, err
 	}
 	s, _ := json.Marshal(value)
-	m[field] = s
+	m[StampField] = s
 	out, err := json.Marshal(m)
 	return agenttool.Facts{Calls: calls, Rewrite: out}, err
 }
@@ -561,6 +561,8 @@ func (p *processes) startTask(ctx context.Context, r *proc) (agenttool.Result, e
 		}
 		agenttool.SetTaskMessage(tctx, "running: "+oneLineCommand(r.command))
 		r.teeTo(agenttool.TaskWriter(tctx))
+		stop := r.showLastLine(tctx)
+		defer stop()
 		select {
 		case <-r.done:
 		case <-tctx.Done():
@@ -582,6 +584,88 @@ func (p *processes) startTask(ctx context.Context, r *proc) (agenttool.Result, e
 		return agenttool.Text(r.report(true) + "\n" + taskguide.Started(fmt.Sprintf("Background process [%d]", r.id), t.ID()))
 	})
 	return res, err
+}
+
+// taskLineEvery is how often a task's message is brought up to date with
+// the last line of its process's output while the process runs;
+// taskLineMax is the most bytes of that line a message carries.
+const (
+	taskLineEvery = 500 * time.Millisecond
+	taskLineMax   = 200
+)
+
+// showLastLine keeps the message of the task ctx runs under at the last
+// line of the process's output. It is looked at every taskLineEvery while
+// the process runs, and once more when the returned stop is called, which
+// the task does as it ends. The message is set only when the line changed,
+// so a quiet process sets nothing.
+func (r *proc) showLastLine(ctx context.Context) (stop func()) {
+	var shown string
+	show := func() {
+		if line := r.lastOutputLine(); line != "" && line != shown {
+			shown = line
+			agenttool.SetTaskMessage(ctx, line)
+		}
+	}
+	halt, halted := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(halted)
+		tick := time.NewTicker(taskLineEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-tick.C:
+				show()
+			case <-halt:
+				return
+			}
+		}
+	}()
+	return func() {
+		close(halt)
+		<-halted
+		show()
+	}
+}
+
+// lastOutputLine is the last non-empty line of the output the process has
+// printed (the kept bytes), as taskLine shows it; "" when none of the kept
+// output is a non-empty line.
+func (r *proc) lastOutputLine() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	end := len(r.out)
+	for end > 0 {
+		start := bytes.LastIndexByte(r.out[:end], '\n') + 1
+		if line := bytes.TrimSpace(r.out[start:end]); len(line) > 0 {
+			return taskLine(string(line), r.redact)
+		}
+		end = start - 1
+	}
+	return ""
+}
+
+// taskLine is a line as a task's message shows it: credentials removed
+// where the call's plan says so (as output is), control characters as
+// spaces, and cut to taskLineMax bytes at a character boundary.
+func taskLine(line string, redact bool) string {
+	if redact {
+		line = redactUserinfo(line)
+	}
+	line = strings.TrimSpace(strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return ' '
+		}
+		return c
+	}, line))
+	if len(line) > taskLineMax {
+		cut := taskLineMax
+		for cut > 0 && !utf8.RuneStart(line[cut]) {
+			cut--
+		}
+		line = strings.TrimRight(line[:cut], " ")
+	}
+	return line
 }
 
 // lateResult is the process's end as its task's result: its state line

@@ -86,14 +86,14 @@ func Bash(f *Files, opts ...BashOption) agenttool.Tool {
 		o(&cfg)
 	}
 	an := &Analyzer{Files: f, MaxFile: cfg.maxFile}
-	return exactArgs[BashArgs](f, bashTool(f, cfg, agenttool.WithFacts(func(ctx context.Context, args json.RawMessage) (agenttool.Facts, error) {
+	return exactArgs[BashArgs](bashTool(f, cfg, agenttool.WithFacts(func(ctx context.Context, args json.RawMessage) (agenttool.Facts, error) {
 		calls, rewrite, err := bashFacts(ctx, an, args, true)
 		return agenttool.Facts{Calls: calls, Rewrite: rewrite}, err
 	})))
 }
 
 func bashTool(f *Files, cfg bashConfig, claim agenttool.Option) agenttool.Tool {
-	return newTool(f, "bash", "Run a bash command in the working directory (the workspace root) and return its combined output and exit code. For builds, tests, git and other programs, not for looking at files: use read (not cat, sed -n, head, tail, wc), grep (not grep, rg), glob (not find) and ls (not ls). Call several tools in one response rather than chaining looks with && or ;. Give paths relative to the workspace root, or absolute inside it, rather than cd.",
+	return agenttool.New("bash", "Run a bash command in the working directory (the workspace root) and return its combined output and exit code. For builds, tests, git and other programs, not for looking at files: use read (not cat, sed -n, head, tail, wc), grep (not grep, rg), glob (not find) and ls (not ls). Call several tools in one response rather than chaining looks with && or ;. Give paths relative to the workspace root, or absolute inside it, rather than cd.",
 		func(ctx context.Context, in BashArgs) (string, error) {
 			if strings.TrimSpace(in.Command) == "" {
 				return "", errors.New("command is required")

@@ -46,18 +46,12 @@ type Files struct {
 	// parallel calls of one agent) cannot lose an edit to a write
 	// based on an older read.
 	writes sync.Mutex
-	// stamp names the field the harness sets on an allowed call (WithStamp).
-	stamp stampField
 }
 
 // NewFiles is the tools' view of ws. The workspace stays its owner's to
-// close. opts configure it (WithStamp); every tool built over it shares
-// them.
-func NewFiles(ws workspace.Workspace, opts ...FilesOption) *Files {
-	f := &Files{ws: ws, dir: filepath.Clean(ws.Root()), stamp: stampField{field: stampArg, desc: defaultStampDesc}}
-	for _, o := range opts {
-		o(f)
-	}
+// close.
+func NewFiles(ws workspace.Workspace) *Files {
+	f := &Files{ws: ws, dir: filepath.Clean(ws.Root())}
 	if r, ok := ws.(interface{ Real() string }); ok {
 		f.real = r.Real()
 	}

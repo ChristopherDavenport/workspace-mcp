@@ -123,11 +123,11 @@ type GlobArgs struct {
 // doublestar-style pattern, sorted. It skips .git and common vendored
 // directories.
 func Glob(ws *Files) agenttool.Tool {
-	return exactArgs[GlobArgs](ws, globTool(ws, agenttool.WithFacts(pathFacts(ws, "glob", "path", "."))))
+	return exactArgs[GlobArgs](globTool(ws, agenttool.WithFacts(pathFacts(ws, "glob", "path", "."))))
 }
 
 func globTool(ws *Files, claim agenttool.Option) agenttool.Tool {
-	return newTool(ws, "glob", "Find files by glob pattern, e.g. **/*.go. Paths are relative to the search directory and sorted. Skips .git, node_modules, vendor and similar directories. A path under one of the workspace's read roots is searched too, and its paths are given absolute. Use this, not find in bash.",
+	return agenttool.New("glob", "Find files by glob pattern, e.g. **/*.go. Paths are relative to the search directory and sorted. Skips .git, node_modules, vendor and similar directories. A path under one of the workspace's read roots is searched too, and its paths are given absolute. Use this, not find in bash.",
 		func(ctx context.Context, in GlobArgs) (string, error) {
 			if err := ws.checkTouched("glob", ".", in.Path, in.Stamp); err != nil {
 				return "", err
@@ -305,7 +305,7 @@ type GrepArgs struct {
 // around them when asked, or the files that match, or a count a file.
 // It searches path and each of paths, and its facts claim names each.
 func Grep(ws *Files) agenttool.Tool {
-	return exactArgs[GrepArgs](ws, grepTool(ws, agenttool.WithFacts(pathsFacts(ws, "grep", "."))))
+	return exactArgs[GrepArgs](grepTool(ws, agenttool.WithFacts(pathsFacts(ws, "grep", "."))))
 }
 
 // literalBar is grep's note for a search that found nothing with \| in
@@ -313,7 +313,7 @@ func Grep(ws *Files) agenttool.Tool {
 const literalBar = `(no matches; in Go RE2 \| matches a literal bar: write a|b for alternation)`
 
 func grepTool(ws *Files, claim agenttool.Option) agenttool.Tool {
-	return newTool(ws, "grep", "Search file contents for a regular expression. Returns path:line:text, sorted by path, with context lines around each match when asked, or the matching files, or a count a file. Skips binary files, .git, node_modules, vendor and similar directories. An absolute path under one of the workspace's read roots is searched too. Use this, not grep or rg in bash; search several paths in one call with paths.",
+	return agenttool.New("grep", "Search file contents for a regular expression. Returns path:line:text, sorted by path, with context lines around each match when asked, or the matching files, or a count a file. Skips binary files, .git, node_modules, vendor and similar directories. An absolute path under one of the workspace's read roots is searched too. Use this, not grep or rg in bash; search several paths in one call with paths.",
 		func(ctx context.Context, in GrepArgs) (string, error) {
 			targets := searchPaths(in.Path, in.Paths)
 			if err := ws.checkTouchedPaths("grep", ".", targets, in.Stamp); err != nil {
@@ -597,11 +597,11 @@ type LSArgs struct {
 // with a trailing slash, files with their size. It lists path and each
 // of paths, and its facts claim names each.
 func LS(ws *Files) agenttool.Tool {
-	return exactArgs[LSArgs](ws, lsTool(ws, agenttool.WithFacts(pathsFacts(ws, "ls", "."))))
+	return exactArgs[LSArgs](lsTool(ws, agenttool.WithFacts(pathsFacts(ws, "ls", "."))))
 }
 
 func lsTool(ws *Files, claim agenttool.Option) agenttool.Tool {
-	return newTool(ws, "ls", "List the entries of a directory, sorted: directories end in /, files show their size in bytes. List several directories in one call with paths, each under its own heading; pattern keeps the names that match a glob. An absolute path under one of the workspace's read roots can be listed too. Use this, not ls in bash.",
+	return agenttool.New("ls", "List the entries of a directory, sorted: directories end in /, files show their size in bytes. List several directories in one call with paths, each under its own heading; pattern keeps the names that match a glob. An absolute path under one of the workspace's read roots can be listed too. Use this, not ls in bash.",
 		func(_ context.Context, in LSArgs) (string, error) {
 			targets := searchPaths(in.Path, in.Paths)
 			if err := ws.checkTouchedPaths("ls", ".", targets, in.Stamp); err != nil {

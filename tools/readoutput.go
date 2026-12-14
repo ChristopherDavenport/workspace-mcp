@@ -15,5 +15,5 @@ type ReadOutputArgs = harness.ReadOutputArgs
 // field in another case, as this package's tools do. It runs where the session
 // does, not in the workspace.
 func ReadOutput() agenttool.Tool {
-	return exactArgs[ReadOutputArgs](nil, harness.ReadOutput())
+	return exactArgs[ReadOutputArgs](harness.ReadOutput())
 }

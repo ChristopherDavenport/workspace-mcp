@@ -120,6 +120,69 @@ func TestTheBackgroundToolOffersOnlyStart(t *testing.T) {
 	}
 }
 
+// A process that became a task keeps its message at the last line of its
+// output as the output comes: a client that cannot read the output sees
+// where it is. Blank lines do not count, and the end sets the last line.
+func TestATaskMessageIsTheLastLineOfItsOutput(t *testing.T) {
+	pt := Process(newWS(t, t.TempDir()), 0)
+	tasks := &agenttool.LocalTasks{KeepOutput: 4096}
+	ctx := agenttool.ContextWithTasks(context.Background(), tasks)
+	args := `{"action":"start","command":"echo alpha; echo beta; sleep 3; echo gamma; echo; echo"}`
+	res, err := pt.Execute(ctx, agenttool.Call{ID: "c1", Args: json.RawMessage(args)})
+	if err != nil || res.Task == nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	// Once the settle has passed, beta is the last line for about 1.5s,
+	// before gamma is printed; the message reaches it while the task runs.
+	seen := false
+	for deadline := time.Now().Add(10 * time.Second); !seen && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		st, _ := res.Task.State(context.Background())
+		seen = st.Message == "beta"
+	}
+	if !seen {
+		t.Fatal("the task's message never said beta, the last line while it ran")
+	}
+	select {
+	case <-res.Task.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the task did not end")
+	}
+	st, _ := res.Task.State(context.Background())
+	if st.Status != agenttool.TaskCompleted || st.Message != "gamma" {
+		t.Fatalf("end %+v: want the message gamma, the last non-empty line", st)
+	}
+}
+
+// A task's message is a line of the process's output as taskLine shows
+// it: the last non-empty line, with credentials removed where the call's
+// plan says so, control characters as spaces, and at most taskLineMax
+// bytes, cut at a character boundary.
+func TestTheTaskMessageIsTheLastOutputLine(t *testing.T) {
+	long := strings.Repeat("é", 150) // 300 bytes, two to a character
+	for _, tc := range []struct {
+		name   string
+		out    string
+		redact bool
+		want   string
+	}{
+		{"no output", "", false, ""},
+		{"blank lines only", "  \n\t\n\n", false, ""},
+		{"the last non-empty line", "one\ntwo\n\n  \n", false, "two"},
+		{"no newline", "partial", false, "partial"},
+		{"control characters", "ok\x1b[0m\x07\n", false, "ok [0m"},
+		{"credentials, where the plan says", "clone https://me:secret@example.com/r\n", true, "clone https://***@example.com/r"},
+		{"credentials, as the call was typed", "clone https://me:secret@example.com/r\n", false, "clone https://me:secret@example.com/r"},
+		{"cut at a character", "x" + long, false, "x" + strings.Repeat("é", 99)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &proc{out: []byte(tc.out), redact: tc.redact}
+			if got := r.lastOutputLine(); got != tc.want {
+				t.Errorf("message %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A resumed session's started record of a process task is lost whatever
 // it carries, and the error says why and what was done: nothing without
 // a ref, and a ref this workspace cannot act on ends nothing.

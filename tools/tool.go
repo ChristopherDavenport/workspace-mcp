@@ -15,8 +15,7 @@
 // analysis: what a call would touch, and bash's stamped plan; the
 // session takes the policy's subjects and the stamp from the claims.
 //
-// A harness names the stamp field its calls carry with WithStamp, given
-// to NewFiles; the default is "stamp".
+// A harness's calls carry the stamp in the field StampField names.
 package tools
 
 import (
