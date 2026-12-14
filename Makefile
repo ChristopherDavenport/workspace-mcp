@@ -20,9 +20,17 @@ build:
 # more, with what the SDK itself requires: its JSON and schema packages
 # and the golang.org/x modules it uses. They are allowed as the SDK's
 # dependencies and no further.
+#
+# toolbundle, which bundle builds the command line form of the tools
+# with, comes in with agentskill, which it writes the skill with, and
+# agentskill's YAML parser. Those three are allowed here and nothing
+# they bring in beyond that.
 deps:
 	@deps=$$($(GO) list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./... \
 	  | grep -v '^github.com/ChristopherDavenport/workspace-mcp' \
+	  | grep -v '^github.com/ChristopherDavenport/toolbundle' \
+	  | grep -v '^github.com/ChristopherDavenport/agentskill' \
+	  | grep -v '^go.yaml.in/yaml/v3' \
 	  | grep -v '^github.com/ChristopherDavenport/agenttool' \
 	  | grep -v '^github.com/ChristopherDavenport/agentworkspace' \
 	  | grep -v '^github.com/ChristopherDavenport/agentpolicy' \

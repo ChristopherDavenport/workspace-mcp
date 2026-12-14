@@ -1,5 +1,7 @@
 github.com/ChristopherDavenport/agentpolicy v0.0.22 h1:jPdyreO50XutysnFVvqj0RTuIwjgZxm5r6G0QnWBPdA=
 github.com/ChristopherDavenport/agentpolicy v0.0.22/go.mod h1:pQpWUPH/DIpnB2T83KYa7iI3xRgOc5BKqDp1EWhh3FE=
+github.com/ChristopherDavenport/agentskill v0.0.14 h1:f6O900bxaqj7/j76tbf5qnGl6ikS8PZyj51iaNhbfwc=
+github.com/ChristopherDavenport/agentskill v0.0.14/go.mod h1:s4xR92AfqgWzf+j1lP1set7TdPsznC5OQXXm6le0kXQ=
 github.com/ChristopherDavenport/agenttool v0.0.37 h1:A89D1BEU949ci6mBNxt9ALIQ37WV9smDBHc04Yb8fAs=
 github.com/ChristopherDavenport/agenttool v0.0.37/go.mod h1:yDT8aE6vbb4UNONucpjfa0hiarMSaCr8eXa3baDg/jo=
 github.com/ChristopherDavenport/agenttool/mcpclient v0.0.37 h1:nRqAGN94lqfIurcMKDf31w1oKxP9VaDw8xVk+hq4rTc=
@@ -16,6 +18,8 @@ github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.15 h1:FW0JkXEdNNtp7U2
 github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.15/go.mod h1:I2j7B1g0D5iUp7hBD36r7xIBgMsZvt1Mh1BRmD+5B5A=
 github.com/ChristopherDavenport/openresponses v0.0.24 h1:7rdkP3uEriydIcuXe7iMpn0d7QzYo03c4W9KKuei8q0=
 github.com/ChristopherDavenport/openresponses v0.0.24/go.mod h1:oZT6GCySXw3+vL5LzrJrRI5qagBumqvwDZdp6Kr++a8=
+github.com/ChristopherDavenport/toolbundle v0.0.4 h1:xW/5OQEJJeaLq+aAmUWYWuxvOJTNACB8X62UrEEiScU=
+github.com/ChristopherDavenport/toolbundle v0.0.4/go.mod h1:J6qP4SQgEIcHxqcYwIlDTB+BL9A9HgjpadfxeT8tutA=
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
 github.com/golang-jwt/jwt/v5 v5.3.1 h1:kYf81DTWFe7t+1VvL7eS+jKFVWaUnK9cB1qbwn63YCY=
@@ -32,6 +36,8 @@ github.com/segmentio/encoding v0.5.4 h1:OW1VRern8Nw6ITAtwSZ7Idrl3MXCFwXHPgqESYfv
 github.com/segmentio/encoding v0.5.4/go.mod h1:HS1ZKa3kSN32ZHVZ7ZLPLXWvOVIiZtyJnO1gPH1sKt0=
 github.com/yosida95/uritemplate/v3 v3.0.2 h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zIM+UJPGz4=
 github.com/yosida95/uritemplate/v3 v3.0.2/go.mod h1:ILOh0sOhIJR3+L/8afwt/kE++YT040gmv5BQTMR2HP4=
+go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
+go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
 golang.org/x/oauth2 v0.35.0 h1:Mv2mzuHuZuY2+bkyWXIHMfhNdJAdwW3FuWeCPYN5GVQ=
 golang.org/x/oauth2 v0.35.0/go.mod h1:lzm5WQJQwKZ3nwavOZ3IS5Aulzxi68dUSgRHujetwEA=
 golang.org/x/sync v0.20.0 h1:e0PTpb7pjO8GAtTs2dQ6jYa5BWYlMuX047Dco/pItO4=

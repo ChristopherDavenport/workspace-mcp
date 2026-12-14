@@ -1,0 +1,184 @@
+package bundle
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ChristopherDavenport/toolbundle"
+)
+
+// standard is the standard bundle over dir, with its workspace closed when
+// the test ends.
+func standard(t *testing.T, dir string) toolbundle.Bundle {
+	t.Helper()
+	b, ws, err := Standard(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ws.Close() })
+	return b
+}
+
+// runCLI runs b's program with args, as toolbundle.Main runs it from the
+// command line, and returns what it wrote to standard output and standard
+// error, and its exit status. Main takes the process's own streams, so
+// they are files for the call and restored after it. The tests that use
+// it do not run in parallel.
+func runCLI(t *testing.T, b toolbundle.Bundle, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	dir := t.TempDir()
+	in, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	outPath, errPath := filepath.Join(dir, "stdout"), filepath.Join(dir, "stderr")
+	outF, err := os.Create(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outF.Close()
+	errF, err := os.Create(errPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer errF.Close()
+
+	savedIn, savedOut, savedErr := os.Stdin, os.Stdout, os.Stderr
+	os.Stdin, os.Stdout, os.Stderr = in, outF, errF
+	code = toolbundle.Main(context.Background(), b, append([]string{Name}, args...))
+	os.Stdin, os.Stdout, os.Stderr = savedIn, savedOut, savedErr
+
+	if err := outF.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := errF.Close(); err != nil {
+		t.Fatal(err)
+	}
+	o, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := os.ReadFile(errPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(o), string(e), code
+}
+
+// writeFile makes name under dir with content, for a call to read.
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCallsRunTheToolsAsCommands: each standard tool runs as a command of
+// the program, with the status and the output a call gives, over a
+// directory that holds notes.txt.
+func TestCallsRunTheToolsAsCommands(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		code   int
+		stdout string // must be in the standard output
+		stderr string // must be in the standard error
+	}{
+		{"read a file", []string{"read", "--path", "notes.txt"}, 0, "hello", ""},
+		{"search with grep", []string{"grep", "--pattern", "world"}, 0, "notes.txt:2:world", ""},
+		{"list with ls", []string{"ls"}, 0, "notes.txt", ""},
+		{"match with glob", []string{"glob", "--pattern", "*.txt"}, 0, "notes.txt", ""},
+		{"run bash without a stamp", []string{"bash", "--command", "cat notes.txt"}, 0, "hello", ""},
+		{"background is absent", []string{"background", "--command", "true"}, 2, "", `unknown command "background"`},
+		{"an unknown tool", []string{"frobnicate"}, 2, "", `unknown command "frobnicate"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "notes.txt", "hello\nworld\n")
+			stdout, stderr, code := runCLI(t, standard(t, dir), tc.args...)
+			if code != tc.code {
+				t.Errorf("exit %d, want %d (stderr %q)", code, tc.code, stderr)
+			}
+			if !strings.Contains(stdout, tc.stdout) {
+				t.Errorf("stdout %q, want it to hold %q", stdout, tc.stdout)
+			}
+			if !strings.Contains(stderr, tc.stderr) {
+				t.Errorf("stderr %q, want it to hold %q", stderr, tc.stderr)
+			}
+		})
+	}
+}
+
+// TestWriteAndEditChangeTheFile: write makes a file in the directory and
+// edit replaces the one occurrence it is given, both through the command
+// line, with what is on disk afterwards.
+func TestWriteAndEditChangeTheFile(t *testing.T) {
+	dir := t.TempDir()
+	b := standard(t, dir)
+	if _, stderr, code := runCLI(t, b, "write", "--path", "made.txt", "--content", "hello\n"); code != 0 {
+		t.Fatalf("write: exit %d, stderr %q", code, stderr)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "made.txt")); err != nil || string(got) != "hello\n" {
+		t.Fatalf("made.txt on disk: %q, %v", got, err)
+	}
+	if _, stderr, code := runCLI(t, b, "edit", "--path", "made.txt", "--old_string", "hello", "--new_string", "bye"); code != 0 {
+		t.Fatalf("edit: exit %d, stderr %q", code, stderr)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "made.txt")); err != nil || string(got) != "bye\n" {
+		t.Errorf("made.txt after edit: %q, %v", got, err)
+	}
+}
+
+// TestHelpAndSkillNameEachToolButNoBackground: the usage names each tool
+// of the standard set and not background, and so does the skill export
+// writes, which pre-approves nothing.
+func TestHelpAndSkillNameEachToolButNoBackground(t *testing.T) {
+	tools := []string{"read", "write", "edit", "glob", "grep", "ls", "bash"}
+	dir := t.TempDir()
+	b := standard(t, dir)
+
+	help, _, code := runCLI(t, b, "help")
+	if code != 0 {
+		t.Fatalf("help: exit %d", code)
+	}
+	for _, name := range tools {
+		if !strings.Contains(help, name) {
+			t.Errorf("help does not name %s:\n%s", name, help)
+		}
+	}
+	if strings.Contains(help, "background") {
+		t.Errorf("help names background:\n%s", help)
+	}
+
+	out := t.TempDir()
+	stdout, stderr, code := runCLI(t, b, "export-skill", out)
+	if code != 0 {
+		t.Fatalf("export-skill: exit %d, stderr %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "no command is pre-approved") {
+		t.Errorf("export-skill did not say nothing is pre-approved: %q", stdout)
+	}
+	data, err := os.ReadFile(filepath.Join(out, Name, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := string(data)
+	for _, name := range tools {
+		if !strings.Contains(skill, Name+" "+name) {
+			t.Errorf("the skill does not name the %s command", name)
+		}
+	}
+	if !strings.Contains(skill, "There is no background tool") {
+		t.Errorf("the skill does not say background is absent:\n%s", skill)
+	}
+	if strings.Contains(skill, Name+" background") {
+		t.Errorf("the skill names a background command")
+	}
+	if strings.Contains(skill, "allowed-tools") || strings.Contains(skill, "Bash(") {
+		t.Errorf("the skill pre-approves a command:\n%s", skill)
+	}
+}
