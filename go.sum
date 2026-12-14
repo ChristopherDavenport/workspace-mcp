@@ -1,0 +1,14 @@
+github.com/ChristopherDavenport/agentpolicy v0.0.22 h1:jPdyreO50XutysnFVvqj0RTuIwjgZxm5r6G0QnWBPdA=
+github.com/ChristopherDavenport/agentpolicy v0.0.22/go.mod h1:pQpWUPH/DIpnB2T83KYa7iI3xRgOc5BKqDp1EWhh3FE=
+github.com/ChristopherDavenport/agenttool v0.0.37 h1:A89D1BEU949ci6mBNxt9ALIQ37WV9smDBHc04Yb8fAs=
+github.com/ChristopherDavenport/agenttool v0.0.37/go.mod h1:yDT8aE6vbb4UNONucpjfa0hiarMSaCr8eXa3baDg/jo=
+github.com/ChristopherDavenport/agentturn v0.0.46 h1:g+UbkuX79LKKVsPodVAWu8nQ0avupoOUDYif8XY9J+Y=
+github.com/ChristopherDavenport/agentturn v0.0.46/go.mod h1:jzJ+hd3YT+x5KEov+oRAcRgaeIgf7QUwSOqtHhOL758=
+github.com/ChristopherDavenport/agentworkspace v0.0.15 h1:39J/sS6twazg3WBgQDDTPfT7tddXwbS0EdTj7lqWhTs=
+github.com/ChristopherDavenport/agentworkspace v0.0.15/go.mod h1:SvUSPNOIoOBhmtDKnGn1QBdgaDXTUwutX49JKjIkpQs=
+github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.15 h1:FW0JkXEdNNtp7U2uhN8N52MPS5oC/njAmCMiT8wZaTM=
+github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.15/go.mod h1:I2j7B1g0D5iUp7hBD36r7xIBgMsZvt1Mh1BRmD+5B5A=
+github.com/ChristopherDavenport/openresponses v0.0.24 h1:7rdkP3uEriydIcuXe7iMpn0d7QzYo03c4W9KKuei8q0=
+github.com/ChristopherDavenport/openresponses v0.0.24/go.mod h1:oZT6GCySXw3+vL5LzrJrRI5qagBumqvwDZdp6Kr++a8=
+github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
+github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
