@@ -390,7 +390,7 @@ func (s shape) differs(o shape) string {
 		return fmt.Sprintf("it serves the sets %v, not %v", setNames(o.sets), setNames(s.sets))
 	}
 	if s.maxRead != 0 && o.maxRead != 0 && s.maxRead != o.maxRead {
-		return fmt.Sprintf("its tools read up to %d bytes of a file, not %d (its --max-read-bytes changed)", o.maxRead, s.maxRead)
+		return fmt.Sprintf("its tools read up to %d bytes of a file, not %d (the server's read ceiling changed)", o.maxRead, s.maxRead)
 	}
 	names := func(ts []Tool) []string {
 		out := make([]string, len(ts))
@@ -413,21 +413,21 @@ func (s shape) differs(o shape) string {
 }
 
 // readLimitWarning is what a session that asked for asked as its read
-// limit (zero: tools.DefaultMaxRead) is told of got, the limit the
+// limit (zero: tools.DefaultMaxRead) is told of got, the read ceiling the
 // executor server gave its tools (zero: an executor older than the
-// limit, which says none): that it is lower than asked, or, from an
-// older executor, that the session's setting does not reach it. ""
-// when there is nothing to say.
+// limit, which says none): that the ceiling is lower than asked, or,
+// from an older executor, that the session's read limit does not reach
+// it. "" when there is nothing to say.
 func readLimitWarning(asked, got int64, server sdk.Implementation) string {
-	want, setting := asked, fmt.Sprintf("max_read_bytes is %d", asked)
+	want, setting := asked, fmt.Sprintf("the session's read limit is %d", asked)
 	if want <= 0 {
-		want, setting = tools.DefaultMaxRead, fmt.Sprintf("max_read_bytes is the default, %d", tools.DefaultMaxRead)
+		want, setting = tools.DefaultMaxRead, fmt.Sprintf("the session's read limit is the default, %d", tools.DefaultMaxRead)
 	}
 	switch {
 	case got == 0 && want != tools.DefaultMaxRead:
-		return fmt.Sprintf("%s, but the executor (%s %s) is older than the setting and does not take it: its tools read what its own --max-read-bytes says; update the server where it runs", setting, server.Name, server.Version)
+		return fmt.Sprintf("%s, but the executor (%s %s) is older than the read limit and does not take one: its tools read up to its own read ceiling; update the server where it runs", setting, server.Name, server.Version)
 	case got > 0 && got < want:
-		return fmt.Sprintf("%s, but the executor (%s %s) caps it at %d bytes, so its tools read no more of a file than that; to allow more, pass `--max-read-bytes %d` to the server where it runs", setting, server.Name, server.Version, got, want)
+		return fmt.Sprintf("%s, but the executor (%s %s) caps it at %d bytes, the server's read ceiling, so its tools read no more of a file than that; to allow more, raise the server's read ceiling to %d bytes", setting, server.Name, server.Version, got, want)
 	}
 	return ""
 }

@@ -85,10 +85,10 @@ func cutAt(limit int64) string {
 	return fmt.Sprintf("stopped after the first %d of %d bytes", limit, bigFile)
 }
 
-// A session's tools read what it asked for, up to the executor's
-// ceiling, which is tools.DefaultMaxRead when the executor's flag is unset;
-// the offering says what applies, and the session is warned when it is
-// less than it asked, with the flag that would allow more.
+// A session's tools read what it asked for, up to the executor's read
+// ceiling, which is tools.DefaultMaxRead when the ceiling is unset; the
+// offering says what applies, and the session is warned when it is less
+// than it asked, with the ceiling that would allow more.
 func TestASessionReadsWhatItAskedUpToTheCeiling(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -98,10 +98,10 @@ func TestASessionReadsWhatItAskedUpToTheCeiling(t *testing.T) {
 	}{
 		{"below the ceiling", 8192, 4096, 4096, ""},
 		{"at the ceiling", 8192, 8192, 8192, ""},
-		{"above the ceiling", 8192, 16384, 8192, "pass `--max-read-bytes 16384` to the server where it runs"},
+		{"above the ceiling", 8192, 16384, 8192, "raise the server's read ceiling to 16384 bytes"},
 		{"the default under an unset flag", 0, 0, tools.DefaultMaxRead, ""},
 		{"above the default under an unset flag", 0, 3 << 20, tools.DefaultMaxRead, fmt.Sprintf("caps it at %d bytes", tools.DefaultMaxRead)},
-		{"the default under a lower flag", 4096, 0, 4096, "max_read_bytes is the default"},
+		{"the default under a lower flag", 4096, 0, 4096, "the session's read limit is the default"},
 		{"the default under a higher flag", 8 << 20, 0, tools.DefaultMaxRead, ""},
 		{"below the default under an unset flag", 0, 4096, 4096, ""},
 	} {
@@ -121,6 +121,8 @@ func TestASessionReadsWhatItAskedUpToTheCeiling(t *testing.T) {
 			switch got := w.String(); {
 			case tc.warns == "" && got != "":
 				t.Errorf("warned %q", got)
+			case strings.Contains(got, "max-read") || strings.Contains(got, "max_read"):
+				t.Errorf("warned %q, which names a flag or a key; it names the session's read limit and the server's read ceiling", got)
 			case tc.warns != "" && (!strings.Contains(got, tc.warns) || !strings.Contains(got, "workspace-mcp test")):
 				t.Errorf("warned %q, want it to say %q", got, tc.warns)
 			}
@@ -129,9 +131,9 @@ func TestASessionReadsWhatItAskedUpToTheCeiling(t *testing.T) {
 }
 
 // A client older than the read limit asks nothing, and its session's
-// tools read what the executor's flag says, as every session's did
-// before: its ceiling, tools.DefaultMaxRead when unset.
-func TestAnOlderClientGetsTheFlagsValue(t *testing.T) {
+// tools read up to the executor's read ceiling, as every session's did
+// before: the ceiling itself, tools.DefaultMaxRead when unset.
+func TestAnOlderClientGetsTheCeiling(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		ceiling int64

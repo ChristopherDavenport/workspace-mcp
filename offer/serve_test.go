@@ -207,7 +207,7 @@ func TestAnOlderExecutorIsWarnedOfWhenTheSessionSetALimit(t *testing.T) {
 			}
 			t.Cleanup(func() { r.Close() })
 			got := w.String()
-			if warns := strings.Contains(got, "older than the setting") && strings.Contains(got, "fake 1"); warns != tc.warns || (!tc.warns && got != "") {
+			if warns := strings.Contains(got, "older than the read limit") && strings.Contains(got, "fake 1"); warns != tc.warns || (!tc.warns && got != "") {
 				t.Errorf("warned %q, want a warning: %v", got, tc.warns)
 			}
 		})
