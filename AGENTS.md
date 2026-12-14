@@ -14,7 +14,8 @@ until it is switched to this one.
 - The module depends on `agenttool` (its `mcpclient` and `mcpserver`,
   which `connect` and `offer` speak MCP through), `agentworkspace` (its
   `mcpworkspace` and that package's `wire`, which `handshake` imports),
-  `agentpolicy`, `openresponses`, the MCP Go SDK
+  `agentpolicy`, `openresponses`, `toolbundle` (with `agentskill` and
+  `go.yaml.in/yaml/v3`, which it brings, for `bundle`), the MCP Go SDK
   (`github.com/modelcontextprotocol/go-sdk`) and the standard library.
   `agentturn` is required directly, by `internal/bind`'s binding of sets to
   agenttool tools, which `connect` and `offer` share, and comes in through
@@ -66,9 +67,13 @@ until it is switched to this one.
   `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool
   tools whose calls go through the executor (`executor.go`, `set.go`). Only
   this module may import it.
-- `cmd/workspace-mcp`: the command that serves a directory's standard set
-  over MCP on standard input and output (`serve`, `version`, `help`). Its
-  `run` takes the streams, so its test drives it over pipes.
+- `bundle`: the standard tools but `background` as a toolbundle `Bundle`
+  named `workspace-mcp`, run one call per process in the current
+  directory. Nothing in it is pre-approved; keep it so.
+- `cmd/workspace-mcp`: the command, through `toolbundle.Main` over `bundle`:
+  each tool as a subcommand, `export-skill`, `facts`, `schema`, `help`,
+  `version`, and `serve`, which serves a directory's standard set over MCP
+  on standard input and output.
 
 ## Conventions
 

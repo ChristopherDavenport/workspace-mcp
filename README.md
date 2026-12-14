@@ -25,13 +25,15 @@ built-in credential rules are the variadic `secrets`.
 ## Command
 
 `cmd/workspace-mcp` serves a directory's standard tools over MCP on standard
-input and output, for programs other than dax. A client connects to it as to
-any MCP server, and the tools act in the directory.
+input and output, for programs other than dax, and runs them one call at a
+time from a shell, for a host that gives a model a shell but no MCP.
 
 ```
 workspace-mcp serve [--dir D] [--processes] [--max-read N]
-workspace-mcp version
-workspace-mcp help
+workspace-mcp <tool> [flags]        read, write, edit, glob, grep, ls or bash
+workspace-mcp export-skill <dir>    write <dir>/workspace-mcp/SKILL.md
+workspace-mcp facts <tool> [flags]  what a call would touch
+workspace-mcp schema | help [tool] | version
 ```
 
 `serve` takes these flags. `--dir` is the directory the tools act in, and
@@ -44,8 +46,26 @@ the client hangs up or on SIGINT or SIGTERM. `version` prints the version the
 binary was built at, or `(devel)` for a build from a working tree. Running
 `workspace-mcp` with no arguments prints the usage and exits with status 2.
 
-Still to come, per the workspace offering plan: serving the set as an MCP
-offering to dax (`offer`), and connecting to one (`connect`).
+The one-call form is a toolbundle program (package `bundle`). It acts in the
+current directory, and each call is its own process, so `background` is left
+out: a process it started would outlive anything that could read or stop it,
+and the workspace is closed, with what the call started, when the call
+returns. Nothing in it is pre-approved, and its skill says so: the host's own
+permissions are its only guard, since pre-approving a command by name allows
+whatever that command touches. A bash call given no stamp runs as typed; a
+stamp from another process is refused. `facts` answers, but no host consults
+it unless it is built to.
+
+## Packages
+
+- `tools`: the standard tools.
+- `toolset`: a tool set's identity and its builder; `Standard` is the
+  standard set, `workspace-mcp/standard`.
+- `handshake`: the `io.github.christopherdavenport.workspace/offering`
+  capability.
+- `offer`: the server of an offering, over stdio MCP or streamable HTTP.
+- `connect`: its client, and the same sets in process with no wire.
+- `bundle`: the standard tools as a toolbundle program.
 
 Changes are listed in [CHANGELOG.md](CHANGELOG.md). Development is in
 [CONTRIBUTING.md](CONTRIBUTING.md).
