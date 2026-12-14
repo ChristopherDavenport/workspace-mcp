@@ -26,10 +26,9 @@
 // the caller closes after the program has run, so the processes a bash
 // command left running end with the call. A stop signal ends a call as the
 // end of its context does, and the processes it started with it. SIGKILL
-// cannot be handled, so
-// a host that sends it leaves them running. A process that starts its own
-// session with setsid is outside the call's process group, and survives the
-// call's end.
+// cannot be handled, so a host that sends it leaves them running. A process
+// that starts its own session with setsid is outside the call's process
+// group, and survives the call's end.
 package bundle
 
 import (
