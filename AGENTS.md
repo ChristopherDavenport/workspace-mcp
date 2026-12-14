@@ -11,11 +11,17 @@ until it is switched to this one.
 
 - Module path: `github.com/ChristopherDavenport/workspace-mcp`. Go 1.26.
 - One module, no nested modules yet. The root package is `tools`.
-- The module depends on `agenttool`, `agentworkspace` (and its
-  `mcpworkspace/wire`, which `handshake` imports), `agentpolicy` and
-  `openresponses`, and the standard library. `make deps` enforces it for
-  the packages a build uses; `agentturn` is allowed there alone, since
-  `agentpolicy` imports it. The tests also import
+- The module depends on `agenttool` (its `mcpclient` and `mcpserver`,
+  which `connect` speaks MCP through), `agentworkspace` (its `mcpworkspace`
+  and that package's `wire`, which `handshake` imports), `agentpolicy`,
+  `openresponses`, the MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`)
+  and the standard library. `agentturn` is required directly, by `connect`'s
+  binding of sets to agenttool tools, and comes in through `agentpolicy`
+  too. The SDK's own requirements (`google/jsonschema-go`, `segmentio/asm`
+  and `segmentio/encoding`, `yosida95/uritemplate/v3`, and the
+  `golang.org/x` modules `oauth2`, `sync`, `sys/cpu` and `time`) are
+  allowed as the SDK's dependencies and no further. `make deps` enforces
+  it for the packages a build uses. The tests also import
   `agentworkspace/tunnel` (the tunnel helper in `tools/helpers_test.go`),
   a test-only require that `make deps` does not check.
 - Nothing here imports a harness's packages. A harness depends on this
@@ -43,6 +49,11 @@ until it is switched to this one.
   helpers). It imports the standard library and agentworkspace's
   `mcpworkspace/wire` only, and its test pins that, so a relay can name
   it without a server or a client.
+- `connect`: the client of an offering, the executor that runs a session's
+  tool sets wherever they are: `Remote` and `Dial` over MCP, `InProcess` on
+  this machine with no wire, the `Executor` seam between them, and the
+  process and task methods a server offers (`process.go`, `tasks.go`,
+  `files.go`). Its `set.go` binds sets to agenttool tools.
 
 ## Conventions
 

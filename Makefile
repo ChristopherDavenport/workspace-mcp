@@ -15,6 +15,11 @@ build:
 # agentturn for its turn types, so agentturn comes in through it and is
 # allowed here alone (the grep stops at the module paths and their
 # subpackages).
+#
+# The MCP Go SDK, which connect and offer speak MCP through, is the one
+# more, with what the SDK itself requires: its JSON and schema packages
+# and the golang.org/x modules it uses. They are allowed as the SDK's
+# dependencies and no further.
 deps:
 	@deps=$$($(GO) list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./... \
 	  | grep -v '^github.com/ChristopherDavenport/workspace-mcp' \
@@ -22,7 +27,17 @@ deps:
 	  | grep -v '^github.com/ChristopherDavenport/agentworkspace' \
 	  | grep -v '^github.com/ChristopherDavenport/agentpolicy' \
 	  | grep -v '^github.com/ChristopherDavenport/openresponses' \
-	  | grep -v '^github.com/ChristopherDavenport/agentturn$$' || true); \
+	  | grep -v '^github.com/ChristopherDavenport/agentturn$$' \
+	  | grep -v '^github.com/modelcontextprotocol/go-sdk' \
+	  | grep -v '^github.com/google/jsonschema-go' \
+	  | grep -v '^github.com/segmentio/asm' \
+	  | grep -v '^github.com/segmentio/encoding' \
+	  | grep -v '^github.com/yosida95/uritemplate/v3' \
+	  | grep -v '^golang.org/x/oauth2' \
+	  | grep -v '^golang.org/x/sync' \
+	  | grep -v '^golang.org/x/sys/cpu$$' \
+	  | grep -v '^golang.org/x/time' \
+	  || true); \
 	  test -z "$$deps" || { echo "module depends on: $$deps"; exit 1; }
 
 test:
