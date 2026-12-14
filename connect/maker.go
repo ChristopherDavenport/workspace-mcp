@@ -81,8 +81,9 @@ type makerFailure struct {
 // sends the server a cancel, and the server's context ends with it. What a
 // cancelled or lost call loses, though, is this:
 //
-//   - A cancelled or lost call over MCP returns no partial result, even when
-//     the server already kept work (a Return that landed some repositories).
+//   - A cancelled call loses its partial result, in process as over MCP, even
+//     when the maker already kept work (a Return that landed some
+//     repositories). A lost call, over MCP, does too.
 //   - The call can return before the server's Maker has stopped.
 //   - A cancelled Make may leave a place that only Sweep finds.
 //
