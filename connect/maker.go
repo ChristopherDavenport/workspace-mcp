@@ -3,15 +3,17 @@ package connect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 )
 
-// The maker offering's tool names and record, as package maker exports
+// The maker offering's tool names, set and record, as package maker exports
 // them. connect does not import maker; a test of maker's round trip through
 // this client holds the two equal.
 const (
@@ -23,7 +25,33 @@ const (
 	makerStatus   = "status"
 	makerSweep    = "sweep"
 	makerRecordNS = "workspace-mcp.maker"
+	makerSetID    = "workspace-mcp/maker"
+	makerVersion  = "1"
 )
+
+// setter is an executor that reports the sets it offers (Local and Remote
+// do). An executor without it is not checked.
+type setter interface {
+	Sets() []handshake.SetID
+}
+
+// checkMakerSet refuses an executor whose sets offer the maker set at a
+// version this client does not know, or do not offer it at all.
+func checkMakerSet(x Executor) error {
+	s, ok := x.(setter)
+	if !ok {
+		return nil
+	}
+	for _, set := range s.Sets() {
+		if set.ID == makerSetID {
+			if set.Version != makerVersion {
+				return fmt.Errorf("connect: the maker offering is version %s, this client knows %s", set.Version, makerVersion)
+			}
+			return nil
+		}
+	}
+	return errors.New("connect: the executor offers no maker set")
+}
 
 // makerFailure is the record an error from the maker offering carries
 // (maker's failure): the partial result beside the error, and whether the
@@ -43,6 +71,11 @@ type makerFailure struct {
 //
 // The harness's calls are its own, so a call made here runs inline, not as
 // a task: an executor that answers one as a task is an error.
+//
+// Before a call, an executor that reports its sets (Sets, as Local and
+// Remote do) must offer the maker set at the version this client knows, 1:
+// one at another version, or none, is refused with an error and the call
+// is not made. An executor that reports no sets is not checked.
 //
 // A context that ends a call ends the maker's method: over MCP the client
 // sends the server a cancel, and the server's context ends with it. What a
@@ -117,6 +150,9 @@ type placeID struct {
 // returns the error; the mode flag wraps the error with
 // workspace.ErrModeUnsupported.
 func (m maker) call(ctx context.Context, tool string, args, out any) error {
+	if err := checkMakerSet(m.x); err != nil {
+		return err
+	}
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return err

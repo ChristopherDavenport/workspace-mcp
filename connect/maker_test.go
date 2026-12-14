@@ -1,0 +1,95 @@
+package connect
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/ChristopherDavenport/agenttool"
+
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+)
+
+// recorder is an executor that counts its calls and answers each with an
+// empty list, which is what Sweep reads. Its other methods are the embedded
+// executor's, which a test never reaches.
+type recorder struct {
+	Executor
+	calls int
+}
+
+func (r *recorder) Call(context.Context, Call) (agenttool.Result, error) {
+	r.calls++
+	return agenttool.Text("[]"), nil
+}
+
+// withSets is a recorder that reports sets, as Local and Remote do.
+type withSets struct {
+	recorder
+	sets []handshake.SetID
+}
+
+func (w *withSets) Sets() []handshake.SetID { return w.sets }
+
+// TestTheMakerSetVersionIsChecked refuses an executor whose sets offer the
+// maker set at another version, or not at all, before any call is made, and
+// lets through one that offers it at version 1, or that reports no sets.
+func TestTheMakerSetVersionIsChecked(t *testing.T) {
+	standard := handshake.SetID{ID: "workspace-mcp/standard", Version: "1"}
+	for _, c := range []struct {
+		name    string
+		x       Executor
+		wantErr string
+		calls   func(Executor) int
+	}{
+		{
+			name:  "the maker set at version 1",
+			x:     &withSets{sets: []handshake.SetID{standard, {ID: makerSetID, Version: makerVersion}}},
+			calls: func(x Executor) int { return x.(*withSets).calls },
+		},
+		{
+			name:    "the maker set at version 2",
+			x:       &withSets{sets: []handshake.SetID{standard, {ID: makerSetID, Version: "2"}}},
+			wantErr: "connect: the maker offering is version 2, this client knows 1",
+			calls:   func(x Executor) int { return x.(*withSets).calls },
+		},
+		{
+			name:    "no maker set",
+			x:       &withSets{sets: []handshake.SetID{standard}},
+			wantErr: "connect: the executor offers no maker set",
+			calls:   func(x Executor) int { return x.(*withSets).calls },
+		},
+		{
+			name:  "an executor that reports no sets is not checked",
+			x:     &recorder{},
+			calls: func(x Executor) int { return x.(*recorder).calls },
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := Maker(c.x).Sweep(context.Background())
+			switch {
+			case c.wantErr == "" && err != nil:
+				t.Fatalf("error %v", err)
+			case c.wantErr != "" && (err == nil || err.Error() != c.wantErr):
+				t.Fatalf("error %v, want %q", err, c.wantErr)
+			}
+			want := 1
+			if c.wantErr != "" {
+				want = 0
+			}
+			if got := c.calls(c.x); got != want {
+				t.Errorf("the executor was called %d times, want %d", got, want)
+			}
+		})
+	}
+}
+
+// A set under another ID is no maker set, whatever its version, so the
+// call is refused as one that offers none.
+func TestTheMakerSetIDIsChecked(t *testing.T) {
+	x := &withSets{sets: []handshake.SetID{{ID: "workspace-mcp/maker-old", Version: makerVersion}}}
+	_, err := Maker(x).Sweep(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "no maker set") || x.calls != 0 {
+		t.Fatalf("error %v, calls %d: want the other ID refused before the call", err, x.calls)
+	}
+}
