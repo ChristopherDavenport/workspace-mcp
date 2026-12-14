@@ -16,7 +16,8 @@ import (
 // will run when a read-only command is: a clean or smudge filter, a
 // textconv or external diff, an askpass or editor, a proxy command, an
 // upload-pack or receive-pack, a credential helper, a merge driver, a
-// pack-objects hook, a pager for one command. The keys the harness switches
+// pack-objects hook, a pager for one command, a hook defined in config
+// (hook.<name>.command, which core.hooksPath does not switch off). The keys the harness switches
 // off itself, in gitEnv, are not here: core.fsmonitor, core.pager,
 // core.sshCommand, core.hooksPath and the gpg programs.
 var execKeys = regexp.MustCompile(`(?i)^(` +
@@ -26,7 +27,7 @@ var execKeys = regexp.MustCompile(`(?i)^(` +
 	`|remote\..+\.(uploadpack|receivepack|proxy|vcs)` +
 	`|credential\.(.+\.)?helper` +
 	`|sequence\.editor|merge\..+\.driver|uploadpack\.packobjectshook` +
-	`|pager\..+` +
+	`|pager\..+|hook\..+\.command` +
 	`)$`)
 
 var boolish = map[string]bool{"true": true, "false": true, "yes": true, "no": true, "on": true, "off": true, "1": true, "0": true, "": true}
