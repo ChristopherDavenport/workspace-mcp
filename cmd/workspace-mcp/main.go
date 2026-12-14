@@ -23,6 +23,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -123,6 +124,8 @@ func serve(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 	dir := fs.String("dir", ".", "the directory the tools act in")
 	processes := fs.Bool("processes", false, "serve the process methods, so that a client may start a process")
 	maxRead := fs.Int64("max-read", 0, "the most bytes of a file that read scans, edit rewrites and bash's analyzer reads (0 is the tools' default); a call's output is bounded separately")
+	placeFile := fs.String("place", "", "a JSON file of the made part of the place statement (the place's isolation, network, files, secrets, limits and made notes or ecosystems); the server serves it, and a made part that is not valid is refused")
+	observe := fs.Bool("observe", false, "add the place's declared ecosystems (for a local directory) and the toolchains on its path to the statement the server serves")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -137,34 +140,89 @@ func serve(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 		fmt.Fprintf(stderr, "workspace-mcp serve: --max-read %d is negative\n", *maxRead)
 		return 2
 	}
+	var made *workspace.Place
+	if *placeFile != "" {
+		p, err := loadPlace(*placeFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "workspace-mcp serve: --place %s: %v\n", *placeFile, err)
+			return 2
+		}
+		made = p
+	}
 	// The same framing as sdk.StdioTransport, over the streams given. Its
 	// writer is not closed with the connection, so standard output stays
 	// open for the process's end.
 	t := &sdk.IOTransport{Reader: io.NopCloser(stdin), Writer: nopCloser{stdout}}
-	if err := serveDir(ctx, t, *dir, *processes, *maxRead); err != nil {
+	if err := serveDir(ctx, t, *dir, serveOptions{processes: *processes, maxRead: *maxRead, place: made, observe: *observe}); err != nil {
 		fmt.Fprintf(stderr, "workspace-mcp: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
+// serveOptions are serve's flags that the server takes.
+type serveOptions struct {
+	processes bool
+	maxRead   int64
+	place     *workspace.Place // the made part of the place statement; nil is none
+	observe   bool
+}
+
+// loadPlace reads the made part of a place statement from the JSON file at
+// path. It is refused unless it is valid (workspace.Place.Validate) and every
+// list item in it is made: an observed or declared item is the place's own
+// word, which the server finds for itself with --observe, so a made part that
+// carries one is a mistake in the file. Members the statement's type does not
+// know are ignored, as RFC 0001 §13 has a reader do.
+func loadPlace(path string) (*workspace.Place, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var p workspace.Place
+	if err := json.Unmarshal(b, &p); err != nil {
+		return nil, fmt.Errorf("not a place statement: %w", err)
+	}
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	for _, e := range p.Ecosystems {
+		if e.Source != workspace.SourceMade {
+			return nil, fmt.Errorf("ecosystem %q is %s; a made part names only made items", e.Name, e.Source)
+		}
+	}
+	for _, t := range p.Toolchains {
+		if t.Source != workspace.SourceMade {
+			return nil, fmt.Errorf("toolchain %q is %s; a made part names only made items", t.Name, t.Source)
+		}
+	}
+	for _, n := range p.Notes {
+		if n.Source != workspace.SourceMade {
+			return nil, fmt.Errorf("a note is %s; a made part names only made items", n.Source)
+		}
+	}
+	return &p, nil
+}
+
 // serveDir serves dir's standard tools over t until the client hangs up or
 // ctx ends. When ctx ends, the server stops reading t, so the calls it is
 // running are cancelled, and the processes the server started are ended
 // first, as offer.ServeOptions.Done asks.
-func serveDir(ctx context.Context, t sdk.Transport, dir string, processes bool, maxRead int64) error {
+func serveDir(ctx context.Context, t sdk.Transport, dir string, o serveOptions) error {
 	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
 	if err != nil {
 		return err
 	}
-	env := toolset.Env{Workspace: ws, Files: tools.NewFiles(ws), MaxReadBytes: maxRead}
+	env := toolset.Env{Workspace: ws, Files: tools.NewFiles(ws), MaxReadBytes: o.maxRead}
 	srv, err := offer.NewServer(offer.ServeOptions{
 		Name:         "workspace-mcp",
 		Version:      version(),
 		Descriptor:   ws.Descriptor(),
 		Done:         ctx.Done(),
-		MaxReadBytes: maxRead,
-		Processes:    processes,
+		MaxReadBytes: o.maxRead,
+		Processes:    o.processes,
+		Place:        o.place,
+		Observe:      o.observe,
 	}, env, toolset.Standard())
 	if err != nil {
 		return errors.Join(err, ws.Close())
