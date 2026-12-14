@@ -90,6 +90,13 @@ the place. `connect.Maker` is the client: it calls the tools by name and returns
 the `Maker`'s values and errors, so a harness uses the maker the same way in
 process or over MCP.
 
+The model must not pick the place. The harness removes `id` from the `fetch`
+schema it gives the model, sets it to the session's own place, and judges the
+`place:<id>` subject the call claims. Every place tool checks its id first: it
+is non-empty, at most 128 bytes, made only of letters, digits, `.`, `_` and
+`-`, and not `.` or `..`. A call whose id fails claims nothing, and its run
+refuses it before the maker sees it.
+
 ## Packages
 
 - `tools`: the standard tools.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -446,9 +447,9 @@ func TestTheSetHoldsSevenToolsInOrder(t *testing.T) {
 	}
 }
 
-// The facts claims name only the tool's own subjects: the ecosystem, the
-// directory and each package of a fetch; the location of a make; the place
-// of the place tools.
+// The facts claims name only the tool's own subjects: the place of a fetch
+// and of each place tool, the ecosystem, the directory and each package of a
+// fetch; the location of a make. A call whose id is refused names nothing.
 func TestFactsNameTheirOwnSubjects(t *testing.T) {
 	x, err := connect.InProcess(testEnv(t), maker.Set(&fake{}))
 	if err != nil {
@@ -461,12 +462,14 @@ func TestFactsNameTheirOwnSubjects(t *testing.T) {
 		want []string
 	}{
 		{"fetch", `{"id":"p1","ecosystem":"go","dir":"svc","add":["github.com/x/y","z"]}`,
-			[]string{"ecosystem:go", "dir:svc", "package:github.com/x/y", "package:z"}},
-		{"fetch", `{"id":"p1","ecosystem":"npm"}`, []string{"ecosystem:npm", "dir:."}},
+			[]string{"place:p1", "ecosystem:go", "dir:svc", "package:github.com/x/y", "package:z"}},
+		{"fetch", `{"id":"p1","ecosystem":"npm"}`, []string{"place:p1", "ecosystem:npm", "dir:."}},
 		{"make", `{"location":"/work/repo"}`, []string{"location:/work/repo"}},
 		{"return", `{"id":"p1"}`, []string{"place:p1"}},
 		{"status", `{"id":"p2"}`, []string{"place:p2"}},
 		{"fetch", `{"ecosystem":"go"}`, []string{}},
+		{"fetch", `{"id":"../p1","ecosystem":"go"}`, []string{}},
+		{"return", `{"id":"a/b"}`, []string{}},
 	} {
 		facts, err := x.Facts(context.Background(), connect.Call{Tool: c.tool, Call: agenttool.Call{Args: json.RawMessage(c.args)}})
 		if err != nil {
@@ -482,6 +485,69 @@ func TestFactsNameTheirOwnSubjects(t *testing.T) {
 		}
 		if !slices.Equal(got, c.want) && !(len(got) == 0 && len(c.want) == 0) {
 			t.Errorf("%s %s: subjects %v, want %v", c.tool, c.args, got, c.want)
+		}
+	}
+}
+
+// Every place tool checks its id the same way, over either transport: a bad
+// id is refused before the maker is called and its call claims no subject,
+// and a good id reaches the maker and claims its place.
+func TestAPlaceIDIsChecked(t *testing.T) {
+	ctx := context.Background()
+	run := map[string]func(workspace.Maker, string) error{
+		"fetch": func(m workspace.Maker, id string) error {
+			_, err := m.Fetch(ctx, id, workspace.FetchRequest{Ecosystem: "go"})
+			return err
+		},
+		"return": func(m workspace.Maker, id string) error {
+			_, err := m.Return(ctx, id)
+			return err
+		},
+		"abandon": func(m workspace.Maker, id string) error {
+			_, err := m.Abandon(ctx, id)
+			return err
+		},
+		"discards": func(m workspace.Maker, id string) error {
+			_, err := m.Discards(ctx, id)
+			return err
+		},
+		"status": func(m workspace.Maker, id string) error {
+			_, err := m.Status(ctx, id)
+			return err
+		},
+	}
+	names := []string{"fetch", "return", "abandon", "discards", "status"}
+	bad := []string{"", "a/b", "../x", ".", "..", "p 1", "p\n", "p:1", "é", strings.Repeat("a", 129)}
+	good := []string{"p1", "a.b_c-d", strings.Repeat("a", 128)}
+	for _, tr := range transports {
+		for _, name := range names {
+			for _, id := range append(slices.Clone(bad), good...) {
+				want := slices.Contains(good, id)
+				t.Run(fmt.Sprintf("%s/%s/%q", tr.name, name, id), func(t *testing.T) {
+					f := &fake{}
+					m := tr.open(t, maker.Set(f))
+					err := run[name](m, id)
+					if (err == nil) != want {
+						t.Errorf("error %v, want an accepted id: %v", err, want)
+					}
+					if got := len(f.names) == 1; got != want {
+						t.Errorf("the maker was called %v, want %v", f.names, want)
+					}
+					args, _ := json.Marshal(map[string]string{"id": id, "ecosystem": "go"})
+					x, err := connect.InProcess(testEnv(t), maker.Set(&fake{}))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { x.Close() })
+					facts, err := x.Facts(ctx, connect.Call{Tool: name, Call: agenttool.Call{Args: args}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if (len(facts.Calls) > 0) != want {
+						t.Errorf("facts claim %d subjects, want %v", len(facts.Calls), want)
+					}
+				})
+			}
 		}
 	}
 }

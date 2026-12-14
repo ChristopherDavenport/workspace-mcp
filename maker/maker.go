@@ -4,6 +4,23 @@
 // the offering serves all seven so that a client reaches every method the
 // same way. connect.Maker is the client, and it calls the tools by the
 // names this package exports.
+//
+// The harness must not let the model pick the place. It removes "id" from
+// the fetch schema it gives the model, sets it to the session's own place,
+// and judges the subject a fetch claims, place:<id>, under its policy. Every
+// place tool checks its id first: non-empty, at most 128 bytes, only letters,
+// digits, '.', '_' and '-', and not "." or "..". A call whose id fails claims
+// no subjects, and its run refuses it before the maker sees it.
+//
+// The offering does not serialise calls on one place: fetch declares no call
+// resource, so an executor may run two calls on one place at once. A Maker
+// must serialise its own calls on one place, or the harness must not issue
+// them together.
+//
+// A maker server serves the workspace its Env gives it: its files, and its
+// processes when offer.ServeOptions.Processes is set. The offering limits
+// neither, so a harness that serves it under a forced command (dax box host)
+// gives it an empty directory and no processes.
 package maker
 
 import (
@@ -98,20 +115,7 @@ func fetchTool(m workspace.Maker) agenttool.Tool {
 				return done(r, err)
 			}, runningAs("fetch"))
 		},
-		func(a FetchArgs) agenttool.Facts {
-			if a.ID == "" {
-				return noSubjects()
-			}
-			dir := a.Dir
-			if dir == "" {
-				dir = "."
-			}
-			calls := []agenttool.FactCall{subject("ecosystem:" + a.Ecosystem), subject("dir:" + dir)}
-			for _, p := range a.Add {
-				calls = append(calls, subject("package:"+p))
-			}
-			return agenttool.Facts{Calls: calls}
-		})
+		fetchFacts)
 }
 
 func returnTool(m workspace.Maker) agenttool.Tool {
@@ -200,6 +204,9 @@ func (a MakeArgs) request() workspace.MakeRequest {
 }
 
 // FetchArgs are fetch's arguments: the place's id and FetchRequest's fields.
+// The id is the harness's, not the model's: the harness removes "id" from
+// the schema the model is given and sets it to the session's own place (see
+// the package doc). A call's id is checked as every place tool's is (needID).
 type FetchArgs struct {
 	ID        string   `json:"id" desc:"The place's id, as make gave it"`
 	Ecosystem string   `json:"ecosystem" desc:"The ecosystem, from the maker's config"`
@@ -369,20 +376,56 @@ func runningAs(tool string) func(agenttool.Task) agenttool.Result {
 	}
 }
 
+// maxIDLen is the longest place id a call may name.
+const maxIDLen = 128
+
+// needID refuses a place id that is not one make gave: non-empty, at most
+// maxIDLen bytes, made only of letters, digits, '.', '_' and '-', and not
+// "." or "..". Every place tool checks its id with it, before its facts
+// claim and before its run.
 func needID(id string) error {
-	if id == "" {
+	switch {
+	case id == "":
 		return errors.New("id is required: the place's id, as make gave it")
+	case len(id) > maxIDLen:
+		return fmt.Errorf("id is %d bytes; a place's id is at most %d", len(id), maxIDLen)
+	case id == "." || id == "..":
+		return fmt.Errorf("id %q is not a place's id", id)
+	}
+	for i := range len(id) {
+		c := id[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return fmt.Errorf("id %q holds a byte a place's id does not: only letters, digits, '.', '_' and '-'", id)
+		}
 	}
 	return nil
 }
 
 // placeFacts claims a place's call as the place it names: place:<id>.
-// A call with no id names nothing the policy can decide on.
+// A call whose id fails needID names nothing the policy can decide on.
 func placeFacts(a PlaceArgs) agenttool.Facts {
-	if a.ID == "" {
+	if needID(a.ID) != nil {
 		return noSubjects()
 	}
 	return agenttool.Facts{Calls: []agenttool.FactCall{subject("place:" + a.ID)}}
+}
+
+// fetchFacts claims a fetch as the place it names, place:<id>, and the
+// ecosystem, the directory and each package it adds. A call whose id fails
+// needID names nothing the policy can decide on.
+func fetchFacts(a FetchArgs) agenttool.Facts {
+	if needID(a.ID) != nil {
+		return noSubjects()
+	}
+	dir := a.Dir
+	if dir == "" {
+		dir = "."
+	}
+	calls := []agenttool.FactCall{subject("place:" + a.ID), subject("ecosystem:" + a.Ecosystem), subject("dir:" + dir)}
+	for _, p := range a.Add {
+		calls = append(calls, subject("package:"+p))
+	}
+	return agenttool.Facts{Calls: calls}
 }
 
 // noSubjects is a claim that names nothing: empty and non-nil, so a reader
