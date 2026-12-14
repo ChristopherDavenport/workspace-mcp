@@ -369,8 +369,6 @@ func (b *builder) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 		switch r := res.(type) {
 		case *sdk.InitializeResult:
 			r.Capabilities = withOffering(r.Capabilities, o)
-		case *sdk.ListToolsResult:
-			b.listed(r)
 		case *sdk.DiscoverResult:
 			if ss.InitializeParams() == nil {
 				// The probe: no session, so no tools.
@@ -382,6 +380,17 @@ func (b *builder) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 			r.Capabilities = withOffering(r.Capabilities, o)
 		}
 		return res, nil
+	}
+}
+
+// listing sets each tool's set in a tools/list result's _meta.
+func (b *builder) listing(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		res, err := next(ctx, method, req)
+		if r, ok := res.(*sdk.ListToolsResult); ok && err == nil {
+			b.listed(r)
+		}
+		return res, err
 	}
 }
 
@@ -457,6 +466,9 @@ func (b *builder) build(ss *sdk.ServerSession, req sdk.Request) (handshake.Offer
 	}
 	s.sessions[ss] = &sessionTools{x: x, maxRead: o.MaxReadBytes}
 	b.srv.AddReceivingMiddleware(s.middle...)
+	// Added after the tools, so it wraps the middleware they bring, which
+	// sets each listed tool's _meta afresh.
+	b.srv.AddReceivingMiddleware(b.listing)
 	s.mu.Unlock()
 	go func() {
 		ss.Wait()
