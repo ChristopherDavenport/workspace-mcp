@@ -72,10 +72,28 @@ func run(args []string) int {
 		return 1
 	}
 	code := toolbundle.Main(ctx, b, args)
+	if usageRequest(args) {
+		// toolbundle's usage lists the tools and not the commands beside
+		// them, so this line names the two that it leaves out.
+		w := os.Stdout
+		if code != 0 {
+			w = os.Stderr
+		}
+		fmt.Fprintln(w, commandsLine)
+	}
 	if err := ws.Close(); err != nil {
 		fmt.Fprintf(os.Stderr, "workspace-mcp: closing the workspace: %v\n", err)
 	}
 	return code
+}
+
+// commandsLine names the commands the usage does not list.
+const commandsLine = "Also: serve, which serves the tools over MCP on standard input and output (serve --help lists its flags), and export-skill <dir>, which writes the Agent Skill."
+
+// usageRequest reports whether args asks for the usage: no command at all,
+// or help with no tool named.
+func usageRequest(args []string) bool {
+	return len(args) == 1 || (len(args) == 2 && args[1] == "help")
 }
 
 // serveCommand is the serve command as a command of the bundle, which

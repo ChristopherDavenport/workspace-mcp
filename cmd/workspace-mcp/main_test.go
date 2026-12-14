@@ -271,6 +271,73 @@ func TestServeCommandArgumentsAndExitStatus(t *testing.T) {
 	}
 }
 
+// TestUsageAlsoNamesServeAndExportSkill: the usage toolbundle prints lists the
+// tools and not serve or export-skill, so help with no tool, and no command at
+// all, add a line that names them: to standard output for help, and to
+// standard error with the usage's status 2 when there is no command.
+func TestUsageAlsoNamesServeAndExportSkill(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		out  bool // the line is on standard output, not standard error
+	}{
+		{"help", []string{"workspace-mcp", "help"}, 0, true},
+		{"no arguments", []string{"workspace-mcp"}, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, code := captureOutput(t, func() int { return run(tc.args) })
+			if code != tc.code {
+				t.Errorf("exit %d, want %d (stderr %q)", code, tc.code, stderr)
+			}
+			got := stderr
+			if tc.out {
+				got = stdout
+			}
+			if !strings.Contains(got, commandsLine) {
+				t.Errorf("the usage does not name serve and export-skill: stdout %q, stderr %q", stdout, stderr)
+			}
+		})
+	}
+}
+
+// captureOutput runs f with the process's standard output and standard error
+// as files, and returns what f wrote to each and f's result.
+func captureOutput(t *testing.T, f func() int) (stdout, stderr string, code int) {
+	t.Helper()
+	dir := t.TempDir()
+	outPath, errPath := filepath.Join(dir, "stdout"), filepath.Join(dir, "stderr")
+	outF, err := os.Create(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outF.Close()
+	errF, err := os.Create(errPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer errF.Close()
+	savedOut, savedErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = outF, errF
+	code = f()
+	os.Stdout, os.Stderr = savedOut, savedErr
+	if err := outF.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := errF.Close(); err != nil {
+		t.Fatal(err)
+	}
+	o, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := os.ReadFile(errPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(o), string(e), code
+}
+
 // TestServeCommandIsNamedServe: the bundle's command that serves is named
 // serve, the word a host's configuration runs.
 func TestServeCommandIsNamedServe(t *testing.T) {

@@ -13,6 +13,7 @@ versions may break the API.
 - Fixed: the docs say that a process the tools start loses only the credential environment variables (`tools.DefaultEnv`). bash can still read files such as `~/.ssh` and `~/.aws`; the docs said it ran without the machine's credentials.
 - Fixed: the `--max-read` help and the README say what the limit bounds: how much of a file `read` scans, `edit` rewrites and bash's analyzer reads. A call's output is bounded separately.
 - Fixed: `serve` and the command line end a running tool call on SIGINT, SIGTERM, SIGHUP and SIGQUIT, with the processes the call started. SIGTERM, SIGHUP and SIGQUIT used to end the program and leave those processes running, and `serve` did not stop while a call ran.
+- Changed: `workspace-mcp help` and `workspace-mcp` with no command add a line naming `serve` and `export-skill`, which the usage's tool index does not list.
 - Changed: a second stop signal ends `serve` and the command line at once, as a signal with no handler does. It used to be caught while the first one was handled.
 - Changed: `offer.Server.Run` ends when its context ends, as the end of its input does: the requests in flight are cancelled, the session closes, and Run returns nil rather than the context's error.
 - Added: the standard workspace tools (read, write, edit, glob, grep, ls, bash, background), moved from dax's tool package with their facts claims, bash's analyzer and stamp, and their tests.
