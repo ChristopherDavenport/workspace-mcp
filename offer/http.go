@@ -23,8 +23,8 @@ const KeepAlive = time.Minute
 const sessionIDHeader = "Mcp-Session-Id"
 
 // Handler serves s, NewServer's, over MCP's streamable HTTP transport,
-// for the server's --listen flag, until done is closed. Each client that
-// initializes is a session of its own, on an MCP server of its own
+// for a program that serves over HTTP, until done is closed. Each client
+// that initializes is a session of its own, on an MCP server of its own
 // (Server), with its own tools, built at the read limit it asked for,
 // and its own processes (process.go keeps them by session and ends
 // them with it); every session shares the workspace, and so the lock

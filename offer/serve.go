@@ -544,7 +544,7 @@ func askedOf(caps *sdk.ClientCapabilities) (asked int64, ok bool, err error) {
 	}
 	a, ok, err := handshake.AskedFrom(caps.Experimental)
 	if err != nil {
-		return 0, false, fmt.Errorf("executor: the client's: %w", err)
+		return 0, false, fmt.Errorf("the client's capability is refused, %w", err)
 	}
 	return a.MaxReadBytes, ok, nil
 }
