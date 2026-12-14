@@ -65,6 +65,11 @@ func NewFiles(ws workspace.Workspace) *Files {
 	return f
 }
 
+// hasReadRoots reports whether the workspace offers any read roots. A
+// workspace's roots are set when it is built, so a description that names
+// them is right for as long as the tool is.
+func hasReadRoots(f *Files) bool { return len(workspace.ReadRootsOf(f.ws)) > 0 }
+
 // readRoot is the read root of the workspace that path, absolute and
 // outside the workspace, names, and path's name relative to it; ok is
 // false for any other path. It checks the name alone: the root's FS

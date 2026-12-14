@@ -9,6 +9,7 @@ versions may break the API.
 
 - Fixed: the command line form prints a `bash` call's output once, on standard output. Its progress used to be written to standard error as well, so the output appeared twice.
 - Added: `tools.WithOneShot`, for a bash tool whose calls are each their own process. Its description and the note a call gets when a process it left running holds the output say that the processes end when the call returns, and the command line form uses it. Without the option, bash's note still says a process keeps running after the call.
+- Changed: the glob, grep and ls descriptions name the workspace's read roots only when it has some. The command line and `serve` have none, so their descriptions no longer mention them.
 - Fixed: the docs say that a process the tools start loses only the credential environment variables (`tools.DefaultEnv`). bash can still read files such as `~/.ssh` and `~/.aws`; the docs said it ran without the machine's credentials.
 - Fixed: the `--max-read` help and the README say what the limit bounds: how much of a file `read` scans, `edit` rewrites and bash's analyzer reads. A call's output is bounded separately.
 - Fixed: `serve` and the command line end a running tool call on SIGINT, SIGTERM, SIGHUP and SIGQUIT, with the processes the call started. SIGTERM, SIGHUP and SIGQUIT used to end the program and leave those processes running, and `serve` did not stop while a call ran.
