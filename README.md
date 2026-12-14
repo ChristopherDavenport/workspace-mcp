@@ -42,7 +42,8 @@ so that a client may start a process; without it a client's start is refused.
 `--max-read` limits how much of a file `read` scans, `edit` rewrites and
 bash's analyzer reads, and zero is the tools' default. A call's output is
 bounded separately. The processes the tools start run with the environment from
-`tools.DefaultEnv`, without this machine's credentials. The server stops when
+`tools.DefaultEnv`, which removes only the credential environment variables.
+bash can still read files such as `~/.ssh` and `~/.aws`. The server stops when
 the client hangs up or on a stop signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT);
 a stop signal ends a tool call the server is running, and the processes that
 call started with it. `version` prints the version the

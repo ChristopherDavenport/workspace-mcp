@@ -235,7 +235,7 @@ func (w *progressWriter) Write(p []byte) (int, error) {
 // the yes fails with errChanged. A call without a stamp, any other line
 // a person approved or a rule allowed, or one run with no policy, is
 // bash -c exactly as given, in the workspace's environment, the user's
-// minus credentials: their hooks, their sshCommand and their
+// minus its credential variables: their hooks, their sshCommand and their
 // GIT_CONFIG_* are theirs.
 func command(ctx context.Context, an *Analyzer, in BashArgs) (cmd workspace.Command, plan bool, err error) {
 	asTyped := workspace.Command{Args: []string{"bash", "-c", in.Command}}

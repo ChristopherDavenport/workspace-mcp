@@ -19,9 +19,10 @@
 // says what a call would touch, and nothing here makes a host trust it.
 //
 // Each tool acts in dir, through a workspace.Local with this process's
-// environment, minus its credentials. bash is not confined to dir: a
-// command can reach anything the user can, which is the host's to allow or
-// refuse. Standard returns the workspace as well, which the caller closes
+// environment, minus its credential environment variables (tools.DefaultEnv,
+// which removes only those). bash is not confined to dir: a command can reach
+// anything the user can, such as files under ~/.ssh and ~/.aws, which is the
+// host's to allow or refuse. Standard returns the workspace as well, which the caller closes
 // after the program has run, so the processes a bash command left running
 // end with the call. A stop signal ends a call as the end of its context
 // does, and the processes it started with it. SIGKILL cannot be handled, so
