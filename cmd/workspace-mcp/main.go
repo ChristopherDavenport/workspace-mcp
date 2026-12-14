@@ -1,6 +1,12 @@
 // Command workspace-mcp serves a directory's standard workspace tools over
 // MCP on standard input and output, for programs other than dax. A client
 // connects to it as to any MCP server, and the tools act in the directory.
+//
+// The same tools run as a command line, for a host that allows no MCP
+// server but gives the model a shell: workspace-mcp <tool> <flags>, one
+// call per process, with export-skill to write the Agent Skill that
+// teaches a model to call it. The command line is built by the bundle
+// package with toolbundle; see its documentation for what it leaves out.
 package main
 
 import (
@@ -15,62 +21,50 @@ import (
 	"syscall"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+	"github.com/ChristopherDavenport/toolbundle"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/bundle"
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
-const usage = `usage: workspace-mcp <command> [flags]
-
-Commands:
-  serve    serve a directory's standard tools over MCP on standard input and output
-  version  print the version
-  help     print this usage
-
-serve flags:
-  --dir D        the directory the tools act in (default the current directory)
-  --processes    serve the process methods, so that a client may start a process
-  --max-read N   the most bytes of a file a read returns (0 is the tools' default)
-`
-
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
-	stop()
+	// The bundle's tools act in the current directory. Its workspace is
+	// closed once the program has returned, so a process a bash call left
+	// running ends with the call.
+	b, ws, err := bundle.Standard(".", serveCommand())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "workspace-mcp: %v\n", err)
+		os.Exit(1)
+	}
+	code := toolbundle.Main(context.Background(), b, os.Args)
+	if err := ws.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "workspace-mcp: closing the workspace: %v\n", err)
+	}
 	os.Exit(code)
 }
 
-// run is main with its streams and arguments given, so a test can drive
-// it. It returns the exit status: 0 for success, 1 for a failure to serve
-// and 2 for a usage error.
-func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
-		return 2
+// serveCommand is the serve command as a command of the bundle, which
+// runs it with the words after its name. The bundle's Main stops on an
+// interrupt; serve also stops on a terminate, so the processes the server
+// started are ended, as they always were.
+func serveCommand() toolbundle.Command {
+	return toolbundle.Command{
+		Name: "serve",
+		Run: func(ctx context.Context, p toolbundle.Program, args []string) int {
+			ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
+			defer stop()
+			return serve(ctx, args, p.Stdin, p.Stdout, p.Stderr)
+		},
 	}
-	switch args[0] {
-	case "serve":
-		return serve(ctx, args[1:], stdin, stdout, stderr)
-	case "version":
-		if len(args) > 1 {
-			fmt.Fprintf(stderr, "workspace-mcp: version takes no arguments, not %q\n", args[1])
-			return 2
-		}
-		fmt.Fprintln(stdout, version())
-		return 0
-	case "help", "-h", "--help":
-		fmt.Fprint(stderr, usage)
-		return 0
-	}
-	fmt.Fprintf(stderr, "workspace-mcp: unknown command %q\n", args[0])
-	fmt.Fprint(stderr, usage)
-	return 2
 }
 
 // serve is the serve command: it parses its flags and serves the directory
-// over standard input and output until the client hangs up or ctx ends.
+// over standard input and output until the client hangs up or ctx ends. It
+// returns the exit status: 0 for success, 1 for a failure to serve and 2
+// for a usage error.
 func serve(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("workspace-mcp serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)

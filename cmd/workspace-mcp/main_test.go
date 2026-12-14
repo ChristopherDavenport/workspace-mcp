@@ -15,6 +15,7 @@ import (
 
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+	"github.com/ChristopherDavenport/toolbundle"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
@@ -43,7 +44,7 @@ func startServer(t *testing.T, args ...string) *serving {
 	srvCtx, stop := context.WithCancel(context.Background())
 	s := &serving{ctx: ctx, exit: make(chan int, 1), stderr: &bytes.Buffer{}}
 	go func() {
-		s.exit <- run(srvCtx, append([]string{"serve"}, args...), serverIn, serverOut, s.stderr)
+		s.exit <- serve(srvCtx, args, serverIn, serverOut, s.stderr)
 	}()
 	t.Cleanup(func() {
 		if s.r != nil {
@@ -148,7 +149,7 @@ func TestServeEndsWhenItsContextEnds(t *testing.T) {
 	defer clientIn.Close()
 	exit := make(chan int, 1)
 	go func() {
-		exit <- run(ctx, []string{"serve", "--dir", t.TempDir()}, serverIn, serverOut, io.Discard)
+		exit <- serve(ctx, []string{"--dir", t.TempDir()}, serverIn, serverOut, io.Discard)
 	}()
 	cancel()
 	select {
@@ -161,38 +162,39 @@ func TestServeEndsWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// TestRunUsageAndExitStatus: the usage, the version and the refusals of
-// the arguments, with the status each returns.
-func TestRunUsageAndExitStatus(t *testing.T) {
+// TestServeCommandArgumentsAndExitStatus: the serve command, which the
+// bundle runs with the words after its name, refuses bad arguments with
+// the status each returns, and a missing directory is a failure to serve.
+func TestServeCommandArgumentsAndExitStatus(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		args   []string
 		code   int
-		stdout string // must equal the standard output
 		stderr string // must be in the standard error
 	}{
-		{"no arguments", nil, 2, "", "usage: workspace-mcp"},
-		{"unknown command", []string{"frobnicate"}, 2, "", `unknown command "frobnicate"`},
-		{"help", []string{"help"}, 0, "", "usage: workspace-mcp"},
-		{"version", []string{"version"}, 0, version() + "\n", ""},
-		{"version with an argument", []string{"version", "x"}, 2, "", "takes no arguments"},
-		{"serve with an argument", []string{"serve", "extra"}, 2, "", `unexpected argument "extra"`},
-		{"serve with a negative limit", []string{"serve", "--max-read", "-1"}, 2, "", "is negative"},
-		{"serve with an unknown flag", []string{"serve", "--nope"}, 2, "", "flag provided but not defined"},
-		{"serve in a missing directory", []string{"serve", "--dir", filepath.Join(t.TempDir(), "missing")}, 1, "", "no such file"},
+		{"with an argument", []string{"extra"}, 2, `unexpected argument "extra"`},
+		{"with a negative limit", []string{"--max-read", "-1"}, 2, "is negative"},
+		{"with an unknown flag", []string{"--nope"}, 2, "flag provided but not defined"},
+		{"in a missing directory", []string{"--dir", filepath.Join(t.TempDir(), "missing")}, 1, "no such file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), tc.args, strings.NewReader(""), &stdout, &stderr)
+			var stderr bytes.Buffer
+			p := toolbundle.Program{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: &stderr}
+			code := serveCommand().Run(context.Background(), p, tc.args)
 			if code != tc.code {
 				t.Errorf("exit %d, want %d (stderr %q)", code, tc.code, stderr.String())
-			}
-			if stdout.String() != tc.stdout {
-				t.Errorf("stdout %q, want %q", stdout.String(), tc.stdout)
 			}
 			if !strings.Contains(stderr.String(), tc.stderr) {
 				t.Errorf("stderr %q, want it to hold %q", stderr.String(), tc.stderr)
 			}
 		})
+	}
+}
+
+// TestServeCommandIsNamedServe: the bundle's command that serves is named
+// serve, the word a host's configuration runs.
+func TestServeCommandIsNamedServe(t *testing.T) {
+	if got := serveCommand().Name; got != "serve" {
+		t.Errorf("command named %q, want serve", got)
 	}
 }
