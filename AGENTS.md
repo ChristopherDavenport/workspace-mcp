@@ -1,0 +1,57 @@
+# workspace-mcp
+
+The standard workspace tools as a library: read, write, edit, glob, grep,
+ls, bash and background, with their facts claims, bash's analyzer and
+stamp, and their tests. They act through an `agentworkspace` Workspace, so
+the same tools run on this machine, in a container or on a remote runtime.
+The package was moved from dax's `tool` package; dax keeps its own copy
+until it is switched to this one.
+
+## Module
+
+- Module path: `github.com/ChristopherDavenport/workspace-mcp`. Go 1.26.
+- One module, no nested modules yet. The root package is `tools`.
+- The module depends on `agenttool`, `agentworkspace`, `agentpolicy` and
+  `openresponses`, and the standard library. `make deps` enforces it for
+  the packages a build uses; `agentturn` is allowed there alone, since
+  `agentpolicy` imports it. The tests also import
+  `agentworkspace/tunnel` (the tunnel helper in `tools/helpers_test.go`),
+  a test-only require that `make deps` does not check.
+- Nothing here imports a harness's packages. A harness depends on this
+  module, never the reverse.
+
+## Layout
+
+- `tools`: the eight standard tools (`Read`, `Write`, `Edit`, `Glob`,
+  `Grep`, `LS`, `Bash`, `Process`), `Builtins`, `BuiltinsWith` and
+  `ReadOnly`; `Files`, a tool's view of a workspace, and `NewFiles` with
+  its `WithStamp` option; the analyzer (`Analyzer`, `BashSubjects`,
+  `PathSubjects`, `Check` in `check.go`, `plan.go`, `safebash.go`,
+  `shell.go`); the stamp (`stamp.go`); the confinement a box may cover
+  (`confine.go`); the environment a child gets (`env.go`); `read_output`
+  (`readoutput.go`, not in `Builtins`); and the git config check bash's
+  analysis runs (`gitconfig.go`).
+- `tools/taskguide`: the names and the guidance the harness gives the
+  model about work that runs as a task (the background tool's results).
+
+## Conventions
+
+- `make check` must pass before any commit. Run it as
+  `GOWORK=off GOFLAGS=-mod=readonly make check`; the user's Go environment
+  sets `-mod=mod`, which this module rejects.
+- Tools act only through the `workspace.Workspace` a `Files` holds
+  (`ReadFile`, `WriteFile`, `Update`, `Stat`, `ReadDir`) and its `Exec`.
+  Never `os` or `os/exec` on a model-supplied path or command.
+- A bash command is auto-allowed only through the analyzer's safe subset,
+  `safeWords` and `readOnlyArgs` in `safebash.go`. Widening either needs
+  a test in the analyzer's tests that runs it through real bash
+  (`diff_test.go`), and a reason in the commit.
+- The stamp field is the harness's: `NewFiles(ws, WithStamp(field, desc))`
+  names it for every tool built over those `Files`. The default is
+  `stamp`. An argument struct decodes the stamp as `stamp` only.
+- A new file tool gets a claim (`WithFacts`) that names only its own
+  tool's subjects, and a case in the cross-workspace tests
+  (`tools/helpers_test.go`'s `served` and `tunneled`).
+- Tests are table-driven and offline.
+- Changes go under `## Unreleased` in `CHANGELOG.md`. The user merges and
+  releases: `make release VERSION=vX.Y.Z` is the user's command.
