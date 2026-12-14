@@ -103,6 +103,21 @@ other must be local, hold no control character or newline, and be what
 `filepath.Clean` gives it. `x/../secret`, `./secret` and `secret/` are refused,
 and so is a dir with a newline in it, before the maker sees them.
 
+Three things a host must know about the offering:
+
+- A maker server serves the workspace its `Env` gives it: its files, and its
+  processes when `offer.ServeOptions.Processes` is set. The offering limits
+  neither, so a host that serves it under a forced command (`dax box host`)
+  gives it an empty directory and no processes.
+- The offering does not serialise calls on one place: `fetch` declares no call
+  resource, so an executor may run two at once. A `Maker` serialises its own
+  calls on one place, as checkout's `DockerMaker` does, or the host does not
+  issue them together.
+- Under a task store, a `fetch` or `return` that fails ends its task
+  completed, not failed: the result is the error's text, and the record
+  beside it carries the partial result, since a task that ends with an error
+  keeps only the text.
+
 ## Packages
 
 - `tools`: the standard tools.

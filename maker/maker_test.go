@@ -492,7 +492,7 @@ func TestAnEmptyIDNeverReachesTheMaker(t *testing.T) {
 }
 
 // The seven tools, in order, with discards and status the only read-only
-// ones, and fetch the only one with a facts claim beside make.
+// ones, and every tool but sweep making a facts claim.
 func TestTheSetHoldsSevenToolsInOrder(t *testing.T) {
 	set, err := maker.Set(&fake{})(toolset.Env{})
 	if err != nil {

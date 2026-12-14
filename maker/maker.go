@@ -19,13 +19,19 @@
 //
 // The offering does not serialise calls on one place: fetch declares no call
 // resource, so an executor may run two calls on one place at once. A Maker
-// must serialise its own calls on one place, or the harness must not issue
-// them together.
+// must serialise its own calls on one place, as checkout's DockerMaker does,
+// or the harness must not issue them together.
 //
 // A maker server serves the workspace its Env gives it: its files, and its
 // processes when offer.ServeOptions.Processes is set. The offering limits
 // neither, so a harness that serves it under a forced command (dax box host)
 // gives it an empty directory and no processes.
+//
+// Under a task store, fetch and return run as tasks. A call that fails ends
+// its task completed, not failed: the task's result is the error's text, and
+// its record carries the partial result beside it, since a task that ends
+// with an error keeps only the text. Without a task store, the error is the
+// call's error, as the Maker returns it.
 package maker
 
 import (
