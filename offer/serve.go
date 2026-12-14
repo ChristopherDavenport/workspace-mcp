@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace/wire"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
@@ -245,12 +247,93 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport, opts *sdk.ServerS
 
 // Run serves one session over t until the client hangs up or ctx ends,
 // as sdk.Server's Run does: a server on standard input and output.
+//
+// When ctx ends, Run stops reading t, and the session closes as it does at
+// the end of its input: the requests it has in flight are cancelled, so a
+// command a tool is running ends with them, and the tools are closed. Run
+// then returns nil. It does not wait for those requests to finish, as
+// sdk.Server.Run does when it closes the session itself, so a command that
+// is running ends when ctx does and not at its own timeout.
 func (s *Server) Run(ctx context.Context, t sdk.Transport) error {
 	srv, err := s.session()
 	if err != nil {
 		return err
 	}
-	return srv.Run(ctx, t)
+	ss, err := srv.Connect(context.WithoutCancel(ctx), stopAt{t: t, done: ctx.Done()}, nil)
+	if err != nil {
+		return err
+	}
+	return ss.Wait()
+}
+
+// stopAt is a transport whose connections read the end of their input once
+// done is closed, and the transport t's otherwise.
+type stopAt struct {
+	t    sdk.Transport
+	done <-chan struct{}
+}
+
+func (s stopAt) Connect(ctx context.Context) (sdk.Connection, error) {
+	c, err := s.t.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &stoppingConn{Connection: c, done: s.done, reads: make(chan read), stop: make(chan struct{})}, nil
+}
+
+// read is one read of the connection underneath: its message or its error.
+type read struct {
+	msg jsonrpc.Message
+	err error
+}
+
+// stoppingConn is a connection whose reads end, with io.EOF, once done is
+// closed. The connection underneath is read by a goroutine of its own,
+// since its Read may not return until a message comes; that goroutine
+// ends with the connection's Close, or after the read that failed.
+type stoppingConn struct {
+	sdk.Connection
+	done  <-chan struct{}
+	reads chan read
+	stop  chan struct{}
+	start sync.Once
+	end   sync.Once
+}
+
+func (c *stoppingConn) Read(ctx context.Context) (jsonrpc.Message, error) {
+	select {
+	case <-c.done:
+		return nil, io.EOF
+	default:
+	}
+	c.start.Do(func() { go c.pump(ctx) })
+	select {
+	case <-c.done:
+		return nil, io.EOF
+	case r := <-c.reads:
+		return r.msg, r.err
+	}
+}
+
+// pump reads the connection underneath until a read fails, handing each
+// read to Read, and stops when the connection is closed.
+func (c *stoppingConn) pump(ctx context.Context) {
+	for {
+		msg, err := c.Connection.Read(ctx)
+		select {
+		case c.reads <- read{msg: msg, err: err}:
+		case <-c.stop:
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (c *stoppingConn) Close() error {
+	c.end.Do(func() { close(c.stop) })
+	return c.Connection.Close()
 }
 
 // Sessions are the sessions that have initialized and not ended.

@@ -7,6 +7,11 @@
 // call per process, with export-skill to write the Agent Skill that
 // teaches a model to call it. The command line is built by the bundle
 // package with toolbundle; see its documentation for what it leaves out.
+//
+// A stop signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) ends the call or the
+// server that is running, and the processes it started with it. SIGKILL
+// cannot be handled, so a host that sends it leaves those processes running.
+// A process that starts its own session with setsid survives the call's end.
 package main
 
 import (
@@ -30,32 +35,42 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
+// stopSignals are the signals that stop the program: the call or the server
+// it runs ends as if its context had, and the processes it started end with
+// it. SIGKILL cannot be handled, so a host that sends it leaves them running.
+var stopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
+
 func main() {
+	os.Exit(run(os.Args))
+}
+
+// run runs the program with args, the command line with the program's name
+// first, and returns its exit status.
+func run(args []string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
+	defer stop()
 	// The bundle's tools act in the current directory. Its workspace is
 	// closed once the program has returned, so a process a bash call left
 	// running ends with the call.
 	b, ws, err := bundle.Standard(".", serveCommand())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "workspace-mcp: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
-	code := toolbundle.Main(context.Background(), b, os.Args)
+	code := toolbundle.Main(ctx, b, args)
 	if err := ws.Close(); err != nil {
 		fmt.Fprintf(os.Stderr, "workspace-mcp: closing the workspace: %v\n", err)
 	}
-	os.Exit(code)
+	return code
 }
 
 // serveCommand is the serve command as a command of the bundle, which
-// runs it with the words after its name. The bundle's Main stops on an
-// interrupt; serve also stops on a terminate, so the processes the server
-// started are ended, as they always were.
+// runs it with the words after its name. Its context ends on the stop
+// signals, as run's does, and serve ends with it.
 func serveCommand() toolbundle.Command {
 	return toolbundle.Command{
 		Name: "serve",
 		Run: func(ctx context.Context, p toolbundle.Program, args []string) int {
-			ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
-			defer stop()
 			return serve(ctx, args, p.Stdin, p.Stdout, p.Stderr)
 		},
 	}
@@ -97,7 +112,8 @@ func serve(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 }
 
 // serveDir serves dir's standard tools over t until the client hangs up or
-// ctx ends. When ctx ends, the processes the server started are ended
+// ctx ends. When ctx ends, the server stops reading t, so the calls it is
+// running are cancelled, and the processes the server started are ended
 // first, as offer.ServeOptions.Done asks.
 func serveDir(ctx context.Context, t sdk.Transport, dir string, processes bool, maxRead int64) error {
 	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
@@ -116,12 +132,7 @@ func serveDir(ctx context.Context, t sdk.Transport, dir string, processes bool, 
 	if err != nil {
 		return errors.Join(err, ws.Close())
 	}
-	err = srv.Run(ctx, t)
-	if errors.Is(err, context.Canceled) {
-		// The end the signal asked for, not a failure.
-		err = nil
-	}
-	return errors.Join(err, srv.Close(), ws.Close())
+	return errors.Join(srv.Run(ctx, t), srv.Close(), ws.Close())
 }
 
 // version is the module version the binary was built at, or "(devel)" for

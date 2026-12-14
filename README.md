@@ -42,7 +42,9 @@ so that a client may start a process; without it a client's start is refused.
 `--max-read` is the most bytes of a file a read returns, and zero is the
 tools' default. The processes the tools start run with the environment from
 `tools.DefaultEnv`, without this machine's credentials. The server stops when
-the client hangs up or on SIGINT or SIGTERM. `version` prints the version the
+the client hangs up or on a stop signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT);
+a stop signal ends a tool call the server is running, and the processes that
+call started with it. `version` prints the version the
 binary was built at, or `(devel)` for a build from a working tree. Running
 `workspace-mcp` with no arguments prints the usage and exits with status 2.
 
@@ -55,6 +57,12 @@ permissions are its only guard, since pre-approving a command by name allows
 whatever that command touches. A bash call given no stamp runs as typed; a
 stamp from another process is refused. `facts` answers, but no host consults
 it unless it is built to.
+
+A stop signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) ends a call as the end of
+its context does: the command it runs is ended, and so are the processes it
+started. SIGKILL cannot be handled, so a host that sends SIGKILL leaves those
+processes running. A process that starts its own session (`setsid`) is outside
+the call's process group and survives the call's end.
 
 ## Packages
 

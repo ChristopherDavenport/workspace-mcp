@@ -32,6 +32,13 @@ func standard(t *testing.T, dir string) toolbundle.Bundle {
 // it do not run in parallel.
 func runCLI(t *testing.T, b toolbundle.Bundle, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
+	return runCLIWith(context.Background(), t, b, args...)
+}
+
+// runCLIWith is runCLI with ctx as the program's context, which a stop
+// signal ends.
+func runCLIWith(ctx context.Context, t *testing.T, b toolbundle.Bundle, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
 	dir := t.TempDir()
 	in, err := os.Open(os.DevNull)
 	if err != nil {
@@ -52,7 +59,7 @@ func runCLI(t *testing.T, b toolbundle.Bundle, args ...string) (stdout, stderr s
 
 	savedIn, savedOut, savedErr := os.Stdin, os.Stdout, os.Stderr
 	os.Stdin, os.Stdout, os.Stderr = in, outF, errF
-	code = toolbundle.Main(context.Background(), b, append([]string{Name}, args...))
+	code = toolbundle.Main(ctx, b, append([]string{Name}, args...))
 	os.Stdin, os.Stdout, os.Stderr = savedIn, savedOut, savedErr
 
 	if err := outF.Close(); err != nil {
@@ -254,6 +261,62 @@ func TestAProcessACallLeftRunningEndsWithTheWorkspace(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// runWait bounds the waits of TestCancellingACallEndsItsProcesses.
+const runWait = 10 * time.Second
+
+// TestCancellingACallEndsItsProcesses: a stop signal ends a call as the end
+// of its context does. The command the call started is ended, and the call
+// returns without waiting for the command's sleep.
+func TestCancellingACallEndsItsProcesses(t *testing.T) {
+	if _, err := os.Stat("/proc/self/stat"); err != nil {
+		t.Skip("no /proc to read a process's state from")
+	}
+	dir := t.TempDir()
+	b := standard(t, dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		// The stop comes once the command has written its process id, as
+		// a signal would while it runs.
+		deadline := time.Now().Add(runWait)
+		for time.Now().Before(deadline) {
+			if _, ok := processID(dir); ok {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	start := time.Now()
+	runCLIWith(ctx, t, b, "bash", "--command", "echo $$ > pid; exec sleep 30")
+	if took := time.Since(start); took > runWait {
+		t.Errorf("the call took %v to end after it was stopped", took)
+	}
+	pid, ok := processID(dir)
+	if !ok {
+		t.Fatal("the command wrote no process id")
+	}
+	deadline := time.Now().Add(runWait)
+	for alive(pid) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if alive(pid) {
+		syscall.Kill(pid, syscall.SIGKILL)
+		t.Errorf("process %d still running after the call was stopped", pid)
+	}
+}
+
+// processID is the process id the command wrote to the file pid in dir, and
+// whether it has written one.
+func processID(dir string) (int, bool) {
+	raw, err := os.ReadFile(filepath.Join(dir, "pid"))
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	return pid, err == nil
 }
 
 // alive reports whether pid is a process that has not exited: a zombie

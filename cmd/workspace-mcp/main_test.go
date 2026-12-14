@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -29,12 +31,15 @@ const wait = 10 * time.Second
 type serving struct {
 	ctx    context.Context // ends with the test, bounding the client's requests
 	r      *connect.Remote
-	exit   chan int      // the status run returned, once it has
-	stderr *bytes.Buffer // read only after exit
+	stop   context.CancelFunc // ends the server's context, as a stop signal does
+	hangUp func()             // closes the client's pipes, which ends its reads
+	done   chan struct{}      // closed once serve has returned
+	code   int                // serve's status, read after done
+	stderr *bytes.Buffer      // read only after done
 }
 
-// startServer runs run with serve and args over pipes, and connects a
-// client to it. The cleanup closes the client, which ends the server.
+// startServer runs serve with args over pipes, and connects a client to it.
+// The cleanup closes the client, which ends the server.
 func startServer(t *testing.T, args ...string) *serving {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
@@ -42,19 +47,23 @@ func startServer(t *testing.T, args ...string) *serving {
 	serverIn, clientOut := io.Pipe()
 	clientIn, serverOut := io.Pipe()
 	srvCtx, stop := context.WithCancel(context.Background())
-	s := &serving{ctx: ctx, exit: make(chan int, 1), stderr: &bytes.Buffer{}}
+	hangUp := func() {
+		clientOut.Close()
+		clientIn.Close()
+	}
+	s := &serving{ctx: ctx, stop: stop, hangUp: hangUp, done: make(chan struct{}), stderr: &bytes.Buffer{}}
 	go func() {
-		s.exit <- serve(srvCtx, args, serverIn, serverOut, s.stderr)
+		s.code = serve(srvCtx, args, serverIn, serverOut, s.stderr)
+		close(s.done)
 	}()
 	t.Cleanup(func() {
 		if s.r != nil {
 			s.r.Close()
 		}
-		clientOut.Close()
-		clientIn.Close()
+		hangUp()
 		stop()
 		select {
-		case <-s.exit:
+		case <-s.done:
 		case <-time.After(wait):
 			t.Error("the server did not end")
 		}
@@ -136,6 +145,77 @@ func TestServeOffersItsDirectoryAndItsVersion(t *testing.T) {
 	if name, v := s.r.Server(); name != "workspace-mcp" || v != version() {
 		t.Errorf("server %q %q, want workspace-mcp %q", name, v, version())
 	}
+}
+
+// TestServeEndsARunningCallWhenItsContextEnds: a stop signal ends a call the
+// server is running, as a client's hang-up does: the command the call started
+// is ended, and serve returns with status 0, without the client hanging up.
+func TestServeEndsARunningCallWhenItsContextEnds(t *testing.T) {
+	dir := t.TempDir()
+	s := startServer(t, "--dir", dir)
+	args, err := json.Marshal(map[string]string{"command": "echo $$ > pid; exec sleep 30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := make(chan error, 1)
+	go func() {
+		_, err := s.r.Call(s.ctx, connect.Call{Tool: "bash", Call: agenttool.Call{ID: "b", Args: args}})
+		call <- err
+	}()
+	pid := pidWritten(t, filepath.Join(dir, "pid"))
+	s.stop()
+	select {
+	case <-s.done:
+	case <-time.After(wait):
+		t.Fatal("serve did not end when its context did")
+	}
+	if s.code != 0 {
+		t.Errorf("exit %d after the context ended, want 0 (stderr %q)", s.code, s.stderr.String())
+	}
+	// serve's standard output stays open for the process's end, as it does
+	// in the process, so the client's pending call is ended here as its
+	// pipes would be by the process's exit.
+	s.hangUp()
+	select {
+	case <-call:
+	case <-time.After(wait):
+		t.Error("the call did not return")
+	}
+	if !processEnded(t, pid) {
+		t.Errorf("process %d still running after serve ended", pid)
+	}
+}
+
+// pidWritten waits for the file at path to hold a process id, and returns it.
+func pidWritten(t *testing.T, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for {
+		if raw, err := os.ReadFile(path); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
+				return pid
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no process id in %s", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// processEnded waits for process pid to end, and reports whether it did
+// within wait. A command's wait reaps the process, so it is gone, not a
+// zombie, once it has ended.
+func processEnded(t *testing.T, pid int) bool {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for syscall.Kill(pid, 0) == nil {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return true
 }
 
 // TestServeEndsWhenItsContextEnds: the signal's end is a clean exit, not a
