@@ -7,6 +7,9 @@ versions may break the API.
 
 ## Unreleased
 
+- Fixed: `offer.Server.Run` over an `sdk.IOTransport` or an `sdk.StdioTransport` (as `serve` runs) refuses a JSON-RPC batch after an initialize at 2025-06-18, as the SDK does. Its wrapper for the context's end used to hide the protocol version, so such a batch was accepted. Other transports still get the wrapper and accept batches.
+- Fixed: `serve` and the command line catch SIGHUP only when it is not ignored when they start, so `nohup workspace-mcp ...` keeps running. Catching it ended the program at once.
+- Fixed: the one-shot description of bash and the note a held call gets say that anything a command leaves running, including a job started with `&`, is killed when the call returns, and that a command should not use setsid or nohup to escape that.
 - Fixed: the command line form prints a `bash` call's output once, on standard output. Its progress used to be written to standard error as well, so the output appeared twice.
 - Added: `tools.WithOneShot`, for a bash tool whose calls are each their own process. Its description and the note a call gets when a process it left running holds the output say that the processes end when the call returns, and the command line form uses it. Without the option, bash's note still says a process keeps running after the call.
 - Changed: the read, glob, grep and ls descriptions name the workspace's read roots only when it has some. The command line and `serve` have none, so their descriptions no longer mention them.
