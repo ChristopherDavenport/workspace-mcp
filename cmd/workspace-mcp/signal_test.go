@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -141,6 +142,30 @@ func TestASignalEndsACallAndTheCommandItStarted(t *testing.T) {
 				t.Errorf("process %d still running after the program ended", pid)
 			}
 		})
+	}
+}
+
+// TestANohupIgnoredSighupDoesNotStopTheProgram: a program started with SIGHUP
+// ignored, as nohup starts one, keeps its call running when SIGHUP comes, and
+// a stop signal still ends it. The test ignores SIGHUP itself while it starts
+// the program, so the child inherits the ignore, and resets it after.
+func TestANohupIgnoredSighupDoesNotStopTheProgram(t *testing.T) {
+	dir := t.TempDir()
+	signal.Ignore(syscall.SIGHUP)
+	p := startProgram(t, dir, "bash", "--command", "echo $$ > pid; exec sleep 30")
+	signal.Reset(syscall.SIGHUP)
+	pid := pidWritten(t, filepath.Join(dir, "pid"))
+	killAtEnd(t, pid)
+	p.send(t, 0, syscall.SIGHUP)
+	select {
+	case <-p.done:
+		t.Fatalf("the program ended on SIGHUP although it was started with SIGHUP ignored (stderr %q)", p.stderr.String())
+	case <-time.After(time.Second):
+	}
+	p.send(t, 0, syscall.SIGTERM)
+	p.waitExit(t)
+	if !processEnded(t, pid) {
+		t.Errorf("process %d still running after the program ended", pid)
 	}
 }
 

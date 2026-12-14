@@ -9,8 +9,10 @@
 // package with toolbundle; see its documentation for what it leaves out.
 //
 // A stop signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) ends the call or the
-// server that is running, and the processes it started with it. SIGKILL
-// cannot be handled, so a host that sends it leaves those processes running.
+// server that is running, and the processes it started with it. SIGHUP is not
+// one when the program was started with it ignored, as nohup starts it.
+// SIGKILL cannot be handled, so a host that sends it leaves those processes
+// running.
 // A process that starts its own session with setsid survives the call's end.
 // A stop signal that arrives while the call or server is winding down is
 // caught too, and the cleanup finishes: it waits out the processes' stop
@@ -43,7 +45,19 @@ import (
 // stopSignals are the signals that stop the program: the call or the server
 // it runs ends as if its context had, and the processes it started end with
 // it. SIGKILL cannot be handled, so a host that sends it leaves them running.
-var stopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
+//
+// SIGHUP is one of them only when it is not ignored now. nohup starts a
+// program with SIGHUP ignored so that the program outlives its terminal, and
+// catching the signal would end such a program at once. The check comes first
+// because catching a signal also clears an ignore of it, so this program would
+// stop ignoring SIGHUP for good.
+func stopSignals() []os.Signal {
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT}
+	if !signal.Ignored(syscall.SIGHUP) {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	return sigs
+}
 
 func main() {
 	os.Exit(run(os.Args))
@@ -52,7 +66,7 @@ func main() {
 // run runs the program with args, the command line with the program's name
 // first, and returns its exit status.
 func run(args []string) int {
-	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
 	// The bundle's tools act in the current directory. Its workspace is
 	// closed once the program has returned, so a process a bash call left
