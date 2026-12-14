@@ -35,11 +35,12 @@ var boolish = map[string]bool{"true": true, "false": true, "yes": true, "no": tr
 // nestedMaxRepos and nestedMaxDepth bound the nested repositories
 // execConfigKey walks: more than this many below one repository, or one
 // nested deeper than this, withholds the read, since the walk then
-// cannot say what git would enter.
-const (
-	nestedMaxRepos = 256
-	nestedMaxDepth = 8
-)
+// cannot say what git would enter. nestedMaxRepos is a variable so a
+// test can lower it: walking 256 repositories takes a slow machine past
+// the check's ten seconds, which withholds the read all the same.
+var nestedMaxRepos = 256
+
+const nestedMaxDepth = 8
 
 // execConfigKey asks whether a git command run in dir could do more than
 // read this workspace's repository, and says what, or returns "" when
