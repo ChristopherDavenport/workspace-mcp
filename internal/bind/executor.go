@@ -13,6 +13,7 @@ package bind
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -143,35 +144,78 @@ func ToolOf(setID string, t agenttool.Tool, readOnly bool) Tool {
 
 // Build is InProcess as its own type: the executor a server serves, which
 // also says the sets and the tools it was built with, for the offering it
-// makes of them. Its errors are InProcess's.
+// makes of them. Its errors are InProcess's. Build refuses a set with no
+// ID or no version, two sets with one ID, and two tools of one name,
+// across sets or within one; a refused set's tools are closed, and what
+// was built before it is closed with the error.
 func Build(env toolset.Env, builders ...toolset.Builder) (*Local, error) {
 	if env.Files == nil && env.Workspace != nil {
 		env.Files = tools.NewFiles(env.Workspace)
 	}
-	x := &Local{ws: env.Workspace, byName: map[string]agenttool.Tool{}}
+	x := &Local{ws: env.Workspace, byName: map[string]agenttool.Tool{}, owner: map[string]string{}}
 	for _, b := range builders {
 		set, err := b(env)
+		if err == nil {
+			err = x.add(set)
+		}
 		if err != nil {
 			x.Close()
 			return nil, err
 		}
-		x.sets = append(x.sets, handshake.SetID{ID: set.ID, Version: set.Version})
-		for _, t := range set.Tools {
-			if t == nil {
-				x.Close()
-				return nil, fmt.Errorf("set %s: a nil tool", set.ID)
-			}
-			x.inner = append(x.inner, t)
-			x.tools = append(x.tools, ToolOf(set.ID, t, slices.Contains(set.ReadOnly, t.Name())))
-			// Two tools of one name are the session's to refuse, with a
-			// message that names both sets; the first is the one that runs
-			// until it does.
-			if _, ok := x.byName[t.Name()]; !ok {
-				x.byName[t.Name()] = t
-			}
-		}
 	}
 	return x, nil
+}
+
+// add adds set's tools to x, in the set's order, or refuses the whole set
+// and closes its tools: a set Build refuses is not one of x's.
+func (x *Local) add(set toolset.Set) error {
+	if err := x.check(set); err != nil {
+		var held []agenttool.Tool
+		for _, t := range set.Tools {
+			if t != nil {
+				held = append(held, t)
+			}
+		}
+		return errors.Join(err, agenttool.Set(held).Close())
+	}
+	x.sets = append(x.sets, handshake.SetID{ID: set.ID, Version: set.Version})
+	for _, t := range set.Tools {
+		x.inner = append(x.inner, t)
+		x.tools = append(x.tools, ToolOf(set.ID, t, slices.Contains(set.ReadOnly, t.Name())))
+		x.byName[t.Name()] = t
+		x.owner[t.Name()] = set.ID
+	}
+	return nil
+}
+
+// check is the error of adding set to x, if any.
+func (x *Local) check(set toolset.Set) error {
+	switch {
+	case set.ID == "":
+		return errors.New("a tool set with no ID")
+	case set.Version == "":
+		return fmt.Errorf("set %s: no version", set.ID)
+	}
+	for _, s := range x.sets {
+		if s.ID == set.ID {
+			return fmt.Errorf("two tool sets with the ID %s", set.ID)
+		}
+	}
+	seen := map[string]bool{}
+	for _, t := range set.Tools {
+		if t == nil {
+			return fmt.Errorf("set %s: a nil tool", set.ID)
+		}
+		name := t.Name()
+		switch {
+		case x.owner[name] != "":
+			return fmt.Errorf("two tools named %q, of the sets %s and %s", name, x.owner[name], set.ID)
+		case seen[name]:
+			return fmt.Errorf("two tools named %q, both of the set %s", name, set.ID)
+		}
+		seen[name] = true
+	}
+	return nil
 }
 
 // Local is the in-process executor Build makes. It is an Executor, and
@@ -183,6 +227,7 @@ type Local struct {
 	tools  []Tool
 	inner  []agenttool.Tool
 	byName map[string]agenttool.Tool
+	owner  map[string]string // the set ID of each tool's name
 
 	once     sync.Once
 	closeErr error

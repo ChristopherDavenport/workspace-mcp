@@ -241,6 +241,30 @@ func TestCloseClosesEachToolOnce(t *testing.T) {
 	}
 }
 
+// InProcess refuses the sets bind.Build refuses: a set built twice, and two
+// tools of one name across sets, each with the error that names what is
+// wrong.
+func TestInProcessRefusesWhatCannotBeServed(t *testing.T) {
+	var closed atomic.Int32
+	twice := func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{ID: "twice/tools", Version: "1", Tools: []agenttool.Tool{plain("read")}}, nil
+	}
+	for _, tc := range []struct {
+		name     string
+		builders []toolset.Builder
+		want     string
+	}{
+		{"a set built twice", []toolset.Builder{acme(&closed), acme(&closed)}, "two tool sets with the ID acme/tools"},
+		{"a tool of one name in two sets", []toolset.Builder{toolset.Standard(), twice}, `two tools named "read", of the sets ` + toolset.StandardID + " and twice/tools"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if x, err := InProcess(toolEnv(t), tc.builders...); err == nil || err.Error() != tc.want {
+				t.Errorf("InProcess = %v, %v; want the error %q", x, err, tc.want)
+			}
+		})
+	}
+}
+
 // An adapter is its tool to everything agenttool reads of a tool: the
 // definition a request carries, scheduling, annotations, strictness,
 // the facts claim and the replay claim, a third party's own type's

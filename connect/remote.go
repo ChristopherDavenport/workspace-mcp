@@ -316,6 +316,18 @@ func remoteOf(c *mcpclient.Remote) (*conn, shape, error) {
 	if cp.Descriptor.Kind == "" || cp.Descriptor.Root == "" {
 		return nil, shape{}, refuse("its offering names no workspace (kind %q, root %q)", cp.Descriptor.Kind, cp.Descriptor.Root)
 	}
+	ids := map[string]bool{}
+	for _, s := range cp.Sets {
+		switch {
+		case s.ID == "":
+			return nil, shape{}, refuse("its offering names a set with no ID")
+		case s.Version == "":
+			return nil, shape{}, refuse("its offering names the set %q with no version", s.ID)
+		case ids[s.ID]:
+			return nil, shape{}, refuse("its offering names the set %q twice", s.ID)
+		}
+		ids[s.ID] = true
+	}
 	listed := map[string]agenttool.Tool{}
 	for _, t := range c.Tools() {
 		listed[t.Name()] = t

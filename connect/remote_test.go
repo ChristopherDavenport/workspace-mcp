@@ -198,6 +198,21 @@ func TestConnectRefusesAServerThatIsNotAnExecutor(t *testing.T) {
 		{"a tool named twice", func(t *testing.T) connector {
 			return fake(t, capOf(good(handshake.Tool{Name: "read", Set: acmeSet}, handshake.Tool{Name: "read", Set: acmeSet})), false, plain("read"))
 		}, `names "read" twice`},
+		{"a set with no ID", func(t *testing.T) connector {
+			c := good(handshake.Tool{Name: "read", Set: acmeSet})
+			c.Sets = []handshake.SetID{{ID: "", Version: "1"}}
+			return fake(t, capOf(c), false, plain("read"))
+		}, "names a set with no ID"},
+		{"a set with no version", func(t *testing.T) connector {
+			c := good(handshake.Tool{Name: "read", Set: acmeSet})
+			c.Sets = []handshake.SetID{{ID: acmeSet}}
+			return fake(t, capOf(c), false, plain("read"))
+		}, `names the set "acme/tools" with no version`},
+		{"a set named twice", func(t *testing.T) connector {
+			c := good(handshake.Tool{Name: "read", Set: acmeSet})
+			c.Sets = []handshake.SetID{{ID: acmeSet, Version: "1"}, {ID: acmeSet, Version: "1"}}
+			return fake(t, capOf(c), false, plain("read"))
+		}, `names the set "acme/tools" twice`},
 		{"a tool of a set it does not name", func(t *testing.T) connector {
 			return fake(t, capOf(good(handshake.Tool{Name: "read", Set: "other/tools"})), false, plain("read"))
 		}, `is of the set "other/tools"`},

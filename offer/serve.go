@@ -206,14 +206,10 @@ func (s *Server) build(maxRead int64, tasks bool) (*bind.Local, handshake.Offeri
 		Files:        &handshake.Files{URITemplate: wire.FilesURITemplate},
 		MaxReadBytes: maxRead,
 	}
-	seen := map[string]string{}
+	// bind.Build refuses two tools of one name, so each record is a tool
+	// of its own name.
 	inner := x.Inner()
 	for i, t := range x.Records() {
-		if other, ok := seen[t.Name()]; ok {
-			x.Close()
-			return nil, handshake.Offering{}, fmt.Errorf("executor: two tools named %q, of the sets %s and %s", t.Name(), other, t.Set)
-		}
-		seen[t.Name()] = t.Set
 		o.Tools = append(o.Tools, handshake.Tool{
 			Name: t.Name(), Set: t.Set, ReadOnly: t.ReadOnly,
 			Facts: t.Factual, Strict: agenttool.IsStrict(inner[i]),
