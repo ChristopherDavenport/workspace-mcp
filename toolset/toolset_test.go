@@ -159,6 +159,38 @@ func TestStandardFilesAreTheWorkspaces(t *testing.T) {
 	}
 }
 
+// TestStandardAppendsProcessOptions checks the harness's Env.Process reaches
+// the background tool, after the options Standard sets for Served and
+// NoTasks: a description is the one tools.Process makes with the options in
+// that order, so a harness's option that changes the description shows.
+func TestStandardAppendsProcessOptions(t *testing.T) {
+	ws := local(t, t.TempDir())
+	f := tools.NewFiles(ws)
+	for _, c := range []struct {
+		name string
+		env  Env
+		opts []tools.ProcessOption
+	}{
+		{name: "harness option alone", env: Env{Workspace: ws, Process: []tools.ProcessOption{tools.WithoutTasks()}},
+			opts: []tools.ProcessOption{tools.WithoutTasks()}},
+		{name: "after Served", env: Env{Workspace: ws, Served: true, Process: []tools.ProcessOption{tools.WithoutTasks()}},
+			opts: []tools.ProcessOption{tools.WithoutTaskOutput(), tools.WithoutTasks()}},
+		{name: "harness option that changes nothing", env: Env{Workspace: ws, Process: []tools.ProcessOption{tools.WithExitNotice(func(tools.ExitNotice) {})}},
+			opts: nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			bg := find(build(t, c.env), "background")
+			if bg == nil {
+				t.Fatal("the set holds no background tool")
+			}
+			want := tools.Process(f, 0, c.opts...).Description()
+			if got := bg.Description(); got != want {
+				t.Errorf("description differs from tools.Process with the same options:\ngot  %s\nwant %s", got, want)
+			}
+		})
+	}
+}
+
 // TestStandardMatchesBuiltinsWith checks the standard set's tools are the
 // ones tools.BuiltinsWith makes with the same arguments, name by name and
 // description by description, under the Env's read limit.

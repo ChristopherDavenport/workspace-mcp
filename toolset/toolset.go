@@ -48,6 +48,10 @@ type Env struct {
 	// a call makes no task, so the background tool's description says so.
 	// It is read with Served, and where both are set NoTasks decides.
 	NoTasks bool
+	// Process are extra options a harness passes to the background tool,
+	// such as an exit notice or a process list. Standard appends them after
+	// the options it sets for Served and NoTasks, so they come last.
+	Process []tools.ProcessOption
 }
 
 // Set is one set of tools a Builder made: its identity, its tools in
@@ -96,6 +100,7 @@ func Standard() Builder {
 		case e.Served:
 			process = append(process, tools.WithoutTaskOutput())
 		}
+		process = append(process, e.Process...)
 		return Set{
 			ID:       StandardID,
 			Version:  StandardVersion,
