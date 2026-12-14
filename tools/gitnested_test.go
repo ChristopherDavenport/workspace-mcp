@@ -205,6 +205,10 @@ func TestNestedRepositoriesAreBounded(t *testing.T) {
 	}
 	ctx := context.Background()
 	t.Run("more than the count bound", func(t *testing.T) {
+		// The bound is lowered so the walk fits the check's time on a
+		// slow machine; what is tested is the bound, not its size.
+		defer func(n int) { nestedMaxRepos = n }(nestedMaxRepos)
+		nestedMaxRepos = 32
 		dir := t.TempDir()
 		nestedTop(t, dir)
 		for i := 0; i < nestedMaxRepos; i++ {
