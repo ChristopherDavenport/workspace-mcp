@@ -29,6 +29,34 @@ func TestStartedSaysWhatTheModelNeeds(t *testing.T) {
 	}
 }
 
+// TestStartedNoOutputPromisesNoOutput checks the guidance for a task
+// that keeps no output names the task and its stop tool, and no output
+// tool, as Started does otherwise.
+func TestStartedNoOutputPromisesNoOutput(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		got  string
+		want []string
+		not  []string
+	}{
+		{name: "started", got: Started("Background process [3]", "task-abc"), want: []string{OutputTool, CancelTool}},
+		{name: "no output", got: StartedNoOutput("Background process [3]", "task-abc"),
+			want: []string{"Background process [3] is running as task task-abc.", "comes to you by itself", "do not poll it", CancelTool},
+			not:  []string{OutputTool, "output"}},
+	} {
+		for _, w := range c.want {
+			if !strings.Contains(c.got, w) {
+				t.Errorf("%s lacks %q:\n%s", c.name, w, c.got)
+			}
+		}
+		for _, n := range c.not {
+			if strings.Contains(c.got, n) {
+				t.Errorf("%s says %q:\n%s", c.name, n, c.got)
+			}
+		}
+	}
+}
+
 // TestDescriptionsSayResultsArrive checks every task tool says results
 // arrive by themselves and not to call it in a loop.
 func TestDescriptionsSayResultsArrive(t *testing.T) {

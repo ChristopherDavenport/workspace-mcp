@@ -1,7 +1,7 @@
 // Package taskguide holds what a harness tells the model about work that runs
 // as a task (agenttool RFC 0002, What the model is told): the guidance a
 // call that hands back a task gives as its immediate result, and the
-// names and descriptions of the task tools (ext/tasks). Every producer
+// names and descriptions of the task tools. Every producer
 // of tasks in a harness uses these words, so they are changed in one place.
 //
 // The wording was tried against a real model: without "arrives by
@@ -37,6 +37,18 @@ func Started(what, id string) string {
 		"Go on with other work; when what is left needs the result, say so and end your turn: that is how you wait, so do not poll it or sleep. "+
 		"Only to look at its output early or to stop it: %s, %s.",
 		what, id, OutputTool, CancelTool)
+}
+
+// StartedNoOutput is Started for work whose task keeps no output the
+// model can read: a task served over MCP, which has no channel for its
+// output (agenttool RFC 0002). It names only the stop tool, so the model
+// is not told to read output that is not there.
+func StartedNoOutput(what, id string) string {
+	return fmt.Sprintf("%s is running as task %s. "+
+		"Its result comes to you by itself as a message when it ends, and wakes you if your turn has ended. "+
+		"Go on with other work; when what is left needs the result, say so and end your turn: that is how you wait, so do not poll it or sleep. "+
+		"Only to stop it: %s.",
+		what, id, CancelTool)
 }
 
 // shared ends every task tool's description.

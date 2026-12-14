@@ -130,6 +130,23 @@ func WithOwner(fn func(context.Context) string) ProcessOption {
 	return func(p *processes) { p.owner = fn }
 }
 
+// WithoutTaskOutput says the tool's tasks keep no output, as where its
+// tools are served over MCP: MCP has no channel for a task's output
+// (agenttool RFC 0002), so the description says that task_output shows
+// only the task's status there.
+func WithoutTaskOutput() ProcessOption {
+	return func(p *processes) { p.noOutput = true }
+}
+
+// WithoutTasks says the tool's calls make no tasks, as where its tools
+// are served over a connection that takes none (HTTP): a process still
+// running after the start call's settle runs on with no task, so its end
+// is delivered to nobody, and nothing the model can call lists, reads or
+// stops it. The description says so.
+func WithoutTasks() ProcessOption {
+	return func(p *processes) { p.noTasks = true }
+}
+
 // WithList attaches l to the tool, so l reads the processes it holds.
 // One list is attached to one tool; attaching it to a second moves it.
 func WithList(l *ProcessList) ProcessOption {
@@ -205,11 +222,23 @@ func Process(f *Files, maxFile int64, opts ...ProcessOption) agenttool.Tool {
 		o(p)
 	}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
+	look := "Look at its output early with " + taskguide.OutputTool + ", "
+	if p.noOutput {
+		look = "Over this connection a task's output is not available yet: " + taskguide.OutputTool + " shows only its status, "
+	}
 	desc := "Run a long-lived command in the background in the working directory: a dev server, a watcher, or a long build, test run or release. " +
 		"Use it instead of `cmd &` in bash. A command that ends within a second answers here; one still running becomes a task: " +
 		"its end, with its exit status and the output you have not read, comes to you by itself as a message, so never sleep in bash to poll it. " +
-		"To wait for it, end your turn: its end wakes you. Look at its output early with " + taskguide.OutputTool + ", " +
+		"To wait for it, end your turn: its end wakes you. " + look +
 		"stop it with " + taskguide.CancelTool + ", and list it with " + taskguide.ListTool + ". Processes end with the session."
+	if p.noTasks {
+		// No task is made, and the model is offered no verb that reads or
+		// stops a process, so the description promises none.
+		desc = "Run a long-lived command in the background in the working directory: a dev server, a watcher, or a long build, test run or release. " +
+			"Use it instead of `cmd &` in bash. A command that ends within a second answers here. One still running is left to run on after the call returns, " +
+			"with no task: its end is not delivered to you, and nothing here lists it, reads its output or stops it. " +
+			"To see what it did, have the command write to a file and read that file. Processes end with the session."
+	}
 	t := agenttool.New("background", desc,
 		func(ctx context.Context, in startArgs) (agenttool.Result, error) {
 			return p.run(ctx, ProcessArgs{Action: in.Action, Command: in.Command, Stamp: in.Stamp})
@@ -248,6 +277,11 @@ type processes struct {
 	notice func(ExitNotice)
 	// owner says whose process a start call's is (WithOwner), or nil.
 	owner func(context.Context) string
+	// noOutput is WithoutTaskOutput: the description says a task's output
+	// is not available, and the started guidance names no output tool.
+	noOutput bool
+	// noTasks is WithoutTasks: the description says no task is made.
+	noTasks bool
 
 	mu     sync.Mutex
 	next   int
@@ -581,7 +615,12 @@ func (p *processes) startTask(ctx context.Context, r *proc) (agenttool.Result, e
 		}
 		return agenttool.Text(r.lateResult()), nil
 	}, func(t agenttool.Task) agenttool.Result {
-		return agenttool.Text(r.report(true) + "\n" + taskguide.Started(fmt.Sprintf("Background process [%d]", r.id), t.ID()))
+		started := taskguide.Started
+		if p.noOutput {
+			// Over MCP the task's output is not carried (WithoutTaskOutput).
+			started = taskguide.StartedNoOutput
+		}
+		return agenttool.Text(r.report(true) + "\n" + started(fmt.Sprintf("Background process [%d]", r.id), t.ID()))
 	})
 	return res, err
 }
