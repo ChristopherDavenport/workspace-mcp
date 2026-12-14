@@ -39,6 +39,12 @@ var redialTimeout = 30 * time.Second
 // still stands. A var for the tests.
 var probeTimeout = 5 * time.Second
 
+// KeepAlive is how often a client over HTTP pings the executor, well
+// within the server's idle limit, so that the server does not close an
+// idle session. It is offer.KeepAlive, which this package cannot import;
+// a test holds the two equal.
+const KeepAlive = time.Minute
+
 // ConnectOptions name the session to the executor.
 type ConnectOptions struct {
 	// Name and Version are the client's implementation, the program's.
