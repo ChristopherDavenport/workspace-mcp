@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -259,15 +260,75 @@ func (s *Server) Run(ctx context.Context, t sdk.Transport) error {
 	if err != nil {
 		return err
 	}
-	ss, err := srv.Connect(context.WithoutCancel(ctx), stopAt{t: t, done: ctx.Done()}, nil)
+	t, end := stoppable(ctx, t)
+	defer end()
+	ss, err := srv.Connect(context.WithoutCancel(ctx), t, nil)
 	if err != nil {
 		return err
 	}
 	return ss.Wait()
 }
 
-// stopAt is a transport whose connections read the end of their input once
-// done is closed, and the transport t's otherwise.
+// stoppable is the transport a session runs over, read so that its reads end
+// with io.EOF once ctx ends, and the function that ends the watch on ctx
+// once the session has.
+//
+// For an sdk.IOTransport or an sdk.StdioTransport it is a new
+// sdk.IOTransport over the same streams and framing, whose reader is a pipe
+// that a goroutine copies the stream into and that ctx closes. The SDK's
+// connection then learns the protocol version of the session, so it still
+// refuses a JSON-RPC batch from 2025-06-18 on. The goroutine is blocked
+// only in the stream's own read, which ends at the next input or at the
+// stream's end; closing the pipe ends it on that read. Any other transport
+// gets stopAt, whose connection hides the protocol version.
+func stoppable(ctx context.Context, t sdk.Transport) (sdk.Transport, func()) {
+	var (
+		in    io.ReadCloser
+		out   io.WriteCloser
+		limit int
+	)
+	switch t := t.(type) {
+	case *sdk.IOTransport:
+		in, out, limit = t.Reader, t.Writer, t.MaxLineLength
+	case *sdk.StdioTransport:
+		in, out, limit = os.Stdin, nopWriteCloser{os.Stdout}, t.MaxLineLength
+	default:
+		return stopAt{t: t, done: ctx.Done()}, func() {}
+	}
+	pr, pw := io.Pipe()
+	go func() {
+		_, err := io.Copy(pw, in)
+		pw.CloseWithError(err)
+	}()
+	stop := context.AfterFunc(ctx, func() { pw.Close() })
+	return &sdk.IOTransport{Reader: streamReader{PipeReader: pr, in: in}, Writer: out, MaxLineLength: limit},
+		func() { stop() }
+}
+
+// streamReader is the pipe a stoppable session reads. Its Close closes the
+// stream it copies, as the SDK's own stream connection closes its reader.
+type streamReader struct {
+	*io.PipeReader
+	in io.Closer
+}
+
+func (r streamReader) Close() error {
+	return errors.Join(r.PipeReader.Close(), r.in.Close())
+}
+
+// nopWriteCloser is a writer whose Close does nothing, so that the
+// standard output stays open for the process's end, as the SDK's
+// StdioTransport leaves it.
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+// stopAt is the fallback for a transport that is not an IOTransport or a
+// StdioTransport: its connections read the end of their input once done is
+// closed, and the transport t's otherwise. The connection it wraps hides
+// the protocol version from the SDK (the session's state is pushed to the
+// connection underneath, not to this wrapper), so the SDK does not refuse a
+// JSON-RPC batch from 2025-06-18 on over it.
 type stopAt struct {
 	t    sdk.Transport
 	done <-chan struct{}
