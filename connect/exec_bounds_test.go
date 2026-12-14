@@ -10,6 +10,7 @@ import (
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -52,7 +53,7 @@ func TestAnExecEndsWhenTheExecutorNeverAnswersTheWait(t *testing.T) {
 	}
 	t.Cleanup(func() { ws.Close() })
 	release := make(chan struct{})
-	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "hung", Processes: true},
+	srv, err := offer.NewServer(offer.ServeOptions{Name: "workspace-mcp", Version: "hung", Processes: true},
 		toolset.Env{Workspace: hungWait{ws, release}, Files: tools.NewFiles(ws)}, toolset.Standard())
 	if err != nil {
 		t.Fatal(err)

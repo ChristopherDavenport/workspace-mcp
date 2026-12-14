@@ -21,6 +21,7 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -90,14 +91,14 @@ func (c *counter) set(desc string, readOnly ...string) toolset.Builder {
 
 // serverOver is NewServer of sets over a local workspace at dir, as d,
 // with the process methods on.
-func serverOver(t *testing.T, dir string, d func(root string) workspace.Descriptor, sets ...toolset.Builder) *Server {
+func serverOver(t *testing.T, dir string, d func(root string) workspace.Descriptor, sets ...toolset.Builder) *offer.Server {
 	t.Helper()
 	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close() })
-	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: d(ws.Root()), Processes: true}, toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, sets...)
+	srv, err := offer.NewServer(offer.ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: d(ws.Root()), Processes: true}, toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, sets...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +320,7 @@ func TestARestartedHTTPExecutorIsConnectedAgain(t *testing.T) {
 	os.WriteFile(filepath.Join(s.dir, "notes.txt"), []byte("notes\n"), 0o644)
 	var h atomic.Pointer[http.Handler]
 	done := make(chan struct{})
-	first := Handler(s.srv, done)
+	first := offer.Handler(s.srv, done)
 	h.Store(&first)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { (*h.Load()).ServeHTTP(w, req) }))
 	var dials atomic.Int32
@@ -340,7 +341,7 @@ func TestARestartedHTTPExecutorIsConnectedAgain(t *testing.T) {
 		ts.Close()
 	})
 	restart := func() {
-		next := Handler(s.srv, done)
+		next := offer.Handler(s.srv, done)
 		h.Store(&next)
 		for _, ss := range s.srv.Sessions() {
 			ss.Close()

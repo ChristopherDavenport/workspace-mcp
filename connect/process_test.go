@@ -23,6 +23,7 @@ import (
 	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace/wire"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -252,7 +253,7 @@ func TestTheExecutorsDoneEndsItsProcesses(t *testing.T) {
 	}
 	t.Cleanup(func() { ws.Close() })
 	done := make(chan struct{})
-	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test", Done: done, Processes: true}, toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
+	srv, err := offer.NewServer(offer.ServeOptions{Name: "workspace-mcp", Version: "test", Done: done, Processes: true}, toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +296,7 @@ func TestWithoutProcessesTheServerOffersNoStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close() })
-	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test"}, toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
+	srv, err := offer.NewServer(offer.ServeOptions{Name: "workspace-mcp", Version: "test"}, toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +341,7 @@ func TestAnExecutorWithoutStartIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close() })
-	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "old", Processes: true}, toolset.Env{Workspace: notStarter{ws}, Files: tools.NewFiles(ws)}, toolset.Standard())
+	srv, err := offer.NewServer(offer.ServeOptions{Name: "workspace-mcp", Version: "old", Processes: true}, toolset.Env{Workspace: notStarter{ws}, Files: tools.NewFiles(ws)}, toolset.Standard())
 	if err != nil {
 		t.Fatal(err)
 	}

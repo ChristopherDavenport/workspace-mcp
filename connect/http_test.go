@@ -25,7 +25,7 @@ import (
 func (s executorServer) serveHTTP(t *testing.T) *httptest.Server {
 	t.Helper()
 	done := make(chan struct{})
-	ts := httptest.NewServer(Handler(s.srv, done))
+	ts := httptest.NewServer(offer.Handler(s.srv, done))
 	t.Cleanup(func() {
 		close(done)
 		ts.CloseClientConnections()
@@ -55,7 +55,7 @@ func dialHTTP(t *testing.T, url string, keepAlive time.Duration) *Remote {
 func TestTheExecutorServesOverHTTP(t *testing.T) {
 	s := newServer(t)
 	os.WriteFile(filepath.Join(s.dir, "notes.txt"), []byte("notes\n"), 0o644)
-	r := dialHTTP(t, s.serveHTTP(t).URL, KeepAlive)
+	r := dialHTTP(t, s.serveHTTP(t).URL, offer.KeepAlive)
 	ctx := context.Background()
 
 	if got, want := r.Descriptor(), testDescriptor(s.ws.Root()); got != want {
@@ -105,12 +105,12 @@ func TestEachHTTPClientIsASessionOfItsOwn(t *testing.T) {
 	}
 }
 
-// A session that sends nothing for SessionIdle is closed and its
+// A session that sends nothing for offer.SessionIdle is closed and its
 // processes end; a client's pings keep it open.
 func TestAnIdleHTTPSessionIsClosed(t *testing.T) {
-	idle := SessionIdle
-	SessionIdle = 300 * time.Millisecond
-	t.Cleanup(func() { SessionIdle = idle })
+	idle := offer.SessionIdle
+	offer.SessionIdle = 300 * time.Millisecond
+	t.Cleanup(func() { offer.SessionIdle = idle })
 	s := newServer(t)
 	url := s.serveHTTP(t).URL
 	quiet := dialHTTP(t, url, 0)
@@ -118,7 +118,7 @@ func TestAnIdleHTTPSessionIsClosed(t *testing.T) {
 	pidQuiet := pidOf(t, start(t, quiet, sleeper))
 	pidKept := pidOf(t, start(t, kept, sleeper))
 	gone(t, pidQuiet)
-	time.Sleep(3 * SessionIdle)
+	time.Sleep(3 * offer.SessionIdle)
 	if err := syscall.Kill(pidKept, 0); err != nil {
 		t.Errorf("the pinging client's process: %v", err)
 	}

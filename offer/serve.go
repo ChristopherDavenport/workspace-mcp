@@ -1,4 +1,8 @@
-package connect
+// Package offer serves a workspace's tool sets over MCP: the server side of
+// the workspace offering, which connect reads. NewServer serves each
+// session its own tools, built over the sets it was given; Handler serves
+// the same over streamable HTTP. The client side is connect.
+package offer
 
 import (
 	"context"
@@ -17,6 +21,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -96,12 +101,12 @@ var addTasks = mcpserver.AddTasks
 
 // sessionTools are one session's tools.
 type sessionTools struct {
-	x       *inProcess
+	x       *bind.Local
 	maxRead int64
 }
 
 // NewServer serves the tools of sets, built for each session over env as
-// InProcess builds them, as an MCP server: the executor, run where the
+// bind.Build builds them, as an MCP server: the executor, run where the
 // tools are to act. The tools served are the tools themselves, not
 // adapters, so their facts claims, their replay claims, the stamp a
 // decision's facts put on a call and the check of it when the call runs
@@ -186,23 +191,24 @@ func readLimit(ceiling, asked int64, ok bool) int64 {
 // says them. tasks says the session takes MCP Tasks, which decides what
 // the tools say of their task's end and output (toolset.Env's Served and
 // NoTasks).
-func (s *Server) build(maxRead int64, tasks bool) (*inProcess, handshake.Offering, error) {
+func (s *Server) build(maxRead int64, tasks bool) (*bind.Local, handshake.Offering, error) {
 	env := s.env
 	env.MaxReadBytes = maxRead
 	env.Served = true
 	env.NoTasks = !tasks
-	x, err := inProcessOf(env, s.sets)
+	x, err := bind.Build(env, s.sets...)
 	if err != nil {
 		return nil, handshake.Offering{}, err
 	}
 	o := handshake.Offering{
 		Version: handshake.Version, Descriptor: s.desc, Project: s.o.Project,
-		Sets: append([]handshake.SetID{}, x.sets...), Tools: []handshake.Tool{},
+		Sets: append([]handshake.SetID{}, x.Sets()...), Tools: []handshake.Tool{},
 		Files:        &handshake.Files{URITemplate: wire.FilesURITemplate},
 		MaxReadBytes: maxRead,
 	}
 	seen := map[string]string{}
-	for i, t := range x.tools {
+	inner := x.Inner()
+	for i, t := range x.Records() {
 		if other, ok := seen[t.Name()]; ok {
 			x.Close()
 			return nil, handshake.Offering{}, fmt.Errorf("executor: two tools named %q, of the sets %s and %s", t.Name(), other, t.Set)
@@ -210,7 +216,7 @@ func (s *Server) build(maxRead int64, tasks bool) (*inProcess, handshake.Offerin
 		seen[t.Name()] = t.Set
 		o.Tools = append(o.Tools, handshake.Tool{
 			Name: t.Name(), Set: t.Set, ReadOnly: t.ReadOnly,
-			Facts: t.Factual, Strict: agenttool.IsStrict(x.inner[i]),
+			Facts: t.Factual, Strict: agenttool.IsStrict(inner[i]),
 		})
 	}
 	if s.starts {
@@ -453,7 +459,7 @@ func (b *builder) build(ss *sdk.ServerSession, req sdk.Request) (handshake.Offer
 	if err != nil {
 		return handshake.Offering{}, err
 	}
-	if err := mcpserver.AddTools(b.srv, x.inner...); err != nil {
+	if err := mcpserver.AddTools(b.srv, x.Inner()...); err != nil {
 		x.Close()
 		return handshake.Offering{}, err
 	}
@@ -489,15 +495,16 @@ func (b *builder) build(ss *sdk.ServerSession, req sdk.Request) (handshake.Offer
 
 // setOfTools is each of x's tools' set, by the tool's name, with the set's
 // version as x built it.
-func setOfTools(x *inProcess) map[string]handshake.SetID {
+func setOfTools(x *bind.Local) map[string]handshake.SetID {
 	version := map[string]string{}
-	for _, set := range x.sets {
+	for _, set := range x.Sets() {
 		if _, ok := version[set.ID]; !ok {
 			version[set.ID] = set.Version
 		}
 	}
-	out := make(map[string]handshake.SetID, len(x.tools))
-	for _, t := range x.tools {
+	records := x.Records()
+	out := make(map[string]handshake.SetID, len(records))
+	for _, t := range records {
 		out[t.Name()] = handshake.SetID{ID: t.Set, Version: version[t.Set]}
 	}
 	return out

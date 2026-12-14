@@ -21,6 +21,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -81,7 +82,7 @@ func standardSets() []handshake.SetID {
 type executorServer struct {
 	dir   string
 	ws    workspace.Workspace
-	srv   *Server
+	srv   *offer.Server
 	facts *atomic.Int32
 }
 
@@ -101,7 +102,7 @@ func newServer(t *testing.T) executorServer {
 	}
 	t.Cleanup(func() { ws.Close() })
 	env := toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}
-	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: testDescriptor(ws.Root()), Processes: true}, env, toolset.Standard(), quiet(), served())
+	srv, err := offer.NewServer(offer.ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: testDescriptor(ws.Root()), Processes: true}, env, toolset.Standard(), quiet(), served())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +410,7 @@ func TestWithoutClaimsNothingIsAsked(t *testing.T) {
 	}
 }
 
-// A listed tool names its set in its _meta under SetMetaKey, as {"id",
+// A listed tool names its set in its _meta under offer.SetMetaKey, as {"id",
 // "version"}: the set a client that reads a listing alone binds the tool
 // under. Each of the eleven tools is named with its own set.
 func TestAListedToolNamesItsSetInItsMeta(t *testing.T) {
@@ -434,9 +435,9 @@ func TestAListedToolNamesItsSetInItsMeta(t *testing.T) {
 			t.Errorf("listed %q, which no set names", tl.Name)
 			continue
 		}
-		m, ok := tl.Meta[SetMetaKey].(map[string]any)
+		m, ok := tl.Meta[offer.SetMetaKey].(map[string]any)
 		if !ok || m["id"] != w.ID || m["version"] != w.Version {
-			t.Errorf("%s's _meta %s = %v, want the set %s %s", tl.Name, SetMetaKey, tl.Meta[SetMetaKey], w.ID, w.Version)
+			t.Errorf("%s's _meta %s = %v, want the set %s %s", tl.Name, offer.SetMetaKey, tl.Meta[offer.SetMetaKey], w.ID, w.Version)
 		}
 	}
 }
@@ -448,7 +449,7 @@ func TestTwoSetsOfferingOneToolNameAreRefused(t *testing.T) {
 	twice := func(toolset.Env) (toolset.Set, error) {
 		return toolset.Set{ID: "twice/tools", Version: "1", Tools: []agenttool.Tool{plain("read")}}, nil
 	}
-	if _, err := NewServer(ServeOptions{Name: "workspace-mcp"}, env, toolset.Standard(), twice); err == nil || !strings.Contains(err.Error(), `"read"`) || !strings.Contains(err.Error(), toolset.StandardID) || !strings.Contains(err.Error(), "twice/tools") {
+	if _, err := offer.NewServer(offer.ServeOptions{Name: "workspace-mcp"}, env, toolset.Standard(), twice); err == nil || !strings.Contains(err.Error(), `"read"`) || !strings.Contains(err.Error(), toolset.StandardID) || !strings.Contains(err.Error(), "twice/tools") {
 		t.Errorf("err = %v", err)
 	}
 }

@@ -1,4 +1,4 @@
-package connect
+package bind
 
 import (
 	"context"
@@ -16,6 +16,9 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/openresponses"
 )
+
+// acmeSet is the ID of the set the tools of these tests come from.
+const acmeSet = "acme/tools"
 
 // counting is an executor of one claiming tool, claim, whose facts
 // reading it counts and answers with the reading's number, or fails

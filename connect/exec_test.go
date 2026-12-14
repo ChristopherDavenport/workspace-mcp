@@ -10,6 +10,7 @@ import (
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -58,7 +59,7 @@ func TestAnExecWithoutStartIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close() })
-	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "old", Processes: true},
+	srv, err := offer.NewServer(offer.ServeOptions{Name: "workspace-mcp", Version: "old", Processes: true},
 		toolset.Env{Workspace: notStarter{ws}, Files: tools.NewFiles(ws)}, toolset.Standard())
 	if err != nil {
 		t.Fatal(err)

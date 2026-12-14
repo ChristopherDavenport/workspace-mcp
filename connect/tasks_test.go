@@ -16,6 +16,7 @@ import (
 	"github.com/ChristopherDavenport/agenttool/mcpserver"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/tools/taskguide"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -215,7 +216,7 @@ func TestTheBackgroundDescriptionSaysOutputIsNotAvailableOverTheWire(t *testing.
 // task tool the model cannot reach there.
 func TestTheBackgroundDescriptionSaysNoTaskIsMadeOverHTTP(t *testing.T) {
 	ctx := context.Background()
-	x := dialHTTP(t, newServer(t).serveHTTP(t).URL, KeepAlive)
+	x := dialHTTP(t, newServer(t).serveHTTP(t).URL, offer.KeepAlive)
 	tools, err := x.Tools(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +265,7 @@ func TestABackgroundCallReturnsAtOnceWhereTheCallerTakesNoTask(t *testing.T) {
 			s := newServer(t)
 			var x Executor
 			if c.http {
-				x = dialHTTP(t, s.serveHTTP(t).URL, KeepAlive)
+				x = dialHTTP(t, s.serveHTTP(t).URL, offer.KeepAlive)
 			} else {
 				x, _ = s.remote(t)
 			}

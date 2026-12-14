@@ -21,6 +21,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 )
 
@@ -343,7 +344,7 @@ func remoteOf(c *mcpclient.Remote) (*conn, shape, error) {
 		case !ct.Facts && agenttool.IsFactual(t):
 			return nil, shape{}, refuse("%q is listed with a facts claim its offering does not name", ct.Name)
 		}
-		tl := toolOf(ct.Set, t, ct.ReadOnly)
+		tl := bind.ToolOf(ct.Set, t, ct.ReadOnly)
 		if ct.Strict {
 			strict := true
 			tl.Definition.Strict = &strict

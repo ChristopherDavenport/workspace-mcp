@@ -19,6 +19,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -30,7 +31,7 @@ const bigFile = 20000
 // limitServer is NewServer with the standard set and sets, at each
 // session's read limit under ceiling, over a fresh directory holding
 // big.txt.
-func limitServer(t *testing.T, ceiling int64, sets ...toolset.Builder) (*Server, string) {
+func limitServer(t *testing.T, ceiling int64, sets ...toolset.Builder) (*offer.Server, string) {
 	t.Helper()
 	dir := t.TempDir()
 	line := strings.Repeat("x", 99) + "\n"
@@ -42,7 +43,7 @@ func limitServer(t *testing.T, ceiling int64, sets ...toolset.Builder) (*Server,
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close() })
-	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: testDescriptor(ws.Root()), MaxReadBytes: ceiling, Processes: true},
+	srv, err := offer.NewServer(offer.ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: testDescriptor(ws.Root()), MaxReadBytes: ceiling, Processes: true},
 		toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, append([]toolset.Builder{toolset.Standard()}, sets...)...)
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +53,7 @@ func limitServer(t *testing.T, ceiling int64, sets ...toolset.Builder) (*Server,
 }
 
 // connectAsking is Connect to srv in memory, asking for asked.
-func connectAsking(t *testing.T, srv *Server, asked int64) (*Remote, *warned) {
+func connectAsking(t *testing.T, srv *offer.Server, asked int64) (*Remote, *warned) {
 	t.Helper()
 	ctx := context.Background()
 	st, ct := sdk.NewInMemoryTransports()
@@ -188,7 +189,7 @@ func TestAnOlderExecutorIsWarnedOfWhenTheSessionSetALimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := toolEnv(t)
-			srv, err := NewServer(ServeOptions{Name: "fake", Version: "1"}, env, toolset.Standard())
+			srv, err := offer.NewServer(offer.ServeOptions{Name: "fake", Version: "1"}, env, toolset.Standard())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -282,7 +283,7 @@ func TestARedialKeepsTheReadLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { ws.Close() })
-			second, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: testDescriptor(ws.Root()), MaxReadBytes: tc.second, Processes: true},
+			second, err := offer.NewServer(offer.ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: testDescriptor(ws.Root()), MaxReadBytes: tc.second, Processes: true},
 				toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
 			if err != nil {
 				t.Fatal(err)
