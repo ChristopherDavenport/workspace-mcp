@@ -110,7 +110,13 @@ func execConfigKey(ctx context.Context, f *Files, dir string, strict bool) (key 
 		}
 	}
 	// Where git thinks the repository is must be where the workspace is.
-	if out, err := run("rev-parse", "--absolute-git-dir", "--show-toplevel"); err == nil {
+	out, err := exec("git", "rev-parse", "--absolute-git-dir", "--show-toplevel")
+	if err != nil {
+		// git could not be run, which is not git saying there is no repository.
+		return "", fmt.Errorf("git rev-parse: %w", err)
+	}
+	if out.ExitCode == 0 {
+		out := out.Stdout
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		if len(lines) != 2 {
 			return "git's work tree and directory could not be read", nil
@@ -148,8 +154,8 @@ func badKey(k, v string, strict bool) string {
 	switch {
 	case execKeys.MatchString(k) && !(strings.HasPrefix(lk, "pager.") && boolish[strings.ToLower(v)]):
 		return k
-	case protocolAllow.MatchString(k) && strings.EqualFold(v, "always"):
-		return k + "=always"
+	case protocolAllow.MatchString(k) && !strings.EqualFold(v, "never"):
+		return k + "=" + v
 	case lk == "core.worktree":
 		return k + " moves the work tree"
 	case lk == "core.bare" && strings.EqualFold(v, "true"):

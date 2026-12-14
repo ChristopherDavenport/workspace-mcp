@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -124,6 +125,13 @@ func GitDiffIn(ctx context.Context, f *Files, dir, base string, max int64) (GitC
 	}
 	ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	why, err := baseTreeKey(gitExec(ctx, f, rel), base)
+	if err != nil {
+		return GitChange{Repo: true}, fmt.Errorf("git diff: %w", err)
+	}
+	if why != "" {
+		return GitChange{Repo: true, Withheld: why}, nil
+	}
 	out, err = ws.Exec(ctx, workspace.Command{Args: []string{"sh", "-c", diffScript, "sh", base, strconv.FormatInt(max, 10)}, Dir: rel, Env: env})
 	switch {
 	case err != nil:
@@ -150,4 +158,39 @@ func GitDiffIn(ctx context.Context, f *Files, dir, base string, max int64) (GitC
 		c.Data = data
 	}
 	return c, nil
+}
+
+// baseTreeKey checks the repositories at the gitlinks of base's tree (HEAD's
+// when base is empty), which the index need not have.
+func baseTreeKey(exec execFn, base string) (string, error) {
+	if base == "" {
+		base = "HEAD"
+	}
+	top, err := exec("git", "rev-parse", "--show-toplevel")
+	if err != nil || top.ExitCode != 0 {
+		return "", fmt.Errorf("finding the top of the work tree: %v", err)
+	}
+	dir := strings.TrimSuffix(string(top.Stdout), "\n")
+	tree, err := exec("git", "ls-tree", "-r", "-z", "--full-tree", base)
+	if err != nil {
+		return "", err
+	}
+	if tree.ExitCode != 0 {
+		return "", nil // no such commit: there is no tree to fall back to
+	}
+	for _, e := range strings.Split(string(tree.Stdout), "\x00") {
+		meta, path, ok := strings.Cut(e, "\t")
+		if !ok || !strings.HasPrefix(meta, "160000 ") {
+			continue
+		}
+		k := filepath.Join(dir, path)
+		why, isRepo := nestedRepoWhy(exec, k)
+		if why == "" && isRepo {
+			why = nestedKey(exec, k)
+		}
+		if why != "" {
+			return why, nil
+		}
+	}
+	return "", nil
 }

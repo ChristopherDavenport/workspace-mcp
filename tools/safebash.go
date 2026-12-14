@@ -71,7 +71,7 @@ func gitEnv() []string {
 		"GIT_CONFIG_KEY_5=gpg.openpgp.program", "GIT_CONFIG_VALUE_5=/bin/false",
 		"GIT_CONFIG_KEY_6=gpg.x509.program", "GIT_CONFIG_VALUE_6=/bin/false",
 		"GIT_CONFIG_KEY_7=gpg.ssh.program", "GIT_CONFIG_VALUE_7=/bin/false",
-		"GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "PAGER=cat", "GIT_OPTIONAL_LOCKS=0",
+		"GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=", "GIT_PAGER=cat", "PAGER=cat", "GIT_OPTIONAL_LOCKS=0",
 	}
 }
 
