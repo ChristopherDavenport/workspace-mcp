@@ -83,8 +83,13 @@ func detectedBy(root *os.Root, c ecosystem.Config) string {
 // command has five seconds, and all of them fifteen. A workspace with no
 // environment, no PATH or no root gives no observation at all. A command that
 // fails, exits non-zero, times out or is missing leaves its toolchain out, with
-// no error. The version is the first line of the command's standard output, made
-// one line and capped as Render caps text.
+// no error.
+//
+// A toolchain is named for its program, the base name of the command's first
+// word, so "/usr/bin/node" is node. Its version is the first line of the
+// command's standard output, made one line and capped as Render caps text, with
+// each leading copy of the program's name and the space after it taken off (see
+// versionOf).
 func Observe(ctx context.Context, ws workspace.Workspace, eco []ecosystem.Ecosystem) []workspace.Toolchain {
 	ctx, cancel := context.WithTimeout(ctx, observeTimeout)
 	defer cancel()
@@ -97,20 +102,35 @@ func Observe(ctx context.Context, ws workspace.Workspace, eco []ecosystem.Ecosys
 	var out []workspace.Toolchain
 	for _, e := range eco {
 		argv := e.Toolchain().Version
-		name := clean(e.Name())
-		if len(argv) == 0 || name == "" {
+		if len(argv) == 0 || argv[0] == "" {
+			continue
+		}
+		name := clean(filepath.Base(argv[0]))
+		if name == "" {
 			continue
 		}
 		if ctx.Err() != nil {
 			break
 		}
-		v, ok := version(ctx, ws, argv, probeEnv(e.Offline(), home, path))
+		line, ok := version(ctx, ws, argv, probeEnv(e.Offline(), home, path))
 		if !ok {
 			continue
 		}
-		out = append(out, workspace.Toolchain{Source: workspace.SourceObserved, Name: name, Version: v})
+		out = append(out, workspace.Toolchain{Source: workspace.SourceObserved, Name: name, Version: versionOf(name, line)})
 	}
 	return out
+}
+
+// versionOf is the version a program's first output line names, given the
+// program's name: each leading "name " is taken off, so "uv uv 0.11.32" and
+// "npm 10.9.0" name the versions "0.11.32" and "10.9.0", and "cargo rustc
+// 1.95.0" names "rustc 1.95.0". line is cleaned, so its words are single-spaced.
+func versionOf(name, line string) string {
+	v := line
+	for strings.HasPrefix(v, name+" ") {
+		v = strings.TrimPrefix(v, name+" ")
+	}
+	return v
 }
 
 // version runs argv in ws with the environment env, as Observe describes, and

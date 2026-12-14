@@ -177,7 +177,21 @@ func NewServer(o ServeOptions, env toolset.Env, sets ...toolset.Builder) (*Serve
 		d = env.Workspace.Descriptor()
 	}
 	s.desc = handshake.Descriptor{Kind: d.Kind, Ref: d.Ref, Host: d.Host, Instance: d.Instance, Root: d.Root}
-	st, err := statementOf(o, env.Workspace)
+	// The place's observation runs in the workspace, so it ends with the
+	// server's Done, as the processes do; without Done it runs to its own
+	// timeout. The goroutine ends when the statement is built.
+	obs, cancelObs := context.WithCancel(context.Background())
+	defer cancelObs()
+	if o.Done != nil {
+		go func() {
+			select {
+			case <-o.Done:
+				cancelObs()
+			case <-obs.Done():
+			}
+		}()
+	}
+	st, err := statementOf(obs, o, env.Workspace)
 	if err != nil {
 		return nil, err
 	}

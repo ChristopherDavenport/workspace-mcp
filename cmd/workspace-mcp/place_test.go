@@ -47,17 +47,22 @@ func TestLoadPlaceAcceptsOnlyAValidMadePart(t *testing.T) {
 		{
 			name:    "an observed toolchain is not a made item",
 			body:    `{"toolchains":[{"source":"observed","name":"go","version":"go1.26.12"}]}`,
-			wantErr: "made items",
+			wantErr: "a made part has no toolchains",
 		},
 		{
 			name:    "a declared note is not a made item",
 			body:    `{"notes":[{"source":"declared","text":"Run make check."}]}`,
-			wantErr: "made items",
+			wantErr: `note: source "declared" is not made`,
 		},
 		{
 			name:    "an observed ecosystem is not a made item",
 			body:    `{"ecosystems":[{"name":"go","source":"observed"}]}`,
-			wantErr: "made items",
+			wantErr: `ecosystem "go": source "observed" is not made`,
+		},
+		{
+			name:    "a declared member is not a made item",
+			body:    `{"files":{"source":"declared"}}`,
+			wantErr: `files: source "declared"`,
 		},
 	}
 	for _, tt := range tests {

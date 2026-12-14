@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
@@ -138,6 +139,9 @@ func TestAServerRefusesAMadePlaceThatIsInvalid(t *testing.T) {
 		{"a network from observation", workspace.Place{Network: &workspace.Network{Source: workspace.SourceObserved, Mode: workspace.NetworkNone}}},
 		{"a network that names no hosts and allows", workspace.Place{Network: &workspace.Network{Source: workspace.SourceMade, Mode: workspace.NetworkAllow}}},
 		{"a negative limit", workspace.Place{Limits: &workspace.Limits{Source: workspace.SourceMade, PIDs: -1}}},
+		{"an observed ecosystem in the made part", workspace.Place{Ecosystems: []workspace.Ecosystem{{Name: "go", Source: workspace.SourceObserved}}}},
+		{"a declared note in the made part", workspace.Place{Notes: []workspace.Note{{Source: workspace.SourceDeclared, Text: "Ask first."}}}},
+		{"a toolchain in the made part", workspace.Place{Toolchains: []workspace.Toolchain{{Source: workspace.SourceObserved, Name: "go", Version: "go1.26.12"}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -168,12 +172,44 @@ func TestObservingAddsTheDeclaredAndObservedMembers(t *testing.T) {
 	want := strings.Join([]string{
 		"The place you work in:",
 		"Ecosystem tool [declared].",
-		"Toolchains [observed]: tool tool-1.0.",
+		"Toolchains [observed]: sh tool-1.0.",
 	}, "\n")
 	if got := cs.InitializeResult().Instructions; got != want {
 		t.Errorf("instructions = %q, want %q", got, want)
 	}
 	if !hasPlace(t, cs) {
 		t.Errorf("the listing has no %s resource, want one", workspace.PlaceURI)
+	}
+}
+
+// TestTheObservationEndsWithTheServersDone: a version command that runs for a
+// minute is cut short when the server's Done has closed, so the server is built
+// at once. Without the cut the command runs to the probe's own timeout, five
+// seconds, which the bound below is under.
+func TestTheObservationEndsWithTheServersDone(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tool.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eco, err := ecosystem.FromConfig("tool", ecosystem.Config{Detect: []string{"tool.json"}, Version: []string{"sleep", "60"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	done := make(chan struct{})
+	close(done)
+	start := time.Now()
+	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test", Done: done, Observe: true, Ecosystems: []ecosystem.Ecosystem{eco}},
+		toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("NewServer took %v with its Done closed, want the observation cut short", d)
 	}
 }

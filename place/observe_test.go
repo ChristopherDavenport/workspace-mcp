@@ -130,7 +130,8 @@ func TestObserveReadsTheVersionsOnThePlacesPath(t *testing.T) {
 				<-ctx.Done()
 				return nil, ctx.Err()
 			},
-			want: []workspace.Toolchain{{Source: workspace.SourceObserved, Name: "npm", Version: "v22.1.0"}},
+			// npm's version command runs node, so the toolchain is node.
+			want: []workspace.Toolchain{{Source: workspace.SourceObserved, Name: "node", Version: "v22.1.0"}},
 		},
 		{
 			name:  "a version that is cleaned and capped is one line",
@@ -138,7 +139,7 @@ func TestObserveReadsTheVersionsOnThePlacesPath(t *testing.T) {
 			run: func(context.Context, workspace.Command) (*workspace.Output, error) {
 				return answer("uv 0.5.1\r\n", 0)
 			},
-			want: []workspace.Toolchain{{Source: workspace.SourceObserved, Name: "uv", Version: "uv 0.5.1"}},
+			want: []workspace.Toolchain{{Source: workspace.SourceObserved, Name: "uv", Version: "0.5.1"}},
 		},
 	}
 	for _, tt := range tests {

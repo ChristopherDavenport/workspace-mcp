@@ -39,6 +39,7 @@ import (
 
 	"github.com/ChristopherDavenport/workspace-mcp/bundle"
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
+	"github.com/ChristopherDavenport/workspace-mcp/place"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -169,11 +170,12 @@ type serveOptions struct {
 }
 
 // loadPlace reads the made part of a place statement from the JSON file at
-// path. It is refused unless it is valid (workspace.Place.Validate) and every
-// list item in it is made: an observed or declared item is the place's own
-// word, which the server finds for itself with --observe, so a made part that
-// carries one is a mistake in the file. Members the statement's type does not
-// know are ignored, as RFC 0001 §13 has a reader do.
+// path. It is refused unless it is valid (workspace.Place.Validate) and passes
+// place.CheckMade: every member and list item in it is made, since an observed
+// or declared item is the place's own word, which the server finds for itself
+// with --observe, so a made part that carries one is a mistake in the file.
+// Members the statement's type does not know are ignored, as RFC 0001 §13 has a
+// reader do.
 func loadPlace(path string) (*workspace.Place, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -186,20 +188,8 @@ func loadPlace(path string) (*workspace.Place, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
-	for _, e := range p.Ecosystems {
-		if e.Source != workspace.SourceMade {
-			return nil, fmt.Errorf("ecosystem %q is %s; a made part names only made items", e.Name, e.Source)
-		}
-	}
-	for _, t := range p.Toolchains {
-		if t.Source != workspace.SourceMade {
-			return nil, fmt.Errorf("toolchain %q is %s; a made part names only made items", t.Name, t.Source)
-		}
-	}
-	for _, n := range p.Notes {
-		if n.Source != workspace.SourceMade {
-			return nil, fmt.Errorf("a note is %s; a made part names only made items", n.Source)
-		}
+	if err := place.CheckMade(p); err != nil {
+		return nil, err
 	}
 	return &p, nil
 }

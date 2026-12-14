@@ -154,7 +154,7 @@ func TestObserveNeverRunsAProgramOfTheWorkspace(t *testing.T) {
 				}
 			}
 			outside := t.TempDir()
-			if err := os.WriteFile(filepath.Join(outside, "go"), []byte("#!/bin/sh\necho 'go version go1.99 linux/amd64'\n"), 0o755); err != nil {
+			if err := os.WriteFile(filepath.Join(outside, "go"), []byte("#!/bin/sh\necho go1.99\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			path := tt.entry(bin, outside) + ":" + outside
@@ -164,7 +164,7 @@ func TestObserveNeverRunsAProgramOfTheWorkspace(t *testing.T) {
 			}
 			defer w.Close()
 			got := Observe(context.Background(), w, shipped(t, "go"))
-			want := []workspace.Toolchain{{Source: workspace.SourceObserved, Name: "go", Version: "go version go1.99 linux/amd64"}}
+			want := []workspace.Toolchain{{Source: workspace.SourceObserved, Name: "go", Version: "go1.99"}}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("Observe = %+v, want %+v", got, want)
 			}

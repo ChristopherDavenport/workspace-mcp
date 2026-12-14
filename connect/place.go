@@ -21,8 +21,10 @@ import (
 // It returns (nil, nil) when the server lists no place resource, as an
 // offering with no statement does. Members the statement's type does not
 // know are ignored, as RFC 0001 §13 has a reader do. Place does not validate
-// the statement or drop anything from it: a reader that acts on a made member
-// merges it with MergePlace, which keeps only what may be kept.
+// the statement or drop anything from it, so a reader must not rely on it raw:
+// a reader merges its own made part over it with workspace.MergePlace(mine, *p),
+// which keeps only what may be kept, and renders the result with place.Render,
+// which bounds it.
 func (r *Remote) Place(ctx context.Context) (*workspace.Place, error) {
 	var p *workspace.Place
 	err := r.readFiles(ctx, func(cs *sdk.ClientSession) error {
