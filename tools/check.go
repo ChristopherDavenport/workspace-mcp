@@ -895,7 +895,7 @@ func (a *Analyzer) Check(ctx context.Context, cmd string) *Check {
 				for i := range c.Stages {
 					if c.Stages[i].Words[0] == "git" && c.Stages[i].OK {
 						c.Stages[i].OK = false
-						c.Stages[i].Why = "git config runs a program: " + key
+						c.Stages[i].Why = "git is not run unasked here: " + key
 						break
 					}
 				}

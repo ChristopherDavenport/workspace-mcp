@@ -249,15 +249,22 @@ func repoElsewhere(exec execFn, dir, gitDir, top string) string {
 	return ""
 }
 
+// modulesMaxConfigs is how many submodules' configurations the check
+// reads under a git directory. More than this withholds the read.
+const modulesMaxConfigs = 200
+
 // modulesScript lists the regular files called config under
-// $1/modules, links not followed, at most 200, in byte order.
+// $1/modules, links not followed, in byte order. It lists one more than
+// modulesMaxConfigs, so that a longer list is seen as one and withheld,
+// not cut short.
 const modulesScript = `[ -d "$1/modules" ] || exit 0
-find "$1/modules" -type f -name config 2>/dev/null | sort | head -n 200`
+find "$1/modules" -type f -name config 2>/dev/null | sort | head -n 201`
 
 // submoduleConfigs reads the config of every submodule under the git
 // directory's modules/ and returns the first thing in one that runs a
 // program. They are the repository's own, and hostile ones are
 // possible: a submodule's config is as writable as the repository's.
+// More than modulesMaxConfigs of them is a reason too.
 func submoduleConfigs(exec execFn, gitDir string) string {
 	out, err := exec("sh", "-c", modulesScript, "sh", gitDir)
 	if err != nil || out.ExitCode != 0 {
@@ -268,6 +275,9 @@ func submoduleConfigs(exec execFn, gitDir string) string {
 		if l != "" {
 			configs = append(configs, l)
 		}
+	}
+	if len(configs) > modulesMaxConfigs {
+		return fmt.Sprintf("there are more than %d submodules' configs under %s, past what the check reads", modulesMaxConfigs, gitDir)
 	}
 	for _, f := range configs {
 		cfg, err := configOf(exec, filepath.Dir(f), f)
@@ -322,7 +332,7 @@ func configWhy(cfg []byte) string {
 // would show an untracked directory whole and hide a nested repository
 // inside it, and git add -A enters that one.
 func nestedDirs(exec execFn, dir string) ([]string, string) {
-	index, err := exec("git", "-C", dir, "ls-files", "-s", "-z")
+	index, err := exec(append(append([]string{}, gitClean...), "git", "-C", dir, "ls-files", "-s", "-z")...)
 	if err != nil || index.ExitCode != 0 {
 		return nil, "the submodules of " + dir + " could not be listed"
 	}
@@ -333,7 +343,7 @@ func nestedDirs(exec execFn, dir string) ([]string, string) {
 			out = append(out, filepath.Join(dir, path))
 		}
 	}
-	untracked, err := exec("git", "-C", dir, "ls-files", "-o", "--exclude-standard", "-z")
+	untracked, err := exec(append(append([]string{}, gitClean...), "git", "-C", dir, "ls-files", "-o", "--exclude-standard", "-z")...)
 	if err != nil || untracked.ExitCode != 0 {
 		return nil, "the untracked nested repositories of " + dir + " could not be listed"
 	}
@@ -384,13 +394,17 @@ func nestedKey(exec execFn, top string) string {
 	return ""
 }
 
+// gitClean is the command prefix that clears the variables which name a
+// git directory, work tree or index from the environment of a git run
+// the check makes, so that git reads the directory the check names.
+var gitClean = []string{"env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_COMMON_DIR", "-u", "GIT_INDEX_FILE"}
+
 // nestedRepoWhy asks git itself about the repository it finds at k, so
 // that the check reads what git reads: the gitfile, commondir, includes
 // and the work tree. isRepo is false for a directory with no .git.
 func nestedRepoWhy(exec execFn, k string) (string, bool) {
-	clean := []string{"env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_COMMON_DIR", "-u", "GIT_INDEX_FILE", "git", "-C", k}
 	git := func(args ...string) (string, bool) {
-		out, err := exec(append(append([]string{}, clean...), args...)...)
+		out, err := exec(append(append(append([]string{}, gitClean...), "git", "-C", k), args...)...)
 		if err != nil || out.ExitCode != 0 {
 			return "", false
 		}
