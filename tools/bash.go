@@ -168,9 +168,9 @@ const backgroundNote = "[exit %d; a process it left running in the background st
 
 // oneShotSentence is what a bash tool built WithOneShot adds to its
 // description, and oneShotNote is backgroundNote in that case.
-const oneShotSentence = "A command's processes end when the call returns: anything left running, `&` included, is killed. So let a command finish, write long output to a file, and do not start servers with `&`."
+const oneShotSentence = "A command's processes end when the call returns: anything it leaves running, including a job started with `&`, is killed. Do not use setsid or nohup to escape that. So let a command finish, write long output to a file, and do not start servers with `&`."
 
-const oneShotNote = "[exit %d; this call's processes end when the call returns; anything left running, `&` included, is killed; so let a command finish, write long output to a file, and do not start servers with `&`]"
+const oneShotNote = "[exit %d; this call's processes end when the call returns; anything it leaves running, including a job started with `&`, is killed; do not use setsid or nohup to escape that; so let a command finish, write long output to a file, and do not start servers with `&`]"
 
 // noBashOutput is what bash says in a workspace that has no bash.
 const noBashOutput = "Error: this workspace has no bash, so no command can run here; read, write and edit still work."

@@ -119,14 +119,15 @@ func runBashWith(t *testing.T, dir, command string, opts ...BashOption) (string,
 // running. Without it, both say what a call's processes do where the
 // workspace outlives the call.
 func TestBashOneShotChangesTheDescriptionAndTheNote(t *testing.T) {
-	const rule = "anything left running, `&` included, is killed"
+	const rule = "anything it leaves running, including a job started with `&`, is killed"
+	const escape = "use setsid or nohup to escape that"
 	plain := Bash(newWS(t, t.TempDir())).Description()
 	oneShot := Bash(newWS(t, t.TempDir()), WithOneShot()).Description()
-	if strings.Contains(plain, rule) || strings.Contains(plain, "end when the call returns") {
+	if strings.Contains(plain, rule) || strings.Contains(plain, "end when the call returns") || strings.Contains(plain, escape) {
 		t.Errorf("the default description says the processes end with the call: %q", plain)
 	}
-	if !strings.HasPrefix(oneShot, plain+" ") || !strings.Contains(oneShot, rule) {
-		t.Errorf("the one-shot description is %q, want the default's sentences and the rule", oneShot)
+	if !strings.HasPrefix(oneShot, plain+" ") || !strings.Contains(oneShot, rule) || !strings.Contains(oneShot, escape) {
+		t.Errorf("the one-shot description is %q, want the default's sentences, the rule and the setsid or nohup warning", oneShot)
 	}
 
 	const held = "sleep 5 & echo started"
@@ -141,7 +142,7 @@ func TestBashOneShotChangesTheDescriptionAndTheNote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the one-shot call failed: %v", err)
 	}
-	if !strings.Contains(note, "started") || !strings.Contains(note, "this call's processes end when the call returns") || !strings.Contains(note, rule) || strings.Contains(note, "keeps running after this call") {
+	if !strings.Contains(note, "started") || !strings.Contains(note, "this call's processes end when the call returns") || !strings.Contains(note, rule) || !strings.Contains(note, escape) || strings.Contains(note, "keeps running after this call") {
 		t.Errorf("the one-shot note is %q", note)
 	}
 }

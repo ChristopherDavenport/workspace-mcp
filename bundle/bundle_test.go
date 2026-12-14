@@ -225,7 +225,8 @@ func TestTheSkillSaysAProcessEndsWithItsCall(t *testing.T) {
 	skill := string(data)
 	for _, want := range []string{
 		"A command's processes end when the call returns",
-		"anything left running, `&` included, is killed",
+		"anything it leaves running, including a job started with `&`, is killed",
+		"use setsid or nohup to escape that",
 		"do not start servers with `&`",
 	} {
 		if !strings.Contains(skill, want) {
