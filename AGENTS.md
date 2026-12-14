@@ -13,7 +13,9 @@ until it is switched to this one.
 - One module, no nested modules yet. The root package is `tools`.
 - The module depends on `agenttool` (its `mcpclient` and `mcpserver`,
   which `connect` and `offer` speak MCP through), `agentworkspace` (its
-  `mcpworkspace` and that package's `wire`, which `handshake` imports),
+  `mcpworkspace` and that package's `wire`, which `handshake` imports, and
+  its root place types, `Place`, `MergePlace` and `PlaceURI`, with its
+  `ecosystem` package and that package's `fetch`, which `place` uses),
   `agentpolicy`, `openresponses`, `toolbundle` (with `agentskill` and
   `go.yaml.in/yaml/v3`, which it brings, for `bundle`), the MCP Go SDK
   (`github.com/modelcontextprotocol/go-sdk`) and the standard library.
@@ -65,6 +67,12 @@ until it is switched to this one.
   for, and `Handler` serves the same over streamable HTTP (`serve.go`,
   `http.go`). Its non-test code does not import `connect`, and `connect`
   does not import `offer`.
+- `place`: the place statement's text and its observations. `Render` is
+  the one fixed rendering of a `workspace.Place` (one line per member, text
+  made one line and capped), `Declared` reads the ecosystems a local project
+  declares, and `Observe` runs each ecosystem's version command through the
+  workspace's `Exec` from `/`. `offer` serves the statement and `connect`
+  reads it. It imports no harness's package.
 - `internal/bind`: the binding both sides share. A `Local` builds a
   session's sets in one process (`Build`, with `Sets`, `Records` and
   `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool

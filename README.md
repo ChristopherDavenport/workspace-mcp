@@ -29,7 +29,7 @@ input and output, for programs other than dax, and runs them one call at a
 time from a shell, for a host that gives a model a shell but no MCP.
 
 ```
-workspace-mcp serve [--dir D] [--processes] [--max-read N]
+workspace-mcp serve [--dir D] [--processes] [--max-read N] [--place F] [--observe]
 workspace-mcp <tool> [flags]        read, write, edit, glob, grep, ls or bash
 workspace-mcp export-skill <dir>    write <dir>/workspace-mcp/SKILL.md
 workspace-mcp facts <tool> [flags]  what a call would touch
@@ -43,10 +43,16 @@ so that a client may start a process; without it a client's start is refused.
 bash's analyzer reads, and zero is the tools' default. A call's output is
 bounded separately. The processes the tools start run with the environment from
 `tools.DefaultEnv`, which removes only the credential environment variables.
-bash can still read files such as `~/.ssh` and `~/.aws`. The server stops when
-the client hangs up or on a stop signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT);
-a stop signal ends a tool call the server is running, and the processes that
-call started with it. `version` prints the version the
+bash can still read files such as `~/.ssh` and `~/.aws`. `--place F` serves
+the made part of the place statement that the JSON file F holds. The file must
+validate, and it may carry only made items: an observed or declared item is
+the place's own word, which `--observe` finds. `--observe` adds the declared
+ecosystems of a local directory and the toolchains on its path. The server
+serves the statement as the resource `workspace:///place` and its rendering as
+its instructions, and serves neither when the statement says nothing. The
+server stops when the client hangs up or on a stop signal (SIGINT, SIGTERM,
+SIGHUP or SIGQUIT); a stop signal ends a tool call the server is running, and
+the processes that call started with it. `version` prints the version the
 binary was built at, or `(devel)` for a build from a working tree. Running
 `workspace-mcp` with no arguments prints the usage and exits with status 2.
 
@@ -75,6 +81,10 @@ the call's process group and survives the call's end.
   capability.
 - `offer`: the server of an offering, over stdio MCP or streamable HTTP.
 - `connect`: its client, and the same sets in process with no wire.
+  `Remote.Place` reads the place statement a server serves.
+- `place`: the place statement: `Render`, the one fixed text a model reads,
+  `Declared`, the ecosystems a local project declares, and `Observe`, the
+  toolchains on the place's path.
 - `bundle`: the standard tools as a toolbundle program.
 
 Changes are listed in [CHANGELOG.md](CHANGELOG.md). Development is in
