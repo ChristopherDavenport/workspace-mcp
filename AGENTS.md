@@ -38,8 +38,11 @@ until it is switched to this one.
   `PathSubjects`, `Check` in `check.go`, `plan.go`, `safebash.go`,
   `shell.go`); the stamp (`stamp.go`); the confinement a box may cover
   (`confine.go`); the environment a child gets (`env.go`); `read_output`
-  (`readoutput.go`, not in `Builtins`); and the git config check bash's
-  analysis runs (`gitconfig.go`).
+  (`readoutput.go`, not in `Builtins`); the git config check bash's
+  analysis runs (`gitconfig.go`); and the harness's git reads, which are
+  read-only git queries a harness runs in a workspace for snapshots,
+  status and checkout following (`checkout.go`, `gitdiff.go`,
+  `gitstatus.go`).
 - `tools/taskguide`: the names and the guidance the harness gives the
   model about work that runs as a task (the background tool's results).
 - `toolset`: what a set of tools is, apart from any harness: `Env` (what

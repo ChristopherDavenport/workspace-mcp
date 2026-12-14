@@ -8,12 +8,12 @@
 // itself" and "do not poll", models polled, slept, or waited for a task
 // they had no need to wait for.
 //
-// There is no tool to wait with. Once task_wait, and
-// task_output's wait_seconds, held a call open for a task's end, and a
-// model with them waited in a loop of calls, each a request that sent
-// the whole conversation again, for a result that was coming to it
-// anyway. Waiting is ending the turn: the task's end starts the next
-// one.
+// There is no tool to wait with: end the turn, and the task's end comes as
+// a message. The task_wait tool, and task_output's wait_seconds, once held
+// a call open for a task's end, and a model with them waited in a loop of
+// calls, each a request that sent the whole conversation again, for a
+// result that was coming to it anyway. Waiting is ending the turn: the
+// task's end starts the next one.
 //
 // Experimental: it follows agenttool RFC 0002 and changes with it.
 package taskguide
