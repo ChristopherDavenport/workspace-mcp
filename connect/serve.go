@@ -1,0 +1,535 @@
+package connect
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/ChristopherDavenport/agenttool"
+	"github.com/ChristopherDavenport/agenttool/mcpserver"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace"
+	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace/wire"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/tools"
+	"github.com/ChristopherDavenport/workspace-mcp/toolset"
+)
+
+// SetMetaKey is the _meta key of each tool in a server's tool listing,
+// under which the tool's set is named as {"id", "version"}. The offering
+// names the same set for each tool (handshake.Tool.Set); this is for a
+// client that reads a listing alone.
+const SetMetaKey = "io.github.christopherdavenport.workspace/set"
+
+// ServeOptions name the server a workspace's tools are served as and the
+// workspace it reports.
+type ServeOptions struct {
+	// Name and Version are the server's implementation, the program's.
+	Name, Version string
+	// Descriptor is the workspace the tools act in as the session
+	// records it. The zero value is the workspace's own.
+	Descriptor workspace.Descriptor
+	// Project is the project's identity where Descriptor's ref is not
+	// it (a box's name beside its image's digest). Empty is the ref.
+	Project string
+	// Done, once closed, ends every process the server started for
+	// its sessions and every request waiting on one, and refuses
+	// another start: close it before a session's graceful close
+	// (Server.Run's, when its context ends), which waits for the
+	// requests in flight. nil is never.
+	Done <-chan struct{}
+	// MaxReadBytes is the ceiling on a session's read limit, set by
+	// whoever runs the server. A session's tools read what it asks, up
+	// to this, and a client that asks nothing gets this. Zero is
+	// tools.DefaultMaxRead, so that reading more than the default is the
+	// server's choice.
+	MaxReadBytes int64
+	// Processes says the server serves the process methods of a
+	// workspace that can start a process (mcpworkspace's), and offers
+	// their bounds and the MCP servers its workspace offers. Off by
+	// default: a server serves no process method unless the program asks
+	// for them, and a client refuses to start one of a server that does
+	// not offer them.
+	Processes bool
+}
+
+// Server is an executor's MCP server, NewServer's: each session it
+// serves has an MCP server of its own, whose tools are built for that
+// session when it initializes, at the read limit it asked for, and
+// closed when it ends. Every session shares the workspace, the
+// tools.Files over it (and so the lock its writes take), the files
+// served and, when ServeOptions.Processes is set, the process methods.
+type Server struct {
+	o       ServeOptions
+	sets    []toolset.Builder
+	env     toolset.Env // the session's MaxReadBytes is set on a copy
+	desc    handshake.Descriptor
+	starts  bool                    // the server serves the process methods (ServeOptions.Processes, on a workspace that starts one)
+	procs   *mcpworkspace.Processes // nil unless starts
+	ceiling int64                   // o.MaxReadBytes, or tools.DefaultMaxRead
+
+	mu       sync.Mutex
+	middle   []sdk.Middleware
+	sessions map[*sdk.ServerSession]*sessionTools
+	closed   bool
+	// closing counts the tools of ended sessions being closed, which
+	// Close waits for.
+	closing sync.WaitGroup
+}
+
+// sessionTaskTTL is the TTL of the tasks a session is served. A TTL counts
+// from a task's creation, not its end, and a task whose work runs past it
+// is forgotten, its end lost; the default, an hour, is shorter than a
+// session's background work runs. A task ends with its session, which is
+// what ends it, so the TTL must outlast any session: ten years.
+const sessionTaskTTL = 10 * 365 * 24 * time.Hour
+
+// addTasks serves MCP Tasks on a session's server with the options given
+// (mcpserver.AddTasks); a var for the tests, which record them.
+var addTasks = mcpserver.AddTasks
+
+// sessionTools are one session's tools.
+type sessionTools struct {
+	x       *inProcess
+	maxRead int64
+}
+
+// NewServer serves the tools of sets, built for each session over env as
+// InProcess builds them, as an MCP server: the executor, run where the
+// tools are to act. The tools served are the tools themselves, not
+// adapters, so their facts claims, their replay claims, the stamp a
+// decision's facts put on a call and the check of it when the call runs
+// are all made here, in this process, under this process's stamp key.
+// Each session's server answers mcpserver's facts method and advertises
+// its offering under handshake.Key, which says what MCP cannot carry. It
+// says the tool list never changes, so a client does not wait for a
+// notification after every call.
+//
+// A session's tools are built when it initializes, from sets at the
+// session's read limit, with env's MaxReadBytes set to it: what the
+// client asked under handshake.Key, capped at o.MaxReadBytes, or that
+// ceiling when it asked nothing. They are closed when the session ends.
+// Two sets may not offer one tool name: a session refuses them, and so
+// NewServer does, building the tools once at the ceiling and closing
+// them, before any session comes.
+//
+// It also serves env's workspace's files, read-only, as resources under
+// wire.FilesURITemplate (mcpworkspace.ServeFiles). When o.Processes is
+// set and the workspace can start a process (workspace.Starter), it
+// serves the process methods (mcpworkspace.Processes) too. Those are
+// custom methods, not tools: no tool of the server starts a process the
+// session did not ask for, and no other client sees one in the listing.
+//
+// The caller closes the Server, and env's workspace after it.
+func NewServer(o ServeOptions, env toolset.Env, sets ...toolset.Builder) (*Server, error) {
+	if env.Workspace == nil {
+		return nil, errors.New("executor: no workspace")
+	}
+	if o.MaxReadBytes < 0 {
+		return nil, fmt.Errorf("executor: a read limit of %d bytes", o.MaxReadBytes)
+	}
+	if env.Files == nil {
+		// One Files for every session, so that they share the write lock.
+		env.Files = tools.NewFiles(env.Workspace)
+	}
+	s := &Server{o: o, sets: sets, env: env, ceiling: o.MaxReadBytes, sessions: map[*sdk.ServerSession]*sessionTools{}}
+	if s.ceiling == 0 {
+		s.ceiling = tools.DefaultMaxRead
+	}
+	d := o.Descriptor
+	if d == (workspace.Descriptor{}) {
+		d = env.Workspace.Descriptor()
+	}
+	s.desc = handshake.Descriptor{Kind: d.Kind, Ref: d.Ref, Host: d.Host, Instance: d.Instance, Root: d.Root}
+	_, starter := env.Workspace.(workspace.Starter)
+	s.starts = o.Processes && starter
+	x, _, err := s.build(s.ceiling, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := x.Close(); err != nil {
+		return nil, err
+	}
+	if s.starts {
+		s.procs = mcpworkspace.NewProcesses(env.Workspace)
+		if o.Done != nil {
+			go func(procs *mcpworkspace.Processes) {
+				<-o.Done
+				procs.Close()
+			}(s.procs)
+		}
+	}
+	return s, nil
+}
+
+// readLimit is the read limit of a session that asked for asked (ok:
+// it asked; an older client does not), under ceiling: what it asked,
+// zero being tools.DefaultMaxRead, capped at the ceiling; or the ceiling
+// itself when it asked nothing.
+func readLimit(ceiling, asked int64, ok bool) int64 {
+	if !ok {
+		return ceiling
+	}
+	if asked <= 0 {
+		asked = tools.DefaultMaxRead
+	}
+	return min(asked, ceiling)
+}
+
+// build builds the tools at the read limit maxRead, and the offering that
+// says them. tasks says the session takes MCP Tasks, which decides what
+// the tools say of their task's end and output (toolset.Env's Served and
+// NoTasks).
+func (s *Server) build(maxRead int64, tasks bool) (*inProcess, handshake.Offering, error) {
+	env := s.env
+	env.MaxReadBytes = maxRead
+	env.Served = true
+	env.NoTasks = !tasks
+	x, err := inProcessOf(env, s.sets)
+	if err != nil {
+		return nil, handshake.Offering{}, err
+	}
+	o := handshake.Offering{
+		Version: handshake.Version, Descriptor: s.desc, Project: s.o.Project,
+		Sets: append([]handshake.SetID{}, x.sets...), Tools: []handshake.Tool{},
+		Files:        &handshake.Files{URITemplate: wire.FilesURITemplate},
+		MaxReadBytes: maxRead,
+	}
+	seen := map[string]string{}
+	for i, t := range x.tools {
+		if other, ok := seen[t.Name()]; ok {
+			x.Close()
+			return nil, handshake.Offering{}, fmt.Errorf("executor: two tools named %q, of the sets %s and %s", t.Name(), other, t.Set)
+		}
+		seen[t.Name()] = t.Set
+		o.Tools = append(o.Tools, handshake.Tool{
+			Name: t.Name(), Set: t.Set, ReadOnly: t.ReadOnly,
+			Facts: t.Factual, Strict: agenttool.IsStrict(x.inner[i]),
+		})
+	}
+	if s.starts {
+		b := wire.DefaultBounds()
+		o.Start = &b
+		_, o.Servers = env.Workspace.(workspace.ServerProvider)
+	}
+	return x, o, nil
+}
+
+// AddReceivingMiddleware wraps the requests of every session connected
+// after it, once the session has initialized (its initialize itself is
+// not wrapped), outside everything the server answers: a program
+// watching or holding the requests, as the tests do.
+func (s *Server) AddReceivingMiddleware(mw ...sdk.Middleware) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.middle = append(s.middle, mw...)
+}
+
+// Connect serves one session over t, on a server of its own, as
+// sdk.Server's Connect does.
+func (s *Server) Connect(ctx context.Context, t sdk.Transport, opts *sdk.ServerSessionOptions) (*sdk.ServerSession, error) {
+	srv, err := s.session()
+	if err != nil {
+		return nil, err
+	}
+	return srv.Connect(ctx, t, opts)
+}
+
+// Run serves one session over t until the client hangs up or ctx ends,
+// as sdk.Server's Run does: a server on standard input and output.
+func (s *Server) Run(ctx context.Context, t sdk.Transport) error {
+	srv, err := s.session()
+	if err != nil {
+		return err
+	}
+	return srv.Run(ctx, t)
+}
+
+// Sessions are the sessions that have initialized and not ended.
+func (s *Server) Sessions() []*sdk.ServerSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Collect(maps.Keys(s.sessions))
+}
+
+// endSession ends ss's processes and the requests waiting on them
+// (mcpworkspace.Processes.End).
+func (s *Server) endSession(ss *sdk.ServerSession) {
+	if s.procs != nil {
+		s.procs.End(ss)
+	}
+}
+
+// Close closes the tools of every session that has not ended, waits
+// for those of the sessions that have, and refuses another session;
+// the sessions themselves are their transports' to end. The caller
+// closes the workspace after it.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	open := slices.Collect(maps.Values(s.sessions))
+	clear(s.sessions)
+	s.mu.Unlock()
+	var errs []error
+	for _, st := range open {
+		errs = append(errs, st.x.Close())
+	}
+	s.closing.Wait()
+	return errors.Join(errs...)
+}
+
+var errServerClosed = errors.New("executor: the server is closed")
+
+// session is a new MCP server for one session: the files and the
+// process methods, the facts method answering for no tool, and the
+// tools added when the session initializes (built). One MCP server
+// serves one session: a second refuses.
+func (s *Server) session() (*sdk.Server, error) {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil, errServerClosed
+	}
+	srv := sdk.NewServer(&sdk.Implementation{Name: s.o.Name, Version: s.o.Version}, &sdk.ServerOptions{
+		Capabilities: &sdk.ServerCapabilities{
+			Tools:     &sdk.ToolCapabilities{ListChanged: false},
+			Resources: &sdk.ResourceCapabilities{ListChanged: false},
+		},
+	})
+	mcpworkspace.ServeFiles(srv, s.env.Workspace.FS())
+	if s.procs != nil {
+		if err := s.procs.Register(srv); err != nil {
+			return nil, err
+		}
+	}
+	// MCP Tasks (agenttool RFC 0002): a call from a client that takes
+	// tasks may hand one back, as the background tool does when its
+	// process is still running after the call's settle, and the task is
+	// read, answered and cancelled over tasks/get, tasks/update and
+	// tasks/cancel. The tasks are this session's, as its processes are.
+	if _, err := addTasks(srv, mcpserver.TasksOptions{TTL: sessionTaskTTL}); err != nil {
+		return nil, err
+	}
+	// The facts method and its capability are the server's from the
+	// start, answering for no tool until the session's are added; the
+	// request that adds them, its initialize, has its handlers already.
+	if err := mcpserver.AddTools(srv); err != nil {
+		return nil, err
+	}
+	b := &builder{s: s, srv: srv}
+	srv.AddReceivingMiddleware(b.middleware)
+	return srv, nil
+}
+
+// builder builds one session's tools, on its server, when the session
+// starts: at its initialize, or, from a client of the protocol without
+// one, at its discover, once that has started the session (over the
+// stateful HTTP transport, a discover is a probe the SDK answers and
+// closes, and the client initializes after it).
+type builder struct {
+	s   *Server
+	srv *sdk.Server
+
+	mu    sync.Mutex
+	ss    *sdk.ServerSession // the session built for
+	o     handshake.Offering
+	err   error
+	done  bool
+	setOf map[string]handshake.SetID // each tool's set, by the tool's name, for the listing's _meta
+}
+
+func (b *builder) middleware(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		ss, ok := req.GetSession().(*sdk.ServerSession)
+		if !ok {
+			return next(ctx, method, req)
+		}
+		_, discover := req.(*sdk.ServerRequest[*sdk.DiscoverParams])
+		_, initialize := req.(*sdk.ServerRequest[*sdk.InitializeParams])
+		var o handshake.Offering
+		if !discover && (initialize || ss.InitializeParams() != nil) {
+			// Built before the initialize is answered, so that a
+			// session whose tools cannot be built does not start.
+			var err error
+			if o, err = b.ensure(ss, req); err != nil {
+				return nil, err
+			}
+		}
+		res, err := next(ctx, method, req)
+		if err != nil {
+			return res, err
+		}
+		switch r := res.(type) {
+		case *sdk.InitializeResult:
+			r.Capabilities = withOffering(r.Capabilities, o)
+		case *sdk.ListToolsResult:
+			b.listed(r)
+		case *sdk.DiscoverResult:
+			if ss.InitializeParams() == nil {
+				// The probe: no session, so no tools.
+				break
+			}
+			if o, err = b.ensure(ss, req); err != nil {
+				return nil, err
+			}
+			r.Capabilities = withOffering(r.Capabilities, o)
+		}
+		return res, nil
+	}
+}
+
+// listed sets each tool's set in its _meta under SetMetaKey, on copies
+// of the tools, so that the listing names the set a client binds each
+// tool under.
+func (b *builder) listed(r *sdk.ListToolsResult) {
+	b.mu.Lock()
+	setOf := b.setOf
+	b.mu.Unlock()
+	for i, t := range r.Tools {
+		set, ok := setOf[t.Name]
+		if !ok {
+			continue
+		}
+		c := *t
+		c.Meta = maps.Clone(t.Meta)
+		if c.Meta == nil {
+			c.Meta = sdk.Meta{}
+		}
+		c.Meta[SetMetaKey] = map[string]any{"id": set.ID, "version": set.Version}
+		r.Tools[i] = &c
+	}
+}
+
+// withOffering is caps with o under handshake.Key, on a copy of its
+// experimental map.
+func withOffering(caps *sdk.ServerCapabilities, o handshake.Offering) *sdk.ServerCapabilities {
+	if caps == nil {
+		caps = &sdk.ServerCapabilities{}
+	}
+	caps.Experimental = handshake.WithOffering(caps.Experimental, o)
+	return caps
+}
+
+// ensure builds ss's tools, once, at the read limit req's client asked
+// for, and adds them to the server; a session's build that failed
+// fails each of its requests.
+func (b *builder) ensure(ss *sdk.ServerSession, req sdk.Request) (handshake.Offering, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.done {
+		if b.ss != ss {
+			return handshake.Offering{}, errors.New("executor: this server serves one session")
+		}
+		return b.o, b.err
+	}
+	b.done, b.ss = true, ss
+	b.o, b.err = b.build(ss, req)
+	return b.o, b.err
+}
+
+func (b *builder) build(ss *sdk.ServerSession, req sdk.Request) (handshake.Offering, error) {
+	s := b.s
+	asked, ok, err := askedOf(clientCapabilities(ss, req))
+	if err != nil {
+		return handshake.Offering{}, err
+	}
+	x, o, err := s.build(readLimit(s.ceiling, asked, ok), takesTasks(clientCapabilities(ss, req)))
+	if err != nil {
+		return handshake.Offering{}, err
+	}
+	if err := mcpserver.AddTools(b.srv, x.inner...); err != nil {
+		x.Close()
+		return handshake.Offering{}, err
+	}
+	b.setOf = setOfTools(x)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		x.Close()
+		return handshake.Offering{}, errServerClosed
+	}
+	s.sessions[ss] = &sessionTools{x: x, maxRead: o.MaxReadBytes}
+	b.srv.AddReceivingMiddleware(s.middle...)
+	s.mu.Unlock()
+	go func() {
+		ss.Wait()
+		s.mu.Lock()
+		st, ok := s.sessions[ss]
+		delete(s.sessions, ss)
+		if ok {
+			s.closing.Add(1)
+		}
+		s.mu.Unlock()
+		if ok {
+			st.x.Close()
+			s.closing.Done()
+		}
+	}()
+	return o, nil
+}
+
+// setOfTools is each of x's tools' set, by the tool's name, with the set's
+// version as x built it.
+func setOfTools(x *inProcess) map[string]handshake.SetID {
+	version := map[string]string{}
+	for _, set := range x.sets {
+		if _, ok := version[set.ID]; !ok {
+			version[set.ID] = set.Version
+		}
+	}
+	out := make(map[string]handshake.SetID, len(x.tools))
+	for _, t := range x.tools {
+		out[t.Name()] = handshake.SetID{ID: t.Set, Version: version[t.Set]}
+	}
+	return out
+}
+
+// clientCapabilities are the capabilities req's client gave: in an
+// initialize's parameters, or, from a client of the protocol without
+// one, on the request; nil when it gave none.
+func clientCapabilities(ss *sdk.ServerSession, req sdk.Request) *sdk.ClientCapabilities {
+	switch r := req.(type) {
+	case *sdk.ServerRequest[*sdk.InitializeParams]:
+		if r.Params != nil {
+			return r.Params.Capabilities
+		}
+		return nil
+	case *sdk.ServerRequest[*sdk.DiscoverParams]:
+		return r.ClientCapabilities()
+	}
+	if p := ss.InitializeParams(); p != nil {
+		return p.Capabilities
+	}
+	return nil
+}
+
+// takesTasks says caps declare MCP Tasks, as mcpserver reads the
+// extension: the request's, or the session's at initialize.
+func takesTasks(caps *sdk.ClientCapabilities) bool {
+	if caps == nil {
+		return false
+	}
+	_, ok := caps.Extensions[mcpserver.TasksExtension]
+	return ok
+}
+
+// askedOf is the read limit caps ask for under handshake.Key; ok is
+// false when they say nothing under it, as an older client's do. A
+// value that is not the ask is refused.
+func askedOf(caps *sdk.ClientCapabilities) (asked int64, ok bool, err error) {
+	if caps == nil {
+		return 0, false, nil
+	}
+	a, ok, err := handshake.AskedFrom(caps.Experimental)
+	if err != nil {
+		return 0, false, fmt.Errorf("executor: the client's: %w", err)
+	}
+	return a.MaxReadBytes, ok, nil
+}
