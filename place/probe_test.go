@@ -167,6 +167,11 @@ func TestProbeEnvFiltersTheLoaderAndClearsPreloads(t *testing.T) {
 			want: []string{"PATH=/usr/bin", "DYLD_LIBRARY_PATH=", "LD_LIBRARY_PATH=/opt/lib:/usr/lib", "DYLD_INSERT_LIBRARIES=", "LD_PRELOAD="},
 		},
 		{
+			name: "a ';' separates entries as glibc reads them",
+			env:  []string{"LD_LIBRARY_PATH=/nonexist;;/ws/project/lib;/usr/lib"},
+			want: []string{"PATH=/usr/bin", "DYLD_LIBRARY_PATH=", "LD_LIBRARY_PATH=/nonexist:/usr/lib", "DYLD_INSERT_LIBRARIES=", "LD_PRELOAD="},
+		},
+		{
 			name: "an entry inside the root alone leaves the variable empty",
 			env:  []string{"DYLD_LIBRARY_PATH=/ws/project/lib"},
 			want: []string{"PATH=/usr/bin", "DYLD_LIBRARY_PATH=", "LD_LIBRARY_PATH=", "DYLD_INSERT_LIBRARIES=", "LD_PRELOAD="},

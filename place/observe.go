@@ -240,7 +240,8 @@ func libraryPath(root string, env []string, name string) string {
 	}
 	v, _ := envValue(env, name)
 	var keep []string
-	for _, dir := range filepath.SplitList(v) {
+	// glibc splits the loader's path on ';' as well as ':'.
+	for _, dir := range strings.FieldsFunc(v, func(r rune) bool { return r == ':' || r == ';' }) {
 		if dir == "" || !filepath.IsAbs(dir) || inside(dir, root) {
 			continue
 		}
