@@ -4,8 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ChristopherDavenport/toolbundle"
 )
@@ -181,4 +184,89 @@ func TestHelpAndSkillNameEachToolButNoBackground(t *testing.T) {
 	if strings.Contains(skill, "allowed-tools") || strings.Contains(skill, "Bash(") {
 		t.Errorf("the skill pre-approves a command:\n%s", skill)
 	}
+}
+
+// TestFactsSayWhatACallWouldTouch: the facts command answers, as JSON and
+// without running the call, what a read of a file would touch.
+func TestFactsSayWhatACallWouldTouch(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "notes.txt", "hello\n")
+	stdout, stderr, code := runCLI(t, standard(t, dir), "facts", "read", "--path", "notes.txt")
+	if code != 0 {
+		t.Fatalf("facts: exit %d, stderr %q", code, stderr)
+	}
+	for _, want := range []string{`"path":"notes.txt"`, `"replay"`} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("facts %q, want it to hold %s", stdout, want)
+		}
+	}
+}
+
+// TestABashCallNeedsNoStamp: a person's bash call runs as typed with no
+// stamp, which the host's policy sets on a call it allowed and a person
+// at the command line never has. A stamp typed there is refused, since no
+// stamp this process did not make matches.
+func TestABashCallNeedsNoStamp(t *testing.T) {
+	dir := t.TempDir()
+	b := standard(t, dir)
+	stdout, stderr, code := runCLI(t, b, "bash", "--command", "echo typed")
+	if code != 0 || !strings.Contains(stdout, "typed") {
+		t.Errorf("bash without a stamp: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	_, stderr, code = runCLI(t, b, "bash", "--command", "true", "--stamp", "0000")
+	if code != 1 || !strings.Contains(stderr, "changed since it was allowed") {
+		t.Errorf("bash with a typed stamp: exit %d, stderr %q; want exit 1 and the stamp refused", code, stderr)
+	}
+}
+
+// TestAProcessACallLeftRunningEndsWithTheWorkspace: a bash call may leave a
+// process running once it has exited. Closing the workspace, as the program
+// does after it returns, ends that process.
+func TestAProcessACallLeftRunningEndsWithTheWorkspace(t *testing.T) {
+	if _, err := os.Stat("/proc/self/stat"); err != nil {
+		t.Skip("no /proc to read a process's state from")
+	}
+	dir := t.TempDir()
+	b, ws, err := Standard(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runCLI(t, b, "bash", "--command", "sleep 300 & echo $! > pid")
+	if code != 0 {
+		t.Fatalf("bash: exit %d, stderr %q", code, stderr)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for alive(pid) {
+		if time.Now().After(deadline) {
+			syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("process %d still running after the workspace closed", pid)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// alive reports whether pid is a process that has not exited: a zombie
+// has, though it still has an entry until its parent reaps it.
+func alive(pid int) bool {
+	if err := syscall.Kill(pid, 0); err != nil {
+		return false
+	}
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	// The state follows the command name, which is in parentheses.
+	i := strings.LastIndexByte(string(stat), ')')
+	return i < 0 || i+2 >= len(stat) || stat[i+2] != 'Z'
 }
