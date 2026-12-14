@@ -66,7 +66,7 @@ func Standard(dir string, commands ...toolbundle.Command) (toolbundle.Bundle, io
 	glob := tools.Glob(f)
 	grep := tools.Grep(f)
 	ls := tools.LS(f)
-	bash := quiet(tools.Bash(f, tools.WithMaxFile(tools.DefaultMaxRead)))
+	bash := quiet(tools.Bash(f, tools.WithMaxFile(tools.DefaultMaxRead), tools.WithOneShot()))
 	return toolbundle.Bundle{
 		Name:        Name,
 		Description: Description,

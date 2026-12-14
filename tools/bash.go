@@ -59,11 +59,20 @@ type BashOption func(*bashConfig)
 
 type bashConfig struct {
 	maxFile int64
+	oneShot bool
 }
 
 // WithMaxFile sets the largest file the auto-allowed cat, head, tail,
 // wc and grep may be given; see Analyzer.
 func WithMaxFile(n int64) BashOption { return func(c *bashConfig) { c.maxFile = n } }
+
+// WithOneShot says that the processes a call starts end when the call
+// returns, as they do where each call is its own process and the workspace
+// closes once the call has returned. The description adds a sentence to
+// that effect, and a call whose output a process left running holds says
+// so too, in place of the note that such a process keeps running after the
+// call.
+func WithOneShot() BashOption { return func(c *bashConfig) { c.oneShot = true } }
 
 // Bash returns a tool that runs a shell command at the workspace's
 // root, on whichever machine the workspace is, with the environment the
@@ -93,7 +102,11 @@ func Bash(f *Files, opts ...BashOption) agenttool.Tool {
 }
 
 func bashTool(f *Files, cfg bashConfig, claim agenttool.Option) agenttool.Tool {
-	return agenttool.New("bash", "Run a bash command in the working directory (the workspace root) and return its combined output and exit code. For builds, tests, git and other programs, not for looking at files: use read (not cat, sed -n, head, tail, wc), grep (not grep, rg), glob (not find) and ls (not ls). Call several tools in one response rather than chaining looks with && or ;. Give paths relative to the workspace root, or absolute inside it, rather than cd.",
+	desc := "Run a bash command in the working directory (the workspace root) and return its combined output and exit code. For builds, tests, git and other programs, not for looking at files: use read (not cat, sed -n, head, tail, wc), grep (not grep, rg), glob (not find) and ls (not ls). Call several tools in one response rather than chaining looks with && or ;. Give paths relative to the workspace root, or absolute inside it, rather than cd."
+	if cfg.oneShot {
+		desc += " " + oneShotSentence
+	}
+	return agenttool.New("bash", desc,
 		func(ctx context.Context, in BashArgs) (string, error) {
 			if strings.TrimSpace(in.Command) == "" {
 				return "", errors.New("command is required")
@@ -132,7 +145,11 @@ func bashTool(f *Files, cfg bashConfig, claim agenttool.Option) agenttool.Tool {
 				if res != nil {
 					code = res.ExitCode
 				}
-				fmt.Fprintf(&b, backgroundNote, code)
+				note := backgroundNote
+				if cfg.oneShot {
+					note = oneShotNote
+				}
+				fmt.Fprintf(&b, note, code)
 			case runErr != nil:
 				return "", runErr
 			case res.TimedOut:
@@ -148,6 +165,12 @@ func bashTool(f *Files, cfg bashConfig, claim agenttool.Option) agenttool.Tool {
 // command that exited while a job it started in the background still
 // held its output open.
 const backgroundNote = "[exit %d; a process it left running in the background still holds its output and keeps running after this call; send a background job's output to a file (cmd > job.log 2>&1 &) so the call does not wait on it]"
+
+// oneShotSentence is what a bash tool built WithOneShot adds to its
+// description, and oneShotNote is backgroundNote in that case.
+const oneShotSentence = "A command's processes end when the call returns: anything left running, `&` included, is killed. So let a command finish, write long output to a file, and do not start servers with `&`."
+
+const oneShotNote = "[exit %d; this call's processes end when the call returns; anything left running, `&` included, is killed; so let a command finish, write long output to a file, and do not start servers with `&`]"
 
 // noBashOutput is what bash says in a workspace that has no bash.
 const noBashOutput = "Error: this workspace has no bash, so no command can run here; read, write and edit still work."

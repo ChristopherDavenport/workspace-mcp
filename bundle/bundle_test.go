@@ -209,6 +209,31 @@ func TestHelpAndSkillNameEachToolButNoBackground(t *testing.T) {
 	}
 }
 
+// TestTheSkillSaysAProcessEndsWithItsCall: each call is its own process, so
+// the skill says that what a bash call leaves running is killed when the call
+// returns, and that a server is not started with &. The bash section shows
+// the description the tool was built with.
+func TestTheSkillSaysAProcessEndsWithItsCall(t *testing.T) {
+	out := t.TempDir()
+	if _, stderr, code := runCLI(t, standard(t, t.TempDir()), "export-skill", out); code != 0 {
+		t.Fatalf("export-skill: exit %d, stderr %q", code, stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(out, Name, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := string(data)
+	for _, want := range []string{
+		"A command's processes end when the call returns",
+		"anything left running, `&` included, is killed",
+		"do not start servers with `&`",
+	} {
+		if !strings.Contains(skill, want) {
+			t.Errorf("the skill does not say %q:\n%s", want, skill)
+		}
+	}
+}
+
 // TestFactsSayWhatACallWouldTouch: the facts command answers, as JSON and
 // without running the call, what a read of a file would touch.
 func TestFactsSayWhatACallWouldTouch(t *testing.T) {

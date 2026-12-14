@@ -106,6 +106,46 @@ func TestBashSaysABackgroundJobHeldItsOutput(t *testing.T) {
 	}
 }
 
+// runBashWith is one bash call over dir built with opts.
+func runBashWith(t *testing.T, dir, command string, opts ...BashOption) (string, error) {
+	t.Helper()
+	args, _ := json.Marshal(map[string]string{"command": command})
+	res, err := Bash(newWS(t, dir), opts...).Execute(context.Background(), agenttool.Call{ID: "call_1", Args: args})
+	return Text(res), err
+}
+
+// WithOneShot adds the rule that a call's processes end with it to the
+// description and replaces the note that a process left running keeps
+// running. Without it, both say what a call's processes do where the
+// workspace outlives the call.
+func TestBashOneShotChangesTheDescriptionAndTheNote(t *testing.T) {
+	const rule = "anything left running, `&` included, is killed"
+	plain := Bash(newWS(t, t.TempDir())).Description()
+	oneShot := Bash(newWS(t, t.TempDir()), WithOneShot()).Description()
+	if strings.Contains(plain, rule) || strings.Contains(plain, "end when the call returns") {
+		t.Errorf("the default description says the processes end with the call: %q", plain)
+	}
+	if !strings.HasPrefix(oneShot, plain+" ") || !strings.Contains(oneShot, rule) {
+		t.Errorf("the one-shot description is %q, want the default's sentences and the rule", oneShot)
+	}
+
+	const held = "sleep 5 & echo started"
+	note, err := runBashWith(t, t.TempDir(), held)
+	if err != nil {
+		t.Fatalf("the default call failed: %v", err)
+	}
+	if !strings.Contains(note, "started") || !strings.Contains(note, "keeps running after this call") || strings.Contains(note, "end when the call returns") {
+		t.Errorf("the default note is %q", note)
+	}
+	note, err = runBashWith(t, t.TempDir(), held, WithOneShot())
+	if err != nil {
+		t.Fatalf("the one-shot call failed: %v", err)
+	}
+	if !strings.Contains(note, "started") || !strings.Contains(note, "this call's processes end when the call returns") || !strings.Contains(note, rule) || strings.Contains(note, "keeps running after this call") {
+		t.Errorf("the one-shot note is %q", note)
+	}
+}
+
 // runBashIn is runBash in ws.
 func runBashIn(t *testing.T, ws workspace.Workspace, command string) (string, error) {
 	t.Helper()
