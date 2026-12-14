@@ -81,7 +81,7 @@ func TestAnExecWithoutStartIsRefused(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := r.Exec(context.Background(), tc.cmd)
-			if !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "update the server where it runs") {
+			if !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "the server offers no processes") {
 				t.Errorf("exec: %v", err)
 			}
 			if _, err := os.Stat(sentinel); !errors.Is(err, os.ErrNotExist) {

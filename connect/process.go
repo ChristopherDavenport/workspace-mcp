@@ -30,8 +30,6 @@ import (
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace"
-
-	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 )
 
 // Start starts cmd in the executor's workspace and returns at once:
@@ -65,7 +63,7 @@ func (r *Remote) Start(ctx context.Context, cmd workspace.Command) (workspace.Pr
 		return nil, err
 	}
 	if cn.start == nil {
-		return nil, fmt.Errorf("executor (%s %s) cannot start a process (no start in %s); update the server where it runs: %w", cn.server.Name, cn.server.Version, handshake.Key, errors.ErrUnsupported)
+		return nil, fmt.Errorf("executor (%s %s) cannot start a process: the server offers no processes; start it with processes enabled, or update it if it is older: %w", cn.server.Name, cn.server.Version, errors.ErrUnsupported)
 	}
 	p, err := mcpworkspace.Start(ctx, mcpworkspace.Conn{
 		Session: cn.c.Session(),
@@ -123,7 +121,7 @@ func (r *Remote) Exec(ctx context.Context, cmd workspace.Command) (*workspace.Ou
 		return nil, err
 	}
 	if cn.start == nil {
-		return nil, fmt.Errorf("executor (%s %s) cannot run a command (no start in %s); update the server where it runs: %w", cn.server.Name, cn.server.Version, handshake.Key, errors.ErrUnsupported)
+		return nil, fmt.Errorf("executor (%s %s) cannot run a command: the server offers no processes; start it with processes enabled, or update it if it is older: %w", cn.server.Name, cn.server.Version, errors.ErrUnsupported)
 	}
 	done, end := execDone(ctx, cn)
 	defer end()
@@ -349,7 +347,7 @@ func (r *Remote) Connect(ctx context.Context, port int) (workspace.PortConn, err
 		return nil, err
 	}
 	if cn.start == nil {
-		return nil, fmt.Errorf("executor (%s %s) cannot connect to a port (no start in %s); update the server where it runs: %w", cn.server.Name, cn.server.Version, handshake.Key, errors.ErrUnsupported)
+		return nil, fmt.Errorf("executor (%s %s) cannot connect to a port: the server offers no processes; start it with processes enabled, or update it if it is older: %w", cn.server.Name, cn.server.Version, errors.ErrUnsupported)
 	}
 	c, err := mcpworkspace.Connect(ctx, mcpworkspace.Conn{
 		Session: cn.c.Session(),
@@ -397,7 +395,7 @@ func (r *Remote) StartServer(ctx context.Context, name string, stderr io.Writer)
 		return nil, err
 	}
 	if cn.start == nil {
-		return nil, fmt.Errorf("executor (%s %s) cannot start a process (no start in %s); update the server where it runs: %w", cn.server.Name, cn.server.Version, handshake.Key, errors.ErrUnsupported)
+		return nil, fmt.Errorf("executor (%s %s) cannot start a process: the server offers no processes; start it with processes enabled, or update it if it is older: %w", cn.server.Name, cn.server.Version, errors.ErrUnsupported)
 	}
 	p, err := mcpworkspace.StartServer(ctx, mcpworkspace.Conn{
 		Session: cn.c.Session(),

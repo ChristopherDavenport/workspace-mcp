@@ -310,8 +310,8 @@ func TestWithoutProcessesTheServerOffersNoStart(t *testing.T) {
 		t.Errorf("the offering says start %+v, servers %v; want neither", cn.start, cn.servers)
 	}
 	sentinel := filepath.Join(dir, "started")
-	if _, err := r.Start(ctx, workspace.Command{Args: []string{"touch", sentinel}}); !errors.Is(err, errors.ErrUnsupported) {
-		t.Errorf("start: %v, want unsupported", err)
+	if _, err := r.Start(ctx, workspace.Command{Args: []string{"touch", sentinel}}); !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "start it with processes enabled") {
+		t.Errorf("start: %v, want unsupported, saying how to start the server with processes", err)
 	}
 	if _, err := r.Exec(ctx, workspace.Command{Args: []string{"touch", sentinel}}); !errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("exec: %v, want unsupported", err)
@@ -356,7 +356,7 @@ func TestAnExecutorWithoutStartIsRefused(t *testing.T) {
 	}
 	sentinel := filepath.Join(dir, "started")
 	_, err = r.Start(context.Background(), workspace.Command{Args: []string{"touch", sentinel}})
-	if !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "update the server where it runs") {
+	if !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "the server offers no processes") {
 		t.Errorf("start: %v", err)
 	}
 	if _, err := sdk.CallCustomMethod[*mcpworkspace.StartParams, *mcpworkspace.StartResult](context.Background(), sessionOf(r), wire.MethodStart, &mcpworkspace.StartParams{StartArgs: wire.StartArgs{Args: []string{"touch", sentinel}}}); err == nil {
