@@ -1,0 +1,154 @@
+package connect
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/ChristopherDavenport/agenttool"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/workspace-mcp/tools"
+)
+
+// The maker offering's tool names and record, as package maker exports
+// them. connect does not import maker; a test of maker's round trip through
+// this client holds the two equal.
+const (
+	makerMake     = "make"
+	makerFetch    = "fetch"
+	makerReturn   = "return"
+	makerAbandon  = "abandon"
+	makerDiscards = "discards"
+	makerStatus   = "status"
+	makerSweep    = "sweep"
+	makerRecordNS = "workspace-mcp.maker"
+)
+
+// makerFailure is the record an error from the maker offering carries
+// (maker's failure): the partial result beside the error, and whether the
+// error is workspace.ErrModeUnsupported.
+type makerFailure struct {
+	ModeUnsupported bool            `json:"mode_unsupported,omitempty"`
+	Partial         json.RawMessage `json:"partial,omitempty"`
+}
+
+// Maker is the client of the maker offering x serves: a workspace.Maker
+// whose methods call the offering's tools by name through x. A result is
+// the tool's text, which is the JSON of the method's value. An error from
+// the tool comes back as the error with the result's text; a partial value
+// the tool returned beside it (Return, Abandon) is decoded into the value
+// the method returns too; and an error the offering marked as
+// workspace.ErrModeUnsupported answers errors.Is with it.
+//
+// The harness's calls are its own, so a call made here runs inline, not as
+// a task: an executor that answers one as a task is an error.
+func Maker(x Executor) workspace.Maker { return maker{x: x} }
+
+type maker struct{ x Executor }
+
+var _ workspace.Maker = maker{}
+
+func (m maker) Make(ctx context.Context, req workspace.MakeRequest) (workspace.Made, error) {
+	var out workspace.Made
+	err := m.call(ctx, makerMake, req, &out)
+	return out, err
+}
+
+func (m maker) Fetch(ctx context.Context, id string, req workspace.FetchRequest) (workspace.FetchResult, error) {
+	var out workspace.FetchResult
+	err := m.call(ctx, makerFetch, struct {
+		ID string `json:"id"`
+		workspace.FetchRequest
+	}{id, req}, &out)
+	return out, err
+}
+
+func (m maker) Return(ctx context.Context, id string) (workspace.Returned, error) {
+	var out workspace.Returned
+	err := m.call(ctx, makerReturn, placeID{id}, &out)
+	return out, err
+}
+
+func (m maker) Discards(ctx context.Context, id string) (workspace.DiscardList, error) {
+	var out workspace.DiscardList
+	err := m.call(ctx, makerDiscards, placeID{id}, &out)
+	return out, err
+}
+
+func (m maker) Status(ctx context.Context, id string) (workspace.PlaceStatus, error) {
+	var out workspace.PlaceStatus
+	err := m.call(ctx, makerStatus, placeID{id}, &out)
+	return out, err
+}
+
+func (m maker) Abandon(ctx context.Context, id string) (workspace.Returned, error) {
+	var out workspace.Returned
+	err := m.call(ctx, makerAbandon, placeID{id}, &out)
+	return out, err
+}
+
+func (m maker) Sweep(ctx context.Context) ([]workspace.Swept, error) {
+	var out []workspace.Swept
+	err := m.call(ctx, makerSweep, struct{}{}, &out)
+	return out, err
+}
+
+// placeID is the arguments of the tools that take a place's id alone.
+type placeID struct {
+	ID string `json:"id"`
+}
+
+// call runs tool with args and decodes its answer into out, a pointer. On
+// an error it decodes the partial value the record carries, if any, and
+// returns the error; the mode flag wraps the error with
+// workspace.ErrModeUnsupported.
+func (m maker) call(ctx context.Context, tool string, args, out any) error {
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return err
+	}
+	ctx = agenttool.ContextWithTasks(ctx, nil)
+	res, err := m.x.Call(ctx, Call{Tool: tool, Call: agenttool.Call{Args: raw}})
+	f, hasFailure := failureOf(res.Details)
+	if err != nil {
+		if hasFailure && len(f.Partial) > 0 {
+			// The partial is the method's value beside its error; a value
+			// that does not decode leaves out, and the error stands.
+			_ = json.Unmarshal(f.Partial, out)
+		}
+		if hasFailure && f.ModeUnsupported {
+			return modeError{err}
+		}
+		return err
+	}
+	if res.Task != nil {
+		return fmt.Errorf("executor: %s ran as a task, which the maker client does not wait for", tool)
+	}
+	text := tools.Text(res)
+	if err := json.Unmarshal([]byte(text), out); err != nil {
+		return fmt.Errorf("executor: %s answered %q, which is not its result: %w", tool, text, err)
+	}
+	return nil
+}
+
+// failureOf reads the maker's failure record out of details, which is the
+// record itself in process and the RemoteRecord an MCP client makes of it.
+func failureOf(details any) (makerFailure, bool) {
+	rec, err := agenttool.RecordOf(details)
+	if err != nil || rec == nil || rec.NS != makerRecordNS {
+		return makerFailure{}, false
+	}
+	var f makerFailure
+	if err := json.Unmarshal(rec.Data, &f); err != nil {
+		return makerFailure{}, false
+	}
+	return f, true
+}
+
+// modeError is the error of a mode the maker does not support: its text is
+// the tool's, and errors.Is matches workspace.ErrModeUnsupported as well.
+type modeError struct{ err error }
+
+func (e modeError) Error() string   { return e.err.Error() }
+func (e modeError) Unwrap() []error { return []error{workspace.ErrModeUnsupported, e.err} }
