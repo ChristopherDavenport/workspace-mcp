@@ -72,9 +72,28 @@ started. SIGKILL cannot be handled, so a host that sends SIGKILL leaves those
 processes running. A process that starts its own session (`setsid`) is outside
 the call's process group and survives the call's end.
 
+## The maker offering
+
+`maker` serves an `agentworkspace.Maker` as seven MCP tools: `make`, `fetch`,
+`return`, `abandon`, `discards`, `status` and `sweep`, in that order. Each takes
+the method's arguments (`make` the fields of a `MakeRequest`, `fetch` an id and
+a `FetchRequest`, the others an id, `sweep` none), and checks its request
+before the maker sees it. A method's value comes back as JSON text. An error is
+an error result whose text is the error; a partial result (`return` and
+`abandon` return one beside an error) and the mode flag travel with it in the
+result's record, which is how an MCP client reads them. `discards` and `status`
+only look; `fetch` and `return` run as tasks where the caller takes them.
+
+The harness calls `make`, `return`, `abandon` and `sweep` itself at fixed
+points, and only `fetch` is offered to a model. The offering is served outside
+the place. `connect.Maker` is the client: it calls the tools by name and returns
+the `Maker`'s values and errors, so a harness uses the maker the same way in
+process or over MCP.
+
 ## Packages
 
 - `tools`: the standard tools.
+- `maker`: the maker offering, `Set`, over a `workspace.Maker`.
 - `toolset`: a tool set's identity and its builder; `Standard` is the
   standard set, `workspace-mcp/standard`.
 - `handshake`: the `io.github.christopherdavenport.workspace/offering`

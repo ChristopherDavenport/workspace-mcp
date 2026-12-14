@@ -60,7 +60,9 @@ until it is switched to this one.
   `Dial` and `HTTPTransport` reach a server over MCP, `InProcess` runs the
   sets on this machine with no wire, and the `Executor` seam sits between
   them. It also holds the process and task methods a server offers
-  (`process.go`, `tasks.go`, `files.go`). Its `set.go` and `executor.go`
+  (`process.go`, `tasks.go`, `files.go`), and `Maker`, the client of the
+  maker offering (`maker.go`), which calls the tools by name through the
+  executor and does not import `maker`. Its `set.go` and `executor.go`
   re-export the binding in `internal/bind`.
 - `offer`: the server of an offering. `NewServer` serves each session its
   own tool sets, built over an `Env` at the read limit the session asked
@@ -78,6 +80,12 @@ until it is switched to this one.
   `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool
   tools whose calls go through the executor (`executor.go`, `set.go`). Only
   this module may import it.
+- `maker`: the maker offering: a `workspace.Maker`'s methods as seven MCP
+  tools (`Set`, `make`, `fetch`, `return`, `abandon`, `discards`, `status`,
+  `sweep`), served outside the place. The harness calls all but `fetch`,
+  which alone is offered to a model. It imports `agenttool`,
+  `agentworkspace` and `toolset`, and copies `tools`' key check rather than
+  importing it; its client is `connect.Maker`.
 - `bundle`: the standard tools but `background` as a toolbundle `Bundle`
   named `workspace-mcp`, run one call per process in the current
   directory. Nothing in it is pre-approved; keep it so.
