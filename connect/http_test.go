@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -42,7 +40,7 @@ func dialHTTP(t *testing.T, url string, keepAlive time.Duration) *Remote {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	r, err := Connect(ctx, HTTPTransport(url), ConnectOptions{Name: "dax", Version: "test", KeepAlive: keepAlive})
+	r, err := Connect(ctx, HTTPTransport(url), ConnectOptions{Name: "workspace-mcp", Version: "test", KeepAlive: keepAlive})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -20,6 +18,7 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -28,9 +27,10 @@ import (
 // tests cuts short of.
 const bigFile = 20000
 
-// limitServer is NewServer with dax-coding at each session's read
-// limit under ceiling, over a fresh directory holding big.txt.
-func limitServer(t *testing.T, ceiling int64, exts ...extension.Extension) (*Server, string) {
+// limitServer is NewServer with the standard set and sets, at each
+// session's read limit under ceiling, over a fresh directory holding
+// big.txt.
+func limitServer(t *testing.T, ceiling int64, sets ...toolset.Builder) (*Server, string) {
 	t.Helper()
 	dir := t.TempDir()
 	line := strings.Repeat("x", 99) + "\n"
@@ -42,8 +42,8 @@ func limitServer(t *testing.T, ceiling int64, exts ...extension.Extension) (*Ser
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close() })
-	srv, err := NewServer(ServeOptions{Name: "dax", Version: "test", Descriptor: testDescriptor(ws.Root()), MaxReadBytes: ceiling},
-		withCoding(exts...), toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)})
+	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: testDescriptor(ws.Root()), MaxReadBytes: ceiling, Processes: true},
+		toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, append([]toolset.Builder{toolset.Standard()}, sets...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func connectAsking(t *testing.T, srv *Server, asked int64) (*Remote, *warned) {
 	}
 	t.Cleanup(func() { ss.Close() })
 	var w warned
-	r, err := Connect(ctx, ct, ConnectOptions{Name: "dax", Version: "test", Warn: w.warn, MaxReadBytes: asked})
+	r, err := Connect(ctx, ct, ConnectOptions{Name: "workspace-mcp", Version: "test", Warn: w.warn, MaxReadBytes: asked})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,9 +86,9 @@ func cutAt(limit int64) string {
 }
 
 // A session's tools read what it asked for, up to the executor's
-// ceiling, which is dax's default when the executor's flag is unset;
-// the capability says what applies, and the session is warned when it
-// is less than it asked, with the flag that would allow more.
+// ceiling, which is tools.DefaultMaxRead when the executor's flag is unset;
+// the offering says what applies, and the session is warned when it is
+// less than it asked, with the flag that would allow more.
 func TestASessionReadsWhatItAskedUpToTheCeiling(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -98,7 +98,7 @@ func TestASessionReadsWhatItAskedUpToTheCeiling(t *testing.T) {
 	}{
 		{"below the ceiling", 8192, 4096, 4096, ""},
 		{"at the ceiling", 8192, 8192, 8192, ""},
-		{"above the ceiling", 8192, 16384, 8192, "pass `dax execute --max-read-bytes 16384` where it runs"},
+		{"above the ceiling", 8192, 16384, 8192, "pass `--max-read-bytes 16384` to the server where it runs"},
 		{"the default under an unset flag", 0, 0, tools.DefaultMaxRead, ""},
 		{"above the default under an unset flag", 0, 3 << 20, tools.DefaultMaxRead, fmt.Sprintf("caps it at %d bytes", tools.DefaultMaxRead)},
 		{"the default under a lower flag", 4096, 0, 4096, "max_read_bytes is the default"},
@@ -109,7 +109,7 @@ func TestASessionReadsWhatItAskedUpToTheCeiling(t *testing.T) {
 			srv, _ := limitServer(t, tc.ceiling)
 			r, w := connectAsking(t, srv, tc.asked)
 			if got := r.first.maxRead; got != tc.want {
-				t.Errorf("the capability says %d, want %d", got, tc.want)
+				t.Errorf("the offering says %d, want %d", got, tc.want)
 			}
 			out := readBig(t, r)
 			if tc.want < bigFile && !strings.Contains(out, cutAt(tc.want)) {
@@ -121,7 +121,7 @@ func TestASessionReadsWhatItAskedUpToTheCeiling(t *testing.T) {
 			switch got := w.String(); {
 			case tc.warns == "" && got != "":
 				t.Errorf("warned %q", got)
-			case tc.warns != "" && (!strings.Contains(got, tc.warns) || !strings.Contains(got, "dax test")):
+			case tc.warns != "" && (!strings.Contains(got, tc.warns) || !strings.Contains(got, "workspace-mcp test")):
 				t.Errorf("warned %q, want it to say %q", got, tc.warns)
 			}
 		})
@@ -130,7 +130,7 @@ func TestASessionReadsWhatItAskedUpToTheCeiling(t *testing.T) {
 
 // A client older than the read limit asks nothing, and its session's
 // tools read what the executor's flag says, as every session's did
-// before: its ceiling, dax's default when unset.
+// before: its ceiling, tools.DefaultMaxRead when unset.
 func TestAnOlderClientGetsTheFlagsValue(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -150,17 +150,17 @@ func TestAnOlderClientGetsTheFlagsValue(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { ss.Close() })
-			// mcpclient as dax before the setting connected: no
-			// capability of dax's own.
+			// mcpclient as an older client connected: no capability of
+			// its own.
 			c, err := mcpclient.Connect(ctx, ct, mcpclient.WithClaims(), mcpclient.WithNotificationGrace(0))
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { c.Close() })
 			raw, _ := json.Marshal(c.Session().InitializeResult().Capabilities.Experimental[handshake.Key])
-			var cp capability
+			var cp handshake.Offering
 			if err := json.Unmarshal(raw, &cp); err != nil || cp.MaxReadBytes != tc.want {
-				t.Errorf("capability says %d (%v), want %d", cp.MaxReadBytes, err, tc.want)
+				t.Errorf("the offering says %d (%v), want %d", cp.MaxReadBytes, err, tc.want)
 			}
 			res, err := remoteTool(t, c, "read").Execute(ctx, agenttool.Call{Args: json.RawMessage(`{"path":"big.txt"}`)})
 			if err != nil {
@@ -188,7 +188,7 @@ func TestAnOlderExecutorIsWarnedOfWhenTheSessionSetALimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := toolEnv(t)
-			srv, err := NewServer(ServeOptions{Name: "dax", Version: "test"}, withCoding(), env)
+			srv, err := NewServer(ServeOptions{Name: "fake", Version: "1"}, env, toolset.Standard())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -198,7 +198,7 @@ func TestAnOlderExecutorIsWarnedOfWhenTheSessionSetALimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { x.Close() })
-			// What dax execute said before the field.
+			// What an executor said before the field.
 			c.MaxReadBytes = 0
 			old := fake(t, map[string]any{handshake.Key: c}, false, x.inner...)
 			ctx := context.Background()
@@ -209,7 +209,7 @@ func TestAnOlderExecutorIsWarnedOfWhenTheSessionSetALimit(t *testing.T) {
 			}
 			t.Cleanup(func() { ss.Close() })
 			var w warned
-			r, err := Connect(ctx, ct, ConnectOptions{Name: "dax", Version: "test", Warn: w.warn, MaxReadBytes: tc.asked})
+			r, err := Connect(ctx, ct, ConnectOptions{Name: "workspace-mcp", Version: "test", Warn: w.warn, MaxReadBytes: tc.asked})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -233,13 +233,13 @@ func TestConcurrentHTTPSessionsReadTheirOwnLimits(t *testing.T) {
 	for _, limit := range limits {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		r, err := Connect(ctx, HTTPTransport(url), ConnectOptions{Name: "dax", Version: "test", MaxReadBytes: limit})
+		r, err := Connect(ctx, HTTPTransport(url), ConnectOptions{Name: "workspace-mcp", Version: "test", MaxReadBytes: limit})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { r.Close() })
 		if r.first.maxRead != limit {
-			t.Errorf("session asking %d: the capability says %d", limit, r.first.maxRead)
+			t.Errorf("session asking %d: the offering says %d", limit, r.first.maxRead)
 		}
 		wg.Go(func() {
 			for range 5 {
@@ -282,15 +282,15 @@ func TestARedialKeepsTheReadLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { ws.Close() })
-			second, err := NewServer(ServeOptions{Name: "dax", Version: "test", Descriptor: testDescriptor(ws.Root()), MaxReadBytes: tc.second},
-				withCoding(), toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)})
+			second, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: testDescriptor(ws.Root()), MaxReadBytes: tc.second, Processes: true},
+				toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { second.Close() })
 			b := &pipeBox{t: t, srvs: []connector{first, second}}
 			var w warned
-			r, err := Dial(ctx, b.dial, ConnectOptions{Name: "dax", Version: "test", Warn: w.warn, MaxReadBytes: 4096})
+			r, err := Dial(ctx, b.dial, ConnectOptions{Name: "workspace-mcp", Version: "test", Warn: w.warn, MaxReadBytes: 4096})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -334,10 +334,10 @@ func TestARedialKeepsTheReadLimit(t *testing.T) {
 // sessions still open.
 func TestASessionsToolsAreClosedWithIt(t *testing.T) {
 	var built, closed atomic.Int32
-	closing := extension.Extension{Name: "acme", Tools: func(toolset.Env) []agenttool.Tool {
+	closing := func(toolset.Env) (toolset.Set, error) {
 		built.Add(1)
-		return []agenttool.Tool{plain("held", agenttool.WithCloser(func() error { closed.Add(1); return nil }))}
-	}}
+		return toolset.Set{ID: acmeSet, Version: "1", Tools: []agenttool.Tool{plain("held", agenttool.WithCloser(func() error { closed.Add(1); return nil }))}}, nil
+	}
 	srv, _ := limitServer(t, 0, closing)
 	const sessions = 25
 	for i := range sessions {
@@ -347,7 +347,7 @@ func TestASessionsToolsAreClosedWithIt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := Connect(ctx, ct, ConnectOptions{Name: "dax", Version: "test", MaxReadBytes: int64(4096 * (i + 1))})
+		r, err := Connect(ctx, ct, ConnectOptions{Name: "workspace-mcp", Version: "test", MaxReadBytes: int64(4096 * (i + 1))})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -386,12 +386,12 @@ func TestASessionsToolsAreClosedWithIt(t *testing.T) {
 func TestSessionsShareTheWriteLock(t *testing.T) {
 	var mu sync.Mutex
 	var files []*tools.Files
-	watching := extension.Extension{Name: "acme", Tools: func(e toolset.Env) []agenttool.Tool {
+	watching := func(e toolset.Env) (toolset.Set, error) {
 		mu.Lock()
 		files = append(files, e.Files)
 		mu.Unlock()
-		return nil
-	}}
+		return toolset.Set{ID: acmeSet, Version: "1"}, nil
+	}
 	srv, dir := limitServer(t, 0, watching)
 	const tokens = 40
 	var b strings.Builder
@@ -407,7 +407,7 @@ func TestSessionsShareTheWriteLock(t *testing.T) {
 	for side := range 2 {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		r, err := Connect(ctx, HTTPTransport(url), ConnectOptions{Name: "dax", Version: "test", MaxReadBytes: int64(4096 * (side + 1))})
+		r, err := Connect(ctx, HTTPTransport(url), ConnectOptions{Name: "workspace-mcp", Version: "test", MaxReadBytes: int64(4096 * (side + 1))})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -464,7 +464,7 @@ func TestReadLimit(t *testing.T) {
 	}
 }
 
-// A client capability that is not the capability fails the session's
+// A client capability that is not the offering's ask fails the session's
 // initialize, saying so.
 func TestAMalformedClientCapabilityIsRefused(t *testing.T) {
 	srv, _ := limitServer(t, 0)

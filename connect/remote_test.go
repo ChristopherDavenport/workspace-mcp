@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -8,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -19,6 +18,7 @@ import (
 	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace/wire"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
@@ -40,19 +40,6 @@ type connector interface {
 	Connect(ctx context.Context, t sdk.Transport, opts *sdk.ServerSessionOptions) (*sdk.ServerSession, error)
 }
 
-// fixed is Extensions that builds exts whatever the read limit.
-func fixed(exts ...extension.Extension) Extensions {
-	return func(int64) ([]extension.Extension, error) { return exts, nil }
-}
-
-// withCoding is Extensions that builds dax-coding at the read limit,
-// then exts.
-func withCoding(exts ...extension.Extension) Extensions {
-	return func(maxRead int64) ([]extension.Extension, error) {
-		return append([]extension.Extension{coding.New(maxRead)}, exts...), nil
-	}
-}
-
 func connectTo(srv connector) (*Remote, *sdk.ServerSession, error) {
 	ctx := context.Background()
 	st, ct := sdk.NewInMemoryTransports()
@@ -60,7 +47,7 @@ func connectTo(srv connector) (*Remote, *sdk.ServerSession, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	r, err := Connect(ctx, ct, ConnectOptions{Name: "dax", Version: "test"})
+	r, err := Connect(ctx, ct, ConnectOptions{Name: "workspace-mcp", Version: "test"})
 	if err != nil {
 		ss.Close()
 		return nil, nil, err
@@ -68,10 +55,10 @@ func connectTo(srv connector) (*Remote, *sdk.ServerSession, error) {
 	return r, ss, nil
 }
 
-// The client builds the tools the executor runs in the capability's
-// order, not the listing's, each with the extension, read-only and
-// strict the capability says and the scheduling and claims the listing
-// carries, and reports the executor's descriptor and extensions.
+// The client builds the tools the executor runs in the offering's order,
+// not the listing's, each with the set, read-only and strict the offering
+// says and the scheduling and claims the listing carries, and reports the
+// executor's descriptor and sets.
 func TestConnectBuildsTheToolsInTheExecutorsOrder(t *testing.T) {
 	ctx := context.Background()
 	s := newServer(t)
@@ -89,10 +76,10 @@ func TestConnectBuildsTheToolsInTheExecutorsOrder(t *testing.T) {
 	if want := []string{"read", "write", "edit", "glob", "grep", "ls", "bash", "background", "status", "deploy", "ask"}; !slices.Equal(names, want) {
 		t.Errorf("order %v, want %v", names, want)
 	}
-	if b := byName["bash"]; b.Extension != toolset.StandardID || !b.ReadOnly || !b.Factual || !b.Barrier || b.Sequential {
+	if b := byName["bash"]; b.Set != toolset.StandardID || !b.ReadOnly || !b.Factual || !b.Barrier || b.Sequential {
 		t.Errorf("bash %+v", b)
 	}
-	if st := byName["status"]; st.Extension != "acme" || !st.ReadOnly || st.Factual {
+	if st := byName["status"]; st.Set != acmeSet || !st.ReadOnly || st.Factual {
 		t.Errorf("status %+v", st)
 	}
 	if d := byName["deploy"]; d.Definition.Strict == nil || !*d.Definition.Strict || d.Resource != "acme:deploys" || d.ReadOnly {
@@ -104,10 +91,10 @@ func TestConnectBuildsTheToolsInTheExecutorsOrder(t *testing.T) {
 	if got := r.Descriptor(); got != testDescriptor(s.ws.Root()) {
 		t.Errorf("descriptor %+v", got)
 	}
-	if got := r.Extensions(); !slices.Equal(got, []string{toolset.StandardID, "acme"}) {
-		t.Errorf("extensions %v", got)
+	if got := r.Sets(); !reflect.DeepEqual(got, standardSets()) {
+		t.Errorf("sets %v", got)
 	}
-	if name, version := r.Server(); name != "dax" || version != "test" {
+	if name, version := r.Server(); name != "workspace-mcp" || version != "test" {
 		t.Errorf("server %s %s", name, version)
 	}
 	if got := r.Replay(ctx, Call{Tool: "status", Call: agenttool.Call{Args: json.RawMessage(`{}`)}}); got != agenttool.ReplaySafe {
@@ -147,19 +134,18 @@ func claiming(name string) agenttool.Tool {
 }
 
 // A server that does not say what a session needs of an executor is
-// refused at connect: without the facts method or the capability, of
+// refused at connect: without the facts method or the offering, of
 // another version, naming no workspace or not serving its files (an
 // executor of dax v0.0.6), with a start capability whose bounds are not
-// positive, listing a tool the capability does not name
-// or the reverse, or saying a tool claims facts that is listed without
-// the claim (or the reverse). A session that took such
-// a server's tools would match the model's raw arguments where it
-// should match what the call touches.
+// positive, listing a tool the offering does not name or the reverse, or
+// saying a tool claims facts that is listed without the claim (or the
+// reverse). A session that took such a server's tools would match the
+// model's raw arguments where it should match what the call touches.
 func TestConnectRefusesAServerThatIsNotAnExecutor(t *testing.T) {
-	desc := capabilityDescriptor{Kind: "container", Ref: "box", Root: "/work"}
-	capOf := func(c capability) map[string]any { return map[string]any{handshake.Key: c} }
-	good := func(tools ...capabilityTool) capability {
-		return capability{Version: handshake.Version, Descriptor: desc, Extensions: []string{"acme"}, Tools: tools, Files: &capabilityFiles{URITemplate: wire.FilesURITemplate}}
+	desc := handshake.Descriptor{Kind: "container", Ref: "box", Root: "/work"}
+	capOf := func(c handshake.Offering) map[string]any { return map[string]any{handshake.Key: c} }
+	good := func(tools ...handshake.Tool) handshake.Offering {
+		return handshake.Offering{Version: handshake.Version, Descriptor: desc, Sets: []handshake.SetID{{ID: acmeSet, Version: "1"}}, Tools: tools, Files: &handshake.Files{URITemplate: wire.FilesURITemplate}}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -169,57 +155,57 @@ func TestConnectRefusesAServerThatIsNotAnExecutor(t *testing.T) {
 		{"a plain MCP server", func(t *testing.T) connector {
 			return fake(t, nil, true, plain("read"))
 		}, "does not answer execution/facts"},
-		{"the dax capability without the facts method", func(t *testing.T) connector {
-			return fake(t, capOf(good(capabilityTool{Name: "read", Extension: "acme"})), true, plain("read"))
+		{"the offering without the facts method", func(t *testing.T) connector {
+			return fake(t, capOf(good(handshake.Tool{Name: "read", Set: acmeSet})), true, plain("read"))
 		}, "does not answer execution/facts"},
-		{"the facts method without the dax capability", func(t *testing.T) connector {
+		{"the facts method without the offering", func(t *testing.T) connector {
 			return fake(t, nil, false, plain("read"))
 		}, "no " + handshake.Key},
 		{"another version", func(t *testing.T) connector {
-			c := good(capabilityTool{Name: "read", Extension: "acme"})
+			c := good(handshake.Tool{Name: "read", Set: acmeSet})
 			c.Version = 2
 			return fake(t, capOf(c), false, plain("read"))
 		}, "version 2"},
-		{"a capability that does not decode", func(t *testing.T) connector {
+		{"an offering that does not decode", func(t *testing.T) connector {
 			return fake(t, map[string]any{handshake.Key: map[string]any{"version": "one"}}, false, plain("read"))
 		}, handshake.Key},
 		{"no workspace", func(t *testing.T) connector {
-			c := good(capabilityTool{Name: "read", Extension: "acme"})
-			c.Descriptor = capabilityDescriptor{}
+			c := good(handshake.Tool{Name: "read", Set: acmeSet})
+			c.Descriptor = handshake.Descriptor{}
 			return fake(t, capOf(c), false, plain("read"))
 		}, "names no workspace"},
 		{"an executor that does not serve its files (dax v0.0.6)", func(t *testing.T) connector {
-			c := good(capabilityTool{Name: "read", Extension: "acme"})
+			c := good(handshake.Tool{Name: "read", Set: acmeSet})
 			c.Files = nil
 			return fake(t, capOf(c), false, plain("read"))
-		}, "does not serve its workspace's files"},
+		}, "does not serve the files of its workspace"},
 		{"its files under another template", func(t *testing.T) connector {
-			c := good(capabilityTool{Name: "read", Extension: "acme"})
+			c := good(handshake.Tool{Name: "read", Set: acmeSet})
 			c.Files.URITemplate = "file:///{path}"
 			return fake(t, capOf(c), false, plain("read"))
 		}, `serves its workspace's files under "file:///{path}"`},
 		{"a start bound that is not positive", func(t *testing.T) connector {
-			c := good(capabilityTool{Name: "read", Extension: "acme"})
+			c := good(handshake.Tool{Name: "read", Set: acmeSet})
 			c.Start = &wire.Bounds{MaxProcesses: 32, MaxWriteBytes: 0, MaxReadBytes: 1}
 			return fake(t, capOf(c), false, plain("read"))
 		}, "not positive"},
-		{"a listed tool the capability does not name", func(t *testing.T) connector {
-			return fake(t, capOf(good(capabilityTool{Name: "read", Extension: "acme"})), false, plain("read"), plain("rm"))
+		{"a listed tool the offering does not name", func(t *testing.T) connector {
+			return fake(t, capOf(good(handshake.Tool{Name: "read", Set: acmeSet})), false, plain("read"), plain("rm"))
 		}, `lists "rm"`},
 		{"a named tool it does not list", func(t *testing.T) connector {
-			return fake(t, capOf(good(capabilityTool{Name: "read", Extension: "acme"}, capabilityTool{Name: "rm", Extension: "acme"})), false, plain("read"))
+			return fake(t, capOf(good(handshake.Tool{Name: "read", Set: acmeSet}, handshake.Tool{Name: "rm", Set: acmeSet})), false, plain("read"))
 		}, `names "rm", which it does not list`},
 		{"a tool named twice", func(t *testing.T) connector {
-			return fake(t, capOf(good(capabilityTool{Name: "read", Extension: "acme"}, capabilityTool{Name: "read", Extension: "acme"})), false, plain("read"))
+			return fake(t, capOf(good(handshake.Tool{Name: "read", Set: acmeSet}, handshake.Tool{Name: "read", Set: acmeSet})), false, plain("read"))
 		}, `names "read" twice`},
-		{"a tool of an extension it does not name", func(t *testing.T) connector {
-			return fake(t, capOf(good(capabilityTool{Name: "read", Extension: "other"})), false, plain("read"))
-		}, `extension "other"`},
+		{"a tool of a set it does not name", func(t *testing.T) connector {
+			return fake(t, capOf(good(handshake.Tool{Name: "read", Set: "other/tools"})), false, plain("read"))
+		}, `is of the set "other/tools"`},
 		{"facts claimed but not listed with the claim", func(t *testing.T) connector {
-			return fake(t, capOf(good(capabilityTool{Name: "read", Extension: "acme", Facts: true})), false, plain("read"))
+			return fake(t, capOf(good(handshake.Tool{Name: "read", Set: acmeSet, Facts: true})), false, plain("read"))
 		}, "listed without the claim"},
-		{"listed with a claim the capability does not name", func(t *testing.T) connector {
-			return fake(t, capOf(good(capabilityTool{Name: "read", Extension: "acme"})), false, claiming("read"))
+		{"listed with a claim the offering does not name", func(t *testing.T) connector {
+			return fake(t, capOf(good(handshake.Tool{Name: "read", Set: acmeSet})), false, claiming("read"))
 		}, "does not name"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -235,12 +221,29 @@ func TestConnectRefusesAServerThatIsNotAnExecutor(t *testing.T) {
 		})
 	}
 	// The same server with everything right connects.
-	r, ss, err := connectTo(fake(t, capOf(good(capabilityTool{Name: "read", Extension: "acme", Facts: true})), false, claiming("read")))
+	r, ss, err := connectTo(fake(t, capOf(good(handshake.Tool{Name: "read", Set: acmeSet, Facts: true})), false, claiming("read")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.Close()
 	ss.Close()
+}
+
+// A server that offers only the capability dax's executor offered before
+// the move (handshake.OldKey) is refused at connect, with an error that
+// wraps handshake.ErrOldExecutor and says to upgrade it, not a generic
+// refusal.
+func TestAServerOfferingOnlyTheOldKeyIsRefused(t *testing.T) {
+	old := fake(t, map[string]any{handshake.OldKey: map[string]any{"version": 1}}, false, plain("read"))
+	r, ss, err := connectTo(old)
+	if err == nil {
+		r.Close()
+		ss.Close()
+		t.Fatal("connected to an executor of the old key")
+	}
+	if !errors.Is(err, handshake.ErrOldExecutor) || !errors.Is(err, errNotExecutor) || !strings.Contains(err.Error(), "upgrade it") {
+		t.Errorf("err = %v, want it to wrap handshake.ErrOldExecutor", err)
+	}
 }
 
 // A reading of the facts that fails, takes too long or finds the
@@ -303,7 +306,7 @@ func TestTheClientsStampIsCheckedInTheExecutor(t *testing.T) {
 	r, _ := s.remote(t)
 	read := Call{Tool: "read", Call: agenttool.Call{ID: "r", Args: json.RawMessage(`{"path":"notes.txt"}`)}}
 	f, err := r.Facts(ctx, read)
-	if err != nil || !strings.Contains(string(f.Rewrite), "dax_stamp") {
+	if err != nil || !strings.Contains(string(f.Rewrite), "stamp") {
 		t.Fatalf("facts %+v, %v", f, err)
 	}
 	os.Remove(filepath.Join(s.dir, "notes.txt"))
@@ -349,7 +352,7 @@ func TestBatchFactsReadsTheCallsInOneRequest(t *testing.T) {
 	if n := requests.Load(); n != 1 {
 		t.Errorf("%d requests, want 1", n)
 	}
-	if errs[0] != nil || !strings.Contains(string(facts[0].Rewrite), "dax_stamp") {
+	if errs[0] != nil || !strings.Contains(string(facts[0].Rewrite), "stamp") {
 		t.Errorf("notes.txt: %+v, %v", facts[0], errs[0])
 	}
 	if errs[1] == nil {

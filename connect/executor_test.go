@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -63,28 +61,42 @@ func (keyed) Replay(_ context.Context, args json.RawMessage) agenttool.Replay {
 	return agenttool.ReplayKeyed
 }
 
-// acme is a third party's extension with one tool of each kind.
-func acme(closed *atomic.Int32) extension.Extension {
-	return extension.Extension{
-		Name: "acme",
-		Tools: func(toolset.Env) []agenttool.Tool {
-			return []agenttool.Tool{
+// acmeSet is the ID of acme's set.
+const acmeSet = "acme/tools"
+
+// acme is a third party's tool set with one tool of each kind.
+func acme(closed *atomic.Int32) toolset.Builder {
+	return func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{
+			ID:      acmeSet,
+			Version: "1",
+			Tools: []agenttool.Tool{
 				plain("deploy", agenttool.WithResource("acme:deploys"), agenttool.WithStrict(),
 					agenttool.WithAnnotations(agenttool.Annotations{Title: "Deploy", Destructive: true}),
 					agenttool.WithCloser(func() error { closed.Add(1); return nil })),
 				plain("status", agenttool.WithReplay(func(context.Context, json.RawMessage) agenttool.Replay { return agenttool.ReplaySafe })),
 				bare{},
 				keyed{},
-			}
-		},
-		ReadOnly: []string{"status"},
+			},
+			ReadOnly: []string{"status"},
+		}, nil
 	}
 }
 
-func newInProcess(t *testing.T, exts ...extension.Extension) (Executor, toolset.Env) {
+// built is the set b makes for env, for a test to compare its tools with.
+func built(t *testing.T, b toolset.Builder, env toolset.Env) toolset.Set {
+	t.Helper()
+	set, err := b(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return set
+}
+
+func newInProcess(t *testing.T, sets ...toolset.Builder) (Executor, toolset.Env) {
 	t.Helper()
 	env := toolEnv(t)
-	x, err := InProcess(exts, env)
+	x, err := InProcess(env, sets...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,28 +104,28 @@ func newInProcess(t *testing.T, exts ...extension.Extension) (Executor, toolset.
 	return x, env
 }
 
-// The in-process executor lists every extension's tools in order, with
-// what the session and the scheduler read of each.
-func TestTheToolsComeInTheExtensionsOrder(t *testing.T) {
+// The in-process executor lists every set's tools in order, with what the
+// session and the scheduler read of each.
+func TestTheToolsComeInTheSetsOrder(t *testing.T) {
 	var closed atomic.Int32
 	x, env := newInProcess(t, toolset.Standard(), acme(&closed))
 	got, err := x.Tools(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	inner := append(tools.Builtins(env.Files, 0), acme(&closed).Tools(env)...)
+	inner := append(tools.Builtins(env.Files, 0), built(t, acme(&closed), env).Tools...)
 	if len(got) != len(inner) {
 		t.Fatalf("%d tools, want %d", len(got), len(inner))
 	}
 	readOnly := []string{"read", "glob", "grep", "ls", "bash", "status"}
 	for i, want := range inner {
 		g := got[i]
-		ext := "acme"
+		set := acmeSet
 		if i < 8 {
-			ext = toolset.StandardID
+			set = toolset.StandardID
 		}
-		if g.Name() != want.Name() || g.Extension != ext {
-			t.Errorf("tool %d = %s of %s, want %s of %s", i, g.Name(), g.Extension, want.Name(), ext)
+		if g.Name() != want.Name() || g.Set != set {
+			t.Errorf("tool %d = %s of %s, want %s of %s", i, g.Name(), g.Set, want.Name(), set)
 		}
 		if !reflect.DeepEqual(g.Definition, agenttool.Definition(want)) {
 			t.Errorf("%s: definition %+v, want %+v", g.Name(), g.Definition, agenttool.Definition(want))
@@ -176,16 +188,16 @@ func TestTheExecutorAnswersAsTheToolDoes(t *testing.T) {
 
 	var seen agenttool.Call
 	var asked bool
-	probe := extension.Extension{Name: "probe", Tools: func(toolset.Env) []agenttool.Tool {
-		return []agenttool.Tool{agenttool.NewFunc("probe", "Probe.", nil, func(ctx context.Context, c agenttool.Call) (agenttool.Result, error) {
+	probe := func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{ID: "probe/tools", Version: "1", Tools: []agenttool.Tool{agenttool.NewFunc("probe", "Probe.", nil, func(ctx context.Context, c agenttool.Call) (agenttool.Result, error) {
 			seen = c
 			if e, ok := agenttool.ElicitorFrom(ctx); ok {
 				_, err := e(ctx, agenttool.Elicitation{})
 				asked = err == nil
 			}
 			return agenttool.Text("ok"), nil
-		})}
-	}}
+		})}}, nil
+	}
 	px, _ := newInProcess(t, probe)
 	ectx := agenttool.ContextWithElicitor(ctx, func(context.Context, agenttool.Elicitation) (agenttool.Answer, error) {
 		return agenttool.Answer{}, nil
@@ -208,7 +220,7 @@ func TestTheExecutorAnswersAsTheToolDoes(t *testing.T) {
 // is called; a refused build closes what it built.
 func TestCloseClosesEachToolOnce(t *testing.T) {
 	var closed atomic.Int32
-	x, err := InProcess([]extension.Extension{acme(&closed)}, toolEnv(t))
+	x, err := InProcess(toolEnv(t), acme(&closed))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,8 +230,10 @@ func TestCloseClosesEachToolOnce(t *testing.T) {
 		t.Errorf("closed %d times, want once", n)
 	}
 	closed.Store(0)
-	broken := extension.Extension{Name: "broken", Tools: func(toolset.Env) []agenttool.Tool { return []agenttool.Tool{nil} }}
-	if _, err := InProcess([]extension.Extension{acme(&closed), broken}, toolEnv(t)); err == nil || err.Error() != "extension broken: a nil tool" {
+	broken := func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{ID: "broken/tools", Version: "1", Tools: []agenttool.Tool{nil}}, nil
+	}
+	if _, err := InProcess(toolEnv(t), acme(&closed), broken); err == nil || err.Error() != "set broken/tools: a nil tool" {
 		t.Errorf("err = %v", err)
 	}
 	if n := closed.Load(); n != 1 {
@@ -239,7 +253,7 @@ func TestAnAdapterIsItsToolToAgenttool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inner := append(tools.Builtins(env.Files, 0), acme(&closed).Tools(env)...)
+	inner := append(tools.Builtins(env.Files, 0), built(t, acme(&closed), env).Tools...)
 	bound := s.Tools()
 	if len(bound) != len(inner) {
 		t.Fatalf("%d bound, want %d", len(bound), len(inner))

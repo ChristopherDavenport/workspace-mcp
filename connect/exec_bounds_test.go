@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -54,8 +52,8 @@ func TestAnExecEndsWhenTheExecutorNeverAnswersTheWait(t *testing.T) {
 	}
 	t.Cleanup(func() { ws.Close() })
 	release := make(chan struct{})
-	srv, err := NewServer(ServeOptions{Name: "dax", Version: "hung"}, withCoding(),
-		toolset.Env{Workspace: hungWait{ws, release}, Files: tools.NewFiles(ws)})
+	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "hung", Processes: true},
+		toolset.Env{Workspace: hungWait{ws, release}, Files: tools.NewFiles(ws)}, toolset.Standard())
 	if err != nil {
 		t.Fatal(err)
 	}

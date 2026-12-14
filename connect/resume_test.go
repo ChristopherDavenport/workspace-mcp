@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -27,23 +25,20 @@ func (f foundTask) Done() <-chan struct{} {
 }
 func (foundTask) Cancel(context.Context) error { return nil }
 
-// resumers is an extension with a tool that finds its tasks again from
-// the started record's ref and one that resumes none.
-func resumers() extension.Extension {
-	return extension.Extension{
-		Name: "jobs",
-		Tools: func(toolset.Env) []agenttool.Tool {
-			return []agenttool.Tool{
-				plain("resumes", agenttool.WithTaskResumer(func(_ context.Context, started agenttool.Background) (agenttool.Task, error) {
-					var ref struct{ Job string }
-					if json.Unmarshal(started.Ref, &ref) != nil || ref.Job == "" {
-						return nil, agenttool.ErrTaskLost
-					}
-					return foundTask{id: started.ID + "/" + ref.Job}, nil
-				})),
-				plain("forgets"),
-			}
-		},
+// resumers is a tool set with a tool that finds its tasks again from the
+// started record's ref and one that resumes none.
+func resumers() toolset.Builder {
+	return func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{ID: "jobs/tools", Version: "1", Tools: []agenttool.Tool{
+			plain("resumes", agenttool.WithTaskResumer(func(_ context.Context, started agenttool.Background) (agenttool.Task, error) {
+				var ref struct{ Job string }
+				if json.Unmarshal(started.Ref, &ref) != nil || ref.Job == "" {
+					return nil, agenttool.ErrTaskLost
+				}
+				return foundTask{id: started.ID + "/" + ref.Job}, nil
+			})),
+			plain("forgets"),
+		}}, nil
 	}
 }
 

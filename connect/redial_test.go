@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -57,10 +55,10 @@ func waitLost(t *testing.T, r *Remote) {
 	}
 }
 
-// counter is an extension whose tools count their runs: "count" at
-// once, "slow" once it has started and until its call ends, and "said"
-// says what the executor serving it is told to say. Its definitions
-// and claims are what desc and readOnly say.
+// counter is a tool set whose tools count their runs: "count" at once,
+// "slow" once it has started and until its call ends, and "status"
+// whose replay is safe. Its definitions and claims are what desc and
+// readOnly say.
 type counter struct {
 	runs, slow atomic.Int32
 	started    chan struct{}
@@ -68,11 +66,12 @@ type counter struct {
 
 func newCounter() *counter { return &counter{started: make(chan struct{}, 16)} }
 
-func (c *counter) ext(desc string, readOnly ...string) extension.Extension {
-	return extension.Extension{
-		Name: "acme",
-		Tools: func(toolset.Env) []agenttool.Tool {
-			return []agenttool.Tool{
+func (c *counter) set(desc string, readOnly ...string) toolset.Builder {
+	return func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{
+			ID:      acmeSet,
+			Version: "1",
+			Tools: []agenttool.Tool{
 				agenttool.NewFunc("count", desc, json.RawMessage(`{"type":"object"}`), func(context.Context, agenttool.Call) (agenttool.Result, error) {
 					return agenttool.Text("count " + string(rune('0'+c.runs.Add(1)))), nil
 				}),
@@ -83,21 +82,22 @@ func (c *counter) ext(desc string, readOnly ...string) extension.Extension {
 					return agenttool.Result{}, ctx.Err()
 				}),
 				plain("status", agenttool.WithReplay(func(context.Context, json.RawMessage) agenttool.Replay { return agenttool.ReplaySafe })),
-			}
-		},
-		ReadOnly: readOnly,
+			},
+			ReadOnly: readOnly,
+		}, nil
 	}
 }
 
-// serverOver is NewServer of exts over a local workspace at dir, as d.
-func serverOver(t *testing.T, dir string, d func(root string) workspace.Descriptor, exts ...extension.Extension) *Server {
+// serverOver is NewServer of sets over a local workspace at dir, as d,
+// with the process methods on.
+func serverOver(t *testing.T, dir string, d func(root string) workspace.Descriptor, sets ...toolset.Builder) *Server {
 	t.Helper()
 	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close() })
-	srv, err := NewServer(ServeOptions{Name: "dax", Version: "test", Descriptor: d(ws.Root())}, fixed(exts...), toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)})
+	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: d(ws.Root()), Processes: true}, toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, sets...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func dialBox(t *testing.T, b *pipeBox) (*Remote, *warned) {
 	var w warned
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	r, err := Dial(ctx, b.dial, ConnectOptions{Name: "dax", Version: "test", Warn: w.warn})
+	r, err := Dial(ctx, b.dial, ConnectOptions{Name: "workspace-mcp", Version: "test", Warn: w.warn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,14 +225,14 @@ func dialBox(t *testing.T, b *pipeBox) (*Remote, *warned) {
 	return r, &w
 }
 
-// testBox is a pipeBox over one server of dax-coding and counter's
+// testBox is a pipeBox over one server of the standard set and counter's
 // tools over a fresh directory with notes.txt in it.
 func testBox(t *testing.T) (*pipeBox, *counter, string) {
 	t.Helper()
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("notes\n"), 0o644)
 	c := newCounter()
-	return &pipeBox{srvs: []connector{serverOver(t, dir, testDescriptor, toolset.Standard(), c.ext("Count."))}}, c, dir
+	return &pipeBox{srvs: []connector{serverOver(t, dir, testDescriptor, toolset.Standard(), c.set("Count."))}}, c, dir
 }
 
 var (
@@ -258,7 +258,7 @@ func TestALostConnectionIsDialedAgainBeforeTheNextRequest(t *testing.T) {
 		}},
 		{"facts", func(r *Remote) error {
 			f, err := r.Facts(ctx, readCall)
-			if err == nil && !strings.Contains(string(f.Rewrite), "dax_stamp") {
+			if err == nil && !strings.Contains(string(f.Rewrite), "stamp") {
 				err = errors.New("no stamp")
 			}
 			return err
@@ -303,7 +303,7 @@ func TestALostConnectionIsDialedAgainBeforeTheNextRequest(t *testing.T) {
 			if n := b.dialed(); n != 2 {
 				t.Errorf("%d dials, want 2", n)
 			}
-			if got := w.String(); !strings.Contains(got, "executor connection lost; reconnected to dax test") || !strings.Contains(got, "container box") {
+			if got := w.String(); !strings.Contains(got, "executor connection lost; reconnected to workspace-mcp test") || !strings.Contains(got, "container box") {
 				t.Errorf("warned %q", got)
 			}
 		})
@@ -329,7 +329,7 @@ func TestARestartedHTTPExecutorIsConnectedAgain(t *testing.T) {
 	}
 	var w warned
 	ctx := context.Background()
-	r, err := Dial(ctx, dial, ConnectOptions{Name: "dax", Version: "test", Warn: w.warn})
+	r, err := Dial(ctx, dial, ConnectOptions{Name: "workspace-mcp", Version: "test", Warn: w.warn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestARestartedHTTPExecutorIsConnectedAgain(t *testing.T) {
 	}
 
 	restart()
-	if f, err := r.Facts(ctx, readCall); err != nil || !strings.Contains(string(f.Rewrite), "dax_stamp") {
+	if f, err := r.Facts(ctx, readCall); err != nil || !strings.Contains(string(f.Rewrite), "stamp") {
 		t.Errorf("a reading right after the restart: %+v, %v", f, err)
 	}
 	if n := dials.Load(); n != 2 {
@@ -421,7 +421,7 @@ func TestAFactsReadingCutInFlightIsReadAgainOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, c, dir := testBox(t)
-			srv := serverOver(t, dir, testDescriptor, toolset.Standard(), c.ext("Count."))
+			srv := serverOver(t, dir, testDescriptor, toolset.Standard(), c.set("Count."))
 			var readings atomic.Int32
 			srv.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
 				return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
@@ -438,7 +438,7 @@ func TestAFactsReadingCutInFlightIsReadAgainOnce(t *testing.T) {
 			b.srvs = []connector{srv}
 			r, _ := dialBox(t, b)
 			f, err := r.Facts(context.Background(), readCall)
-			if ok := err == nil && strings.Contains(string(f.Rewrite), "dax_stamp"); ok != tc.ok {
+			if ok := err == nil && strings.Contains(string(f.Rewrite), "stamp"); ok != tc.ok {
 				t.Errorf("facts %+v, %v", f, err)
 			}
 			if n := readings.Load(); n != tc.readings {
@@ -452,10 +452,10 @@ func TestAFactsReadingCutInFlightIsReadAgainOnce(t *testing.T) {
 }
 
 // A redial that reaches another executor (another workspace, other
-// tools, a tool defined or claimed otherwise, or no executor at all)
-// is refused, with a warning, and every request after fails without
-// dialing again: the model was offered the first executor's tools, and
-// the record names its workspace.
+// sets, a tool defined or claimed otherwise, or no executor at all) is
+// refused, with a warning, and every request after fails without dialing
+// again: the model was offered the first executor's tools, and the
+// record names its workspace.
 func TestAnotherExecutorIsRefusedOnRedial(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -465,26 +465,28 @@ func TestAnotherExecutorIsRefusedOnRedial(t *testing.T) {
 		{"another workspace", func(t *testing.T, dir string, c *counter) connector {
 			return serverOver(t, dir, func(root string) workspace.Descriptor {
 				return workspace.Descriptor{Kind: workspace.KindContainer, Ref: "other", Root: root}
-			}, toolset.Standard(), c.ext("Count."))
+			}, toolset.Standard(), c.set("Count."))
 		}, "container other"},
-		{"other extensions", func(t *testing.T, dir string, c *counter) connector {
-			return serverOver(t, dir, testDescriptor, c.ext("Count."))
-		}, "it runs the extensions [acme]"},
+		{"other sets", func(t *testing.T, dir string, c *counter) connector {
+			return serverOver(t, dir, testDescriptor, c.set("Count."))
+		}, "it serves the sets [acme/tools 1]"},
 		{"another tool", func(t *testing.T, dir string, c *counter) connector {
-			more := c.ext("Count.")
-			tools := more.Tools
-			more.Tools = func(env toolset.Env) []agenttool.Tool { return append(tools(env), plain("rm")) }
+			more := func(env toolset.Env) (toolset.Set, error) {
+				set, err := c.set("Count.")(env)
+				set.Tools = append(set.Tools, plain("rm"))
+				return set, err
+			}
 			return serverOver(t, dir, testDescriptor, toolset.Standard(), more)
 		}, "it runs the tools"},
 		{"a tool defined otherwise", func(t *testing.T, dir string, c *counter) connector {
-			return serverOver(t, dir, testDescriptor, toolset.Standard(), c.ext("Count twice."))
+			return serverOver(t, dir, testDescriptor, toolset.Standard(), c.set("Count twice."))
 		}, `its tool "count"`},
 		{"a tool claimed otherwise", func(t *testing.T, dir string, c *counter) connector {
-			return serverOver(t, dir, testDescriptor, toolset.Standard(), c.ext("Count.", "count"))
+			return serverOver(t, dir, testDescriptor, toolset.Standard(), c.set("Count.", "count"))
 		}, `its tool "count"`},
 		{"no executor", func(t *testing.T, dir string, c *counter) connector {
 			return fake(t, nil, true, plain("count"))
-		}, "not a dax executor"},
+		}, "not a workspace-mcp server"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -495,7 +497,7 @@ func TestAnotherExecutorIsRefusedOnRedial(t *testing.T) {
 			waitLost(t, r)
 			for i := range 3 {
 				_, err := r.Call(ctx, countCall)
-				if !errors.Is(err, ErrChanged) || !strings.Contains(err.Error(), tc.wants) || !strings.Contains(err.Error(), "restart dax") {
+				if !errors.Is(err, ErrChanged) || !strings.Contains(err.Error(), tc.wants) || !strings.Contains(err.Error(), "start the session again") {
 					t.Errorf("call %d: %v", i, err)
 				}
 			}
@@ -668,7 +670,7 @@ func TestAProcessEndsWithItsConnection(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the wait waited")
 	}
-	if _, err := p.Stdin().Write([]byte("x\n")); err == nil || !strings.Contains(err.Error(), "dax does not start it again") {
+	if _, err := p.Stdin().Write([]byte("x\n")); err == nil || !strings.Contains(err.Error(), "it is not started again") {
 		t.Errorf("a write: %v", err)
 	}
 }

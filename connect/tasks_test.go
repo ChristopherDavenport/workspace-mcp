@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -18,7 +16,6 @@ import (
 	"github.com/ChristopherDavenport/agenttool/mcpserver"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/tools/taskguide"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -167,7 +164,7 @@ func TestAResumedBackgroundTaskIsFoundOnItsConnection(t *testing.T) {
 // The in-process background tool loses a task whose record names no
 // process to find again, as the served one does across connections.
 func TestTheInProcessBackgroundTaskIsLostOnResume(t *testing.T) {
-	x, _ := newInProcess(t, coding.New(tools.DefaultMaxRead))
+	x, _ := newInProcess(t, toolset.Standard())
 	r, ok := x.(TaskResumer)
 	if !ok {
 		t.Fatal("the in-process executor is not a TaskResumer")
@@ -182,7 +179,7 @@ func TestTheInProcessBackgroundTaskIsLostOnResume(t *testing.T) {
 // available there; in process it does not.
 func TestTheBackgroundDescriptionSaysOutputIsNotAvailableOverTheWire(t *testing.T) {
 	ctx := context.Background()
-	local, _ := newInProcess(t, coding.New(tools.DefaultMaxRead))
+	local, _ := newInProcess(t, toolset.Standard())
 	s := newServer(t)
 	served, _ := s.remote(t)
 	const note = "Over this connection a task's output is not available yet"
@@ -327,7 +324,7 @@ func TestTheFirstResultOfABackgroundTaskPromisesOutputOnlyWhereItIsKept(t *testi
 			if c.served {
 				x, _ = newServer(t).remote(t)
 			} else {
-				x, _ = newInProcess(t, coding.New(tools.DefaultMaxRead))
+				x, _ = newInProcess(t, toolset.Standard())
 			}
 			ctx := agenttool.ContextWithTasks(context.Background(), &agenttool.LocalTasks{})
 			res, err := callBackground(ctx, x, "sleep 30")

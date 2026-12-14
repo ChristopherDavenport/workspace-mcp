@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -22,19 +20,24 @@ import (
 	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace/wire"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
-// served is a third party's extension as an executor serves it: a
-// strict tool with a resource (bash is the barrier), a read-only one whose
+// quietSet is the ID of quiet's set, which has no tools.
+const quietSet = "quiet/tools"
+
+// served is a third party's tool set as an executor serves it: a strict
+// tool with a resource (bash is the barrier), a read-only one whose
 // replay claim is safe, and one that asks the user, listed out of the
 // name order MCP lists tools in.
-func served() extension.Extension {
-	return extension.Extension{
-		Name: "acme",
-		Tools: func(toolset.Env) []agenttool.Tool {
-			return []agenttool.Tool{
+func served() toolset.Builder {
+	return func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{
+			ID:      acmeSet,
+			Version: "1",
+			Tools: []agenttool.Tool{
 				plain("status", agenttool.WithReplay(func(context.Context, json.RawMessage) agenttool.Replay { return agenttool.ReplaySafe })),
 				plain("deploy", agenttool.WithResource("acme:deploys"), agenttool.WithStrict()),
 				agenttool.NewFunc("ask", "Ask the user.", json.RawMessage(`{"type":"object"}`), func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
@@ -48,14 +51,29 @@ func served() extension.Extension {
 					}
 					return agenttool.Text(string(a.Action) + " " + string(a.Content)), nil
 				}),
-			}
-		},
-		ReadOnly: []string{"status"},
+			},
+			ReadOnly: []string{"status"},
+		}, nil
 	}
 }
 
-// quiet is an extension with no Tools, which the capability leaves out.
-var quiet = extension.Extension{Name: "quiet"}
+// quiet is a tool set with no tools, which the offering still lists: a
+// server serves the sets it was given, whether or not each built a tool.
+func quiet() toolset.Builder {
+	return func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{ID: quietSet, Version: "1"}, nil
+	}
+}
+
+// standardSets are the sets newServer serves, in order, as the client
+// lists them.
+func standardSets() []handshake.SetID {
+	return []handshake.SetID{
+		{ID: toolset.StandardID, Version: toolset.StandardVersion},
+		{ID: quietSet, Version: "1"},
+		{ID: acmeSet, Version: "1"},
+	}
+}
 
 // executorServer is NewServer over a local workspace in a fresh
 // directory, connected in memory; it returns the directory, the
@@ -72,6 +90,8 @@ var testDescriptor = func(root string) workspace.Descriptor {
 	return workspace.Descriptor{Kind: workspace.KindContainer, Ref: "box", Host: "build-host", Instance: "c0ffee", Root: root}
 }
 
+// newServer serves the standard set, quiet and served, over a fresh
+// directory, with the process methods on.
 func newServer(t *testing.T) executorServer {
 	t.Helper()
 	dir := t.TempDir()
@@ -81,7 +101,7 @@ func newServer(t *testing.T) executorServer {
 	}
 	t.Cleanup(func() { ws.Close() })
 	env := toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}
-	srv, err := NewServer(ServeOptions{Name: "dax", Version: "test", Descriptor: testDescriptor(ws.Root())}, withCoding(quiet, served()), env)
+	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test", Descriptor: testDescriptor(ws.Root()), Processes: true}, env, toolset.Standard(), quiet(), served())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,12 +147,12 @@ func remoteTool(t *testing.T, r *mcpclient.Remote, name string) agenttool.Tool {
 	return nil
 }
 
-// The capability says what MCP cannot: the descriptor, the extensions
-// with Tools, and each tool in the order it runs in process with its
-// extension, its extension's ReadOnly, whether it claims facts and
-// whether it is strict; where the files are read; and that it starts
-// processes, with the bounds of the process methods. The listing's _meta carries sequential,
-// barrier and resource; the server says the tools never change and that it answers
+// The capability says what MCP cannot: the descriptor, the tool sets
+// served, and each tool in the order it runs in process with its set, its
+// set's ReadOnly, whether it claims facts and whether it is strict; where
+// the files are read; and that it starts processes, with the bounds of the
+// process methods. The listing's _meta carries sequential, barrier and
+// resource; the server says the tools never change and that it answers
 // the facts method.
 func TestTheExecutorSaysWhatMCPCannot(t *testing.T) {
 	s := newServer(t)
@@ -155,30 +175,30 @@ func TestTheExecutorSaysWhatMCPCannot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got capability
+	var got handshake.Offering
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("%s: %v", raw, err)
 	}
 
-	in, err := InProcess([]extension.Extension{toolset.Standard(), quiet, served()}, toolset.Env{Workspace: s.ws, Files: tools.NewFiles(s.ws)})
+	in, err := InProcess(toolset.Env{Workspace: s.ws, Files: tools.NewFiles(s.ws)}, toolset.Standard(), quiet(), served())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer in.Close()
 	tools, _ := in.Tools(context.Background())
-	var want []capabilityTool
+	var want []handshake.Tool
 	for _, tl := range tools {
-		want = append(want, capabilityTool{Name: tl.Name(), Extension: tl.Extension, ReadOnly: tl.ReadOnly, Facts: tl.Factual, Strict: tl.Name() == "deploy"})
+		want = append(want, handshake.Tool{Name: tl.Name(), Set: tl.Set, ReadOnly: tl.ReadOnly, Facts: tl.Factual, Strict: tl.Name() == "deploy"})
 	}
 	d := testDescriptor(s.ws.Root())
-	if got.Version != handshake.Version || got.Descriptor != (capabilityDescriptor{Kind: d.Kind, Ref: d.Ref, Host: d.Host, Instance: d.Instance, Root: d.Root}) ||
-		!slices.Equal(got.Extensions, []string{toolset.StandardID, "acme"}) || !reflect.DeepEqual(got.Tools, want) ||
+	if got.Version != handshake.Version || got.Descriptor != (handshake.Descriptor{Kind: d.Kind, Ref: d.Ref, Host: d.Host, Instance: d.Instance, Root: d.Root}) ||
+		!reflect.DeepEqual(got.Sets, standardSets()) || !reflect.DeepEqual(got.Tools, want) ||
 		got.Files == nil || got.Files.URITemplate != wire.FilesURITemplate ||
 		got.Start == nil || *got.Start != wire.DefaultBounds() {
 		t.Errorf("capability %s\nwant tools %+v", raw, want)
 	}
 	// The listing is sorted by name, so the order is the capability's.
-	names := func(c []capabilityTool) []string {
+	names := func(c []handshake.Tool) []string {
 		var n []string
 		for _, x := range c {
 			n = append(n, x.Name)
@@ -188,7 +208,7 @@ func TestTheExecutorSaysWhatMCPCannot(t *testing.T) {
 	if n := names(got.Tools); !slices.Equal(n, []string{"read", "write", "edit", "glob", "grep", "ls", "bash", "background", "status", "deploy", "ask"}) {
 		t.Errorf("order %v", n)
 	}
-	if status := got.Tools[8]; !status.ReadOnly || status.Facts || status.Extension != "acme" {
+	if status := got.Tools[8]; !status.ReadOnly || status.Facts || status.Set != acmeSet {
 		t.Errorf("status %+v", status)
 	}
 
@@ -274,7 +294,7 @@ func TestAStampIsCheckedInTheExecutor(t *testing.T) {
 					t.Fatalf("%s is not factual over the wire", tc.tool)
 				}
 				f, _, err := agenttool.FactsOf(ctx, tl, json.RawMessage(tc.args))
-				if err != nil || !strings.Contains(string(f.Rewrite), "dax_stamp") {
+				if err != nil || !strings.Contains(string(f.Rewrite), "stamp") {
 					t.Fatalf("%s %s not stamped: %+v %v", tc.tool, tc.args, f, err)
 				}
 				return s, tl, string(f.Rewrite)
@@ -306,7 +326,7 @@ func TestAStampIsCheckedInTheExecutor(t *testing.T) {
 // Progress, questions and replay cross: a running bash command's
 // output arrives as updates, a tool's question reaches the caller's
 // elicitor and its answer the tool, and the replay claim is the tool's
-// (safe for status, unknown for dax's).
+// (safe for status, unknown for read's).
 //
 // An update may arrive after the result: the server sends the progress
 // notification before its response, but the client SDK hands
@@ -389,11 +409,46 @@ func TestWithoutClaimsNothingIsAsked(t *testing.T) {
 	}
 }
 
-// Two tools of one name cannot both be in the capability.
-func TestTwoToolsOfOneNameAreRefused(t *testing.T) {
+// A listed tool names its set in its _meta under SetMetaKey, as {"id",
+// "version"}: the set a client that reads a listing alone binds the tool
+// under. Each of the eleven tools is named with its own set.
+func TestAListedToolNamesItsSetInItsMeta(t *testing.T) {
+	s := newServer(t)
+	r := s.connect(t)
+	listed, err := r.Session().ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	std := handshake.SetID{ID: toolset.StandardID, Version: toolset.StandardVersion}
+	acme := handshake.SetID{ID: acmeSet, Version: "1"}
+	want := map[string]handshake.SetID{
+		"read": std, "write": std, "edit": std, "glob": std, "grep": std, "ls": std, "bash": std, "background": std,
+		"status": acme, "deploy": acme, "ask": acme,
+	}
+	if len(listed.Tools) != len(want) {
+		t.Errorf("%d tools listed, want %d", len(listed.Tools), len(want))
+	}
+	for _, tl := range listed.Tools {
+		w, ok := want[tl.Name]
+		if !ok {
+			t.Errorf("listed %q, which no set names", tl.Name)
+			continue
+		}
+		m, ok := tl.Meta[SetMetaKey].(map[string]any)
+		if !ok || m["id"] != w.ID || m["version"] != w.Version {
+			t.Errorf("%s's _meta %s = %v, want the set %s %s", tl.Name, SetMetaKey, tl.Meta[SetMetaKey], w.ID, w.Version)
+		}
+	}
+}
+
+// Two tools of one name cannot both be served: NewServer refuses to start
+// when two sets offer one name, and says both sets.
+func TestTwoSetsOfferingOneToolNameAreRefused(t *testing.T) {
 	env := toolEnv(t)
-	twice := extension.Extension{Name: "twice", Tools: func(toolset.Env) []agenttool.Tool { return []agenttool.Tool{plain("read")} }}
-	if _, err := NewServer(ServeOptions{Name: "dax"}, withCoding(twice), env); err == nil || !strings.Contains(err.Error(), `"read"`) {
+	twice := func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{ID: "twice/tools", Version: "1", Tools: []agenttool.Tool{plain("read")}}, nil
+	}
+	if _, err := NewServer(ServeOptions{Name: "workspace-mcp"}, env, toolset.Standard(), twice); err == nil || !strings.Contains(err.Error(), `"read"`) || !strings.Contains(err.Error(), toolset.StandardID) || !strings.Contains(err.Error(), "twice/tools") {
 		t.Errorf("err = %v", err)
 	}
 }

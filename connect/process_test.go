@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -254,7 +252,7 @@ func TestTheExecutorsDoneEndsItsProcesses(t *testing.T) {
 	}
 	t.Cleanup(func() { ws.Close() })
 	done := make(chan struct{})
-	srv, err := NewServer(ServeOptions{Name: "dax", Version: "test", Done: done}, withCoding(), toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)})
+	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test", Done: done, Processes: true}, toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,6 +283,49 @@ func TestTheExecutorsDoneEndsItsProcesses(t *testing.T) {
 	}
 }
 
+// Without ServeOptions.Processes a server over a workspace that can start
+// a process offers no start and no servers, and answers no process
+// method: the session's Start and Exec are refused as unsupported, Servers
+// asks nothing, and nothing runs anywhere.
+func TestWithoutProcessesTheServerOffersNoStart(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ws.Close() })
+	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "test"}, toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.Close() })
+	r, ss, err := connectTo(srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close(); ss.Close() })
+	if cn := currentOf(t, r); cn.start != nil || cn.servers {
+		t.Errorf("the offering says start %+v, servers %v; want neither", cn.start, cn.servers)
+	}
+	sentinel := filepath.Join(dir, "started")
+	if _, err := r.Start(ctx, workspace.Command{Args: []string{"touch", sentinel}}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("start: %v, want unsupported", err)
+	}
+	if _, err := r.Exec(ctx, workspace.Command{Args: []string{"touch", sentinel}}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("exec: %v, want unsupported", err)
+	}
+	if list, err := r.Servers(ctx); err != nil || list != nil {
+		t.Errorf("servers %v, %v; want none asked", list, err)
+	}
+	if _, err := sdk.CallCustomMethod[*mcpworkspace.StartParams, *mcpworkspace.StartResult](ctx, sessionOf(r), wire.MethodStart, &mcpworkspace.StartParams{StartArgs: wire.StartArgs{Args: []string{"touch", sentinel}}}); err == nil {
+		t.Error("the server took a start without Processes")
+	}
+	if _, err := os.Stat(sentinel); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the sentinel ran: %v", err)
+	}
+}
+
 // notStarter is a workspace that cannot start a process.
 type notStarter struct{ workspace.Workspace }
 
@@ -299,7 +340,7 @@ func TestAnExecutorWithoutStartIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close() })
-	srv, err := NewServer(ServeOptions{Name: "dax", Version: "old"}, withCoding(), toolset.Env{Workspace: notStarter{ws}, Files: tools.NewFiles(ws)})
+	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "old", Processes: true}, toolset.Env{Workspace: notStarter{ws}, Files: tools.NewFiles(ws)}, toolset.Standard())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +355,7 @@ func TestAnExecutorWithoutStartIsRefused(t *testing.T) {
 	}
 	sentinel := filepath.Join(dir, "started")
 	_, err = r.Start(context.Background(), workspace.Command{Args: []string{"touch", sentinel}})
-	if !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "update dax execute where it runs") {
+	if !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "update the server where it runs") {
 		t.Errorf("start: %v", err)
 	}
 	if _, err := sdk.CallCustomMethod[*mcpworkspace.StartParams, *mcpworkspace.StartResult](context.Background(), sessionOf(r), wire.MethodStart, &mcpworkspace.StartParams{StartArgs: wire.StartArgs{Args: []string{"touch", sentinel}}}); err == nil {
@@ -341,7 +382,7 @@ func TestTheProcessMethodsAreNotTools(t *testing.T) {
 	}
 	other := s.connect(t, mcpclient.WithClientInfo("another-harness", "1"))
 	for _, tl := range other.Tools() {
-		if strings.Contains(tl.Name(), "process") || strings.HasPrefix(tl.Name(), "dax/") {
+		if strings.Contains(tl.Name(), "process") {
 			t.Errorf("listed %q", tl.Name())
 		}
 	}

@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -35,8 +33,8 @@ type ctxKey struct{}
 
 func (c *counting) Tools(context.Context) ([]Tool, error) {
 	return []Tool{
-		{Extension: "acme", Definition: openresponses.NewFunctionTool("claim", "Claims.", json.RawMessage(`{"type":"object"}`)), Factual: true},
-		{Extension: "acme", Definition: openresponses.NewFunctionTool("plain", "Plain.", json.RawMessage(`{"type":"object"}`))},
+		{Set: acmeSet, Definition: openresponses.NewFunctionTool("claim", "Claims.", json.RawMessage(`{"type":"object"}`)), Factual: true},
+		{Set: acmeSet, Definition: openresponses.NewFunctionTool("plain", "Plain.", json.RawMessage(`{"type":"object"}`))},
 	}, nil
 }
 

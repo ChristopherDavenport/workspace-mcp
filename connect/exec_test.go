@@ -1,5 +1,3 @@
-//go:build ignore
-
 package connect
 
 import (
@@ -60,8 +58,8 @@ func TestAnExecWithoutStartIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close() })
-	srv, err := NewServer(ServeOptions{Name: "dax", Version: "old"}, withCoding(),
-		toolset.Env{Workspace: notStarter{ws}, Files: tools.NewFiles(ws)})
+	srv, err := NewServer(ServeOptions{Name: "workspace-mcp", Version: "old", Processes: true},
+		toolset.Env{Workspace: notStarter{ws}, Files: tools.NewFiles(ws)}, toolset.Standard())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +80,7 @@ func TestAnExecWithoutStartIsRefused(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := r.Exec(context.Background(), tc.cmd)
-			if !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "update dax execute where it runs") {
+			if !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "update the server where it runs") {
 				t.Errorf("exec: %v", err)
 			}
 			if _, err := os.Stat(sentinel); !errors.Is(err, os.ErrNotExist) {
