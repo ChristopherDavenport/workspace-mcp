@@ -31,8 +31,10 @@
 package bundle
 
 import (
+	"context"
 	"io"
 
+	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/toolbundle"
 
@@ -64,7 +66,7 @@ func Standard(dir string, commands ...toolbundle.Command) (toolbundle.Bundle, io
 	glob := tools.Glob(f)
 	grep := tools.Grep(f)
 	ls := tools.LS(f)
-	bash := tools.Bash(f, tools.WithMaxFile(tools.DefaultMaxRead))
+	bash := quiet(tools.Bash(f, tools.WithMaxFile(tools.DefaultMaxRead)))
 	return toolbundle.Bundle{
 		Name:        Name,
 		Description: Description,
@@ -79,4 +81,16 @@ func Standard(dir string, commands ...toolbundle.Command) (toolbundle.Bundle, io
 		},
 		Commands: commands,
 	}, ws, nil
+}
+
+// quiet is t with its progress left out. A command line call prints its
+// result once, on standard output, and the progress t reports while it runs
+// would print the same output again on standard error. Progress reaches a
+// tool through the call on its context as well as through the call, so both
+// are replaced.
+func quiet(t agenttool.Tool) agenttool.Tool {
+	return agenttool.Wrap(t, func(ctx context.Context, call agenttool.Call) (agenttool.Result, error) {
+		call.OnUpdate = nil
+		return t.Execute(agenttool.WithCall(ctx, call), call)
+	})
 }

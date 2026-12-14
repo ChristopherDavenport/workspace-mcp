@@ -123,6 +123,22 @@ func TestCallsRunTheToolsAsCommands(t *testing.T) {
 	}
 }
 
+// TestABashCallPrintsItsOutputOnce: a bash call's output is its result, which
+// the command line writes to standard output once. The progress the call
+// reports while it runs is not written to standard error as well.
+func TestABashCallPrintsItsOutputOnce(t *testing.T) {
+	stdout, stderr, code := runCLI(t, standard(t, t.TempDir()), "bash", "--command", "echo hi")
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if n := strings.Count(stdout, "hi"); n != 1 {
+		t.Errorf("stdout %q holds the output %d times, want once", stdout, n)
+	}
+	if strings.Contains(stderr, "hi") {
+		t.Errorf("stderr %q repeats the output", stderr)
+	}
+}
+
 // TestWriteAndEditChangeTheFile: write makes a file in the directory and
 // edit replaces the one occurrence it is given, both through the command
 // line, with what is on disk afterwards.

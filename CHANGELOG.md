@@ -7,6 +7,7 @@ versions may break the API.
 
 ## Unreleased
 
+- Fixed: the command line form prints a `bash` call's output once, on standard output. Its progress used to be written to standard error as well, so the output appeared twice.
 - Fixed: `serve` and the command line end a running tool call on SIGINT, SIGTERM, SIGHUP and SIGQUIT, with the processes the call started. SIGTERM, SIGHUP and SIGQUIT used to end the program and leave those processes running, and `serve` did not stop while a call ran.
 - Changed: `offer.Server.Run` ends when its context ends, as the end of its input does: the requests in flight are cancelled, the session closes, and Run returns nil rather than the context's error.
 - Added: the standard workspace tools (read, write, edit, glob, grep, ls, bash, background), moved from dax's tool package with their facts claims, bash's analyzer and stamp, and their tests.
