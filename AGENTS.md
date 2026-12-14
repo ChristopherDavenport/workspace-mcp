@@ -33,6 +33,10 @@ until it is switched to this one.
   analysis runs (`gitconfig.go`).
 - `tools/taskguide`: the names and the guidance the harness gives the
   model about work that runs as a task (the background tool's results).
+- `toolset`: what a set of tools is, apart from any harness: `Env` (what
+  a set is built for), `Set` and `Builder`, and `Standard`, the standard
+  set (`StandardID`, `StandardVersion`). It imports `tools` only, and
+  `tools` never imports it.
 
 ## Conventions
 
