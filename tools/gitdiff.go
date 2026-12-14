@@ -62,7 +62,7 @@ GIT_INDEX_FILE=$d/index
 export GIT_INDEX_FILE
 if [ -f "$idx" ]; then cp "$idx" "$d/index"; fi
 git add -A -N -- . || { rm -f "$d/index"; git read-tree "$base" && git add -A -N -- .; }
-git diff --binary --no-color --no-ext-diff --no-textconv --ignore-submodules=all --no-relative --src-prefix=a/ --dst-prefix=b/ "$base" -- . >"$d/diff"
+git diff --binary --no-color --no-ext-diff --no-textconv --ignore-submodules=dirty --submodule=short --no-relative --src-prefix=a/ --dst-prefix=b/ "$base" -- . >"$d/diff"
 size=$(wc -c <"$d/diff")
 printf '%s %s %s\n' "$base" "$kind" $size
 if [ "$size" -le "$2" ]; then cat "$d/diff"; fi
@@ -82,8 +82,10 @@ if [ "$size" -le "$2" ]; then cat "$d/diff"; fi
 // A directory not in a git work tree is GitChange{} and no error. A
 // repository whose own configuration would run a program is not read,
 // as for GitHead (execConfigKey, which also covers the nested repositories
-// below the root): Withheld says why. Submodules are left out of the
-// change (git diff --ignore-submodules=all).
+// below the root): Withheld says why. A submodule's moved commit is in
+// the change as a pointer change, shown as the commit (--submodule=short,
+// whatever diff.submodule says); changes inside a submodule's own work
+// tree are left out (--ignore-submodules=dirty).
 func GitDiff(ctx context.Context, f *Files, base string, max int64) (GitChange, error) {
 	return GitDiffIn(ctx, f, ".", base, max)
 }

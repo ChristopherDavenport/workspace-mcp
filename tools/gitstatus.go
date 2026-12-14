@@ -35,8 +35,9 @@ type Git struct {
 // (a submodule, an untracked nested repository), would run a program
 // under git status, or that points git elsewhere, is not read
 // (execConfigKey, the check an unasked read-only git command passes).
-// Status ignores submodules, so a submodule's own changes do not make
-// the tree dirty. It is exported so that a
+// Status ignores a submodule's changes inside its own work tree, so
+// those do not make the tree dirty, but a submodule whose commit has
+// moved does (--ignore-submodules=dirty). It is exported so that a
 // front built on a harness, which knows no workspace's machine, can
 // show the same.
 func GitHead(ctx context.Context, f *Files) (Git, error) {
@@ -60,7 +61,7 @@ func GitHead(ctx context.Context, f *Files) (Git, error) {
 	if key != "" {
 		return Git{Repo: true, Withheld: key}, nil
 	}
-	out, err = git("--no-optional-locks", "status", "--ignore-submodules=all", "--porcelain=v2", "--branch")
+	out, err = git("--no-optional-locks", "status", "--ignore-submodules=dirty", "--porcelain=v2", "--branch")
 	if err != nil {
 		return Git{Repo: true}, fmt.Errorf("git status: %w", err)
 	}

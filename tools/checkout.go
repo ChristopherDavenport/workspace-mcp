@@ -75,7 +75,7 @@ if [ -n "$ref" ]; then
 		printf 'uprev=%s\n' "$(git rev-parse -q --verify "$full^{commit}" 2>/dev/null)"
 	fi
 fi
-if [ -n "$(git --no-optional-locks status --ignore-submodules=all --porcelain=v1 -z 2>/dev/null | head -c 1)" ]; then echo dirty=1; fi
+if [ -n "$(git --no-optional-locks status --ignore-submodules=dirty --porcelain=v1 -z 2>/dev/null | head -c 1)" ]; then echo dirty=1; fi
 `
 
 // ReadCheckout reads the state of the git checkout holding dir, a name
