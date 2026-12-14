@@ -180,15 +180,27 @@ what a server sent.
 
 Each version command runs through the workspace's `Exec` as
 
-	sh -c 'cd / && exec "$@"' sh <argv...>
+	/bin/sh -c 'cd / && exec "$@"' sh <argv...>
 
-so the command starts in `/`. A project's own pins, such as a `go.mod`
-toolchain line, `rust-toolchain.toml`, `.nvmrc` or corepack, are read from
-the project's directory, and `/` is not one. A pin therefore cannot make the
-probe download a toolchain or run project code. Each command has five
-seconds, and all of them fifteen together. A command that fails, exits
-non-zero, times out or is missing leaves its toolchain out, with no error. Its
-version is the first line of its standard output, made one line and capped
-as `Render` caps text. `Observe` runs only the ecosystems' own version
-commands and nothing else, and it works for any workspace, since it goes
-through `Exec`.
+The shell is named by its absolute path, so no `PATH` lookup finds a shell
+the workspace holds. The command starts in `/`. A project's own pins, such as
+a `go.mod` toolchain line, `rust-toolchain.toml`, `.nvmrc` or corepack, are
+read from the project's directory, and `/` is not one. A pin therefore cannot
+make the probe download a toolchain or run project code.
+
+The probe's `PATH` is the workspace's own `PATH` with each entry dropped that
+is relative, or that lies inside the workspace's root, as its path reads or as
+its symbolic links resolve. A program the workspace holds, such as an
+activated virtual environment's `bin/go`, therefore never runs when the
+workspace is observed. The probe also gets the ecosystem's offline variables,
+with `{home}` expanded to the workspace's `HOME`, and a variable whose `{home}`
+cannot be expanded is left out. A workspace with no `PATH`, no root, or no
+`PATH` entry outside its root gets no observation at all.
+
+Each command has five seconds, and all of them fifteen together. A command
+that fails, exits non-zero, times out or is missing leaves its toolchain out,
+with no error. Its version is the first line of its standard output, made one
+line and capped as `Render` caps text. `Observe` runs only the ecosystems' own
+version commands and nothing else, and it works for any workspace, since it
+goes through `Exec`. A remote or container workspace's links cannot be
+resolved from this process, so only the lexical check applies to its entries.

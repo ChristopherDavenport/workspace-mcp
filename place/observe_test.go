@@ -20,11 +20,19 @@ import (
 type fakeWS struct {
 	run  func(ctx context.Context, cmd workspace.Command) (*workspace.Output, error)
 	cmds []workspace.Command
+	root string
+	env  []string
 }
 
-func (f *fakeWS) Root() string                         { return "/" }
+// wsAt is a fake workspace rooted at /ws/project whose PATH holds two
+// directories outside it, so a probe runs.
+func wsAt(run func(ctx context.Context, cmd workspace.Command) (*workspace.Output, error)) *fakeWS {
+	return &fakeWS{run: run, root: "/ws/project", env: []string{"PATH=/opt/tools/bin:/usr/bin"}}
+}
+
+func (f *fakeWS) Root() string                         { return f.root }
 func (f *fakeWS) FS() fs.FS                            { return nil }
-func (f *fakeWS) Env() []string                        { return nil }
+func (f *fakeWS) Env() []string                        { return f.env }
 func (f *fakeWS) Descriptor() workspace.Descriptor     { return workspace.Descriptor{} }
 func (f *fakeWS) Close() error                         { return nil }
 func (f *fakeWS) Remove(context.Context, string) error { return nil }
@@ -136,14 +144,14 @@ func TestObserveReadsTheVersionsOnThePlacesPath(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			shortProbes(t)
-			ws := &fakeWS{run: tt.run}
+			ws := wsAt(tt.run)
 			got := Observe(context.Background(), ws, shipped(t, tt.names...))
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Observe = %+v, want %+v", got, tt.want)
 			}
 			for _, cmd := range ws.cmds {
-				if len(cmd.Args) < 4 || cmd.Args[0] != "sh" || cmd.Args[1] != "-c" || cmd.Args[2] != probe || cmd.Args[3] != "sh" {
-					t.Errorf("command %q does not run as sh -c %q sh <argv>", cmd.Args, probe)
+				if len(cmd.Args) < 4 || cmd.Args[0] != "/bin/sh" || cmd.Args[1] != "-c" || cmd.Args[2] != probe || cmd.Args[3] != "sh" {
+					t.Errorf("command %q does not run as /bin/sh -c %q sh <argv>", cmd.Args, probe)
 				}
 				if cmd.Timeout != probeTimeout {
 					t.Errorf("command timeout = %v, want %v", cmd.Timeout, probeTimeout)
@@ -154,13 +162,13 @@ func TestObserveReadsTheVersionsOnThePlacesPath(t *testing.T) {
 }
 
 func TestObserveRunsEachVersionCommandAfterTheShell(t *testing.T) {
-	ws := &fakeWS{run: func(context.Context, workspace.Command) (*workspace.Output, error) {
+	ws := wsAt(func(context.Context, workspace.Command) (*workspace.Output, error) {
 		return answer("v1\n", 0)
-	}}
+	})
 	Observe(context.Background(), ws, shipped(t, "go", "npm"))
 	want := [][]string{
-		{"sh", "-c", `cd / && exec "$@"`, "sh", "go", "env", "GOVERSION"},
-		{"sh", "-c", `cd / && exec "$@"`, "sh", "node", "--version"},
+		{"/bin/sh", "-c", `cd / && exec "$@"`, "sh", "go", "env", "GOVERSION"},
+		{"/bin/sh", "-c", `cd / && exec "$@"`, "sh", "node", "--version"},
 	}
 	if len(ws.cmds) != len(want) {
 		t.Fatalf("%d commands, want %d", len(ws.cmds), len(want))
@@ -174,10 +182,10 @@ func TestObserveRunsEachVersionCommandAfterTheShell(t *testing.T) {
 
 func TestObserveRunsNothingOnceItsContextEnded(t *testing.T) {
 	shortProbes(t)
-	ws := &fakeWS{run: func(ctx context.Context, cmd workspace.Command) (*workspace.Output, error) {
+	ws := wsAt(func(ctx context.Context, cmd workspace.Command) (*workspace.Output, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
-	}}
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if got := Observe(ctx, ws, shipped(t, "go", "npm")); len(got) != 0 {
@@ -189,9 +197,9 @@ func TestObserveRunsNothingOnceItsContextEnded(t *testing.T) {
 }
 
 func TestObserveOfNoEcosystemIsNone(t *testing.T) {
-	ws := &fakeWS{run: func(context.Context, workspace.Command) (*workspace.Output, error) {
+	ws := wsAt(func(context.Context, workspace.Command) (*workspace.Output, error) {
 		return nil, errors.New("not run")
-	}}
+	})
 	if got := Observe(context.Background(), ws, nil); got != nil || len(ws.cmds) != 0 {
 		t.Errorf("Observe(nil) = %+v after %d commands, want none", got, len(ws.cmds))
 	}
