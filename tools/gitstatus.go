@@ -31,9 +31,12 @@ type Git struct {
 // status line, through f's workspace: git runs where the tools act,
 // in the auto-allow environment (no fsmonitor, hooks or pager), and
 // takes no optional lock, so it never writes the index. A repository
-// whose own configuration would run a program under git status, or
-// that points git elsewhere, is not read (execConfigKey, the check an
-// unasked read-only git command passes). It is exported so that a
+// whose own configuration, or that of a nested repository below it
+// (a submodule, an untracked nested repository), would run a program
+// under git status, or that points git elsewhere, is not read
+// (execConfigKey, the check an unasked read-only git command passes).
+// Status ignores submodules, so a submodule's own changes do not make
+// the tree dirty. It is exported so that a
 // front built on a harness, which knows no workspace's machine, can
 // show the same.
 func GitHead(ctx context.Context, f *Files) (Git, error) {
@@ -57,7 +60,7 @@ func GitHead(ctx context.Context, f *Files) (Git, error) {
 	if key != "" {
 		return Git{Repo: true, Withheld: key}, nil
 	}
-	out, err = git("--no-optional-locks", "status", "--porcelain=v2", "--branch")
+	out, err = git("--no-optional-locks", "status", "--ignore-submodules=all", "--porcelain=v2", "--branch")
 	if err != nil {
 		return Git{Repo: true}, fmt.Errorf("git status: %w", err)
 	}

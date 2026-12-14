@@ -75,7 +75,7 @@ if [ -n "$ref" ]; then
 		printf 'uprev=%s\n' "$(git rev-parse -q --verify "$full^{commit}" 2>/dev/null)"
 	fi
 fi
-if [ -n "$(git --no-optional-locks status --porcelain=v1 -z 2>/dev/null | head -c 1)" ]; then echo dirty=1; fi
+if [ -n "$(git --no-optional-locks status --ignore-submodules=all --porcelain=v1 -z 2>/dev/null | head -c 1)" ]; then echo dirty=1; fi
 `
 
 // ReadCheckout reads the state of the git checkout holding dir, a name
@@ -190,9 +190,11 @@ printf '%s\n%s\n' "$(dirname -- "$c")" "$p"`
 // refuses as pointing git elsewhere, and the checkout is read when
 // the gitfile is git's own link to its repository (worktreeScript),
 // that repository's main work tree is in the workspace and passes
-// execConfigKey (its config is the worktree's), and the worktree has
-// no submodules of its own. The analyzer's own checks (Check) are not
-// widened: an unasked git command in a worktree still asks.
+// execConfigKey (its config is the worktree's), the worktree has
+// no submodules of its own, and the nested repositories below the
+// worktree pass the walk nestedKey makes (execConfigKey refused its
+// gitfile, so it did not walk them). The analyzer's own checks (Check)
+// are not widened: an unasked git command in a worktree still asks.
 func checkoutConfigKey(ctx context.Context, f *Files, rel string) (string, error) {
 	key, err := execConfigKey(ctx, f, filepath.Join(f.Dir(), rel), false)
 	if err != nil || key == "" {
@@ -219,6 +221,9 @@ func checkoutConfigKey(ctx context.Context, f *Files, rel string) (string, error
 	}
 	if out, err := f.Workspace().Exec(ctx, workspace.Command{Args: []string{"sh", "-c", modulesScript, "sh", gitDir}, Env: append(gitEnv(), "CDPATH=", "LC_ALL=C")}); err != nil || out.ExitCode != 0 || len(bytes.TrimSpace(out.Stdout)) > 0 {
 		return "the worktree's submodules are not read", nil
+	}
+	if why := nestedKey(gitExec(ctx, f, rel), filepath.Join(f.Dir(), rel)); why != "" {
+		return why, nil
 	}
 	return "", nil
 }
@@ -287,7 +292,9 @@ func GitMoves(cmd string, f *Files) (dirs []string, all bool) {
 
 // gitInvocation reads git's global options before the subcommand: the
 // directory -C moves it to (each relative to the one before), and the
-// subcommand with its arguments.
+// subcommand with its arguments. An option that takes its value as the
+// next word (gitValued) has that word skipped, so it is not read as the
+// subcommand.
 func gitInvocation(args []string, cwd string) (dir, sub string, rest []string) {
 	dir = cwd
 	for i := 0; i < len(args); i++ {
@@ -300,7 +307,7 @@ func gitInvocation(args []string, cwd string) (dir, sub string, rest []string) {
 				d = filepath.Join(dir, d)
 			}
 			dir = filepath.Clean(d)
-		case a == "-c" && i+1 < len(args):
+		case gitValued[a] && i+1 < len(args):
 			i++
 		case strings.HasPrefix(a, "-"):
 		default:
@@ -309,6 +316,10 @@ func gitInvocation(args []string, cwd string) (dir, sub string, rest []string) {
 	}
 	return dir, "", nil
 }
+
+// gitValued are git's global options that take their value as the next
+// word, not after an =: -c, and the directory or name options.
+var gitValued = set2(nil, "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source")
 
 // gitMadeDirs are the directories a git subcommand makes or removes
 // beside the one it runs in: worktree add's and remove's path, clone's

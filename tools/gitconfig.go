@@ -31,6 +31,15 @@ var execKeys = regexp.MustCompile(`(?i)^(` +
 
 var boolish = map[string]bool{"true": true, "false": true, "yes": true, "no": true, "on": true, "off": true, "1": true, "0": true, "": true}
 
+// nestedMaxRepos and nestedMaxDepth bound the nested repositories
+// execConfigKey walks: more than this many below one repository, or one
+// nested deeper than this, withholds the read, since the walk then
+// cannot say what git would enter.
+const (
+	nestedMaxRepos = 256
+	nestedMaxDepth = 8
+)
+
 // execConfigKey asks whether a git command run in dir could do more than
 // read this workspace's repository, and says what, or returns "" when
 // it could not. An error is returned when git could not say, which a
@@ -42,10 +51,15 @@ var boolish = map[string]bool{"true": true, "false": true, "yes": true, "no": tr
 //     answer (rev-parse, in the auto-allow environment) must be an
 //     ancestor of dir and its .git;
 //   - configuration the repository itself sets (its own config, a
-//     worktree config, anything they include, and the configs of its
-//     submodules) that names a program, or moves the work tree
-//     (core.worktree), makes it bare, sets any extension, or runs a
-//     submodule update command.
+//     worktree config, anything they include) that names a program, or
+//     moves the work tree (core.worktree), makes it bare, sets any
+//     extension, or runs a submodule update command;
+//   - the same configuration in every nested repository git enters below
+//     the work tree: its submodules (the tracked gitlinks, each with the
+//     git directory its .git names) and its untracked nested
+//     repositories, recursively, with what each one includes. More than
+//     nestedMaxRepos of them, or one nested deeper than nestedMaxDepth
+//     levels, is a reason too (nestedKey).
 //
 // strict adds the keys that the auto-allow environment switches off
 // (core.fsmonitor, hooksPath, sshCommand, pager and the gpg programs),
@@ -61,14 +75,11 @@ var boolish = map[string]bool{"true": true, "false": true, "yes": true, "no": tr
 func execConfigKey(ctx context.Context, f *Files, dir string, strict bool) (key string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	ws := f.Workspace()
 	rel, ok := f.view().rel(dir)
 	if !ok {
 		return "", fmt.Errorf("%w: %s", ErrOutside, dir)
 	}
-	exec := func(args ...string) (*workspace.Output, error) {
-		return ws.Exec(ctx, workspace.Command{Args: args, Dir: rel, Env: append(gitEnv(), "CDPATH=", "LC_ALL=C")})
-	}
+	exec := gitExec(ctx, f, rel)
 	if why, err := gitDirRedirected(exec, filepath.Clean(dir)); err != nil || why != "" {
 		return why, err
 	}
@@ -108,7 +119,15 @@ func execConfigKey(ctx context.Context, f *Files, dir string, strict bool) (key 
 		}
 		// A submodule's config is read when git descends into it.
 		if len(lines) >= 1 {
-			if why := submoduleConfigs(exec, lines[0], run); why != "" {
+			if why := submoduleConfigs(exec, lines[0]); why != "" {
+				return why, nil
+			}
+		}
+		// The other nested repositories below the work tree: submodules
+		// whose git directory is not under the repository's, and
+		// untracked nested repositories git adds.
+		if len(lines) == 2 {
+			if why := nestedKey(exec, lines[1]); why != "" {
 				return why, nil
 			}
 		}
@@ -153,6 +172,14 @@ var (
 // execFn runs a command in the workspace, at the directory being
 // checked.
 type execFn func(args ...string) (*workspace.Output, error)
+
+// gitExec runs a command in the workspace at rel, in the environment the
+// reads of a repository's configuration run in: gitEnv and the C locale.
+func gitExec(ctx context.Context, f *Files, rel string) execFn {
+	return func(args ...string) (*workspace.Output, error) {
+		return f.Workspace().Exec(ctx, workspace.Command{Args: args, Dir: rel, Env: append(gitEnv(), "CDPATH=", "LC_ALL=C")})
+	}
+}
 
 // gitDirScript walks from $1 upward to the first .git and says whether
 // it is a link or a file (a gitfile naming another directory), with the
@@ -228,7 +255,7 @@ find "$1/modules" -type f -name config 2>/dev/null | sort | head -n 200`
 // directory's modules/ and returns the first thing in one that runs a
 // program. They are the repository's own, and hostile ones are
 // possible: a submodule's config is as writable as the repository's.
-func submoduleConfigs(exec execFn, gitDir string, run func(...string) ([]byte, error)) string {
+func submoduleConfigs(exec execFn, gitDir string) string {
 	out, err := exec("sh", "-c", modulesScript, "sh", gitDir)
 	if err != nil || out.ExitCode != 0 {
 		return "the submodules' configs under " + gitDir + " could not be listed"
@@ -240,14 +267,169 @@ func submoduleConfigs(exec execFn, gitDir string, run func(...string) ([]byte, e
 		}
 	}
 	for _, f := range configs {
-		out, err := run("config", "--file", f, "--list", "-z")
+		cfg, err := configOf(exec, filepath.Dir(f), f)
 		if err != nil {
-			return "a submodule's config " + f + " could not be read"
+			return "a submodule's config " + f + " could not be read: " + err.Error()
 		}
-		for _, kv := range bytes.Split(out, []byte{0}) {
-			k, v, _ := strings.Cut(string(kv), "\n")
-			if why := badKey(k, v, true); why != "" && !strings.HasPrefix(strings.ToLower(k), "core.bare") && strings.ToLower(k) != "core.worktree" {
-				return fmt.Sprintf("%s (set in %s)", why, f)
+		if why := configWhy(cfg); why != "" {
+			return fmt.Sprintf("%s (set in %s)", why, f)
+		}
+	}
+	return ""
+}
+
+// configOf reads the config file cfg of the git directory gitDir, with
+// the files it includes. git runs with gitDir as its git directory, so an
+// includeIf on the repository's location matches as it would for git
+// reading that repository.
+func configOf(exec execFn, gitDir, cfg string) ([]byte, error) {
+	out, err := exec("git", "--git-dir", gitDir, "config", "--file", cfg, "--includes", "--list", "-z")
+	if err != nil {
+		return nil, err
+	}
+	if out.ExitCode != 0 {
+		return nil, fmt.Errorf("exit status %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
+	}
+	return out.Stdout, nil
+}
+
+// configWhy says what in a nested repository's configuration (cfg, the
+// output of configOf) names a program or moves the work tree, as badKey
+// reads it under strict, or returns "". core.bare and core.worktree are
+// left out: git sets both in a submodule's configuration, which keeps
+// its work tree elsewhere.
+func configWhy(cfg []byte) string {
+	for _, kv := range bytes.Split(cfg, []byte{0}) {
+		k, v, _ := strings.Cut(string(kv), "\n")
+		lk := strings.ToLower(k)
+		if strings.HasPrefix(lk, "core.bare") || lk == "core.worktree" {
+			continue
+		}
+		if why := badKey(k, v, true); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// nestedGitScript prints how the nested repository at $1 keeps its git
+// directory: kind is dir for a .git directory, file for a .git file (a
+// gitfile naming the directory, relative to $1 or absolute), or none
+// for no .git, when git takes $1 itself for a repository. Then the
+// directory, resolved, and config when it holds a config file. A .git
+// that is a link, or a gitfile that names nothing, exits 1: git would be
+// pointed at a repository this check could not read.
+const nestedGitScript = `p=$1
+if [ -L "$p/.git" ]; then exit 1; fi
+if [ -d "$p/.git" ]; then
+	kind=dir
+	g=$(cd -- "$p/.git" && pwd -P) || exit 1
+elif [ -f "$p/.git" ]; then
+	kind=file
+	line=$(head -n 1 -- "$p/.git") || exit 1
+	case "$line" in "gitdir: "*) ;; *) exit 1;; esac
+	g=${line#gitdir: }
+	case "$g" in /*) ;; *) g="$p/$g";; esac
+	g=$(cd -- "$g" 2>/dev/null && pwd -P) || exit 1
+elif [ -e "$p/.git" ]; then exit 1
+else
+	kind=none
+	g=$(cd -- "$p" && pwd -P) || exit 1
+fi
+printf '%s\n%s\n' "$kind" "$g"
+if [ -f "$g/config" ]; then echo config; fi`
+
+// nestedGit says how git reaches the nested repository at dir: its kind
+// (dir, file or none), its git directory, and whether it has a config
+// file. An error is a directory the check cannot resolve.
+func nestedGit(exec execFn, dir string) (kind, gitDir string, hasConfig bool, err error) {
+	out, err := exec("sh", "-c", nestedGitScript, "sh", dir)
+	if err != nil {
+		return "", "", false, err
+	}
+	if out.ExitCode != 0 {
+		return "", "", false, fmt.Errorf("exit status %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
+	}
+	lines := strings.Split(strings.TrimRight(string(out.Stdout), "\n"), "\n")
+	if len(lines) < 2 {
+		return "", "", false, fmt.Errorf("unexpected output %q", out.Stdout)
+	}
+	return lines[0], lines[1], len(lines) == 3, nil
+}
+
+// nestedDirs lists the directories below the work tree dir that git
+// enters as nested repositories: the gitlinks of its index (submodules),
+// and the untracked entries ls-files shows with a trailing slash, which
+// are the nested repositories. It does not pass --directory, which
+// would show an untracked directory whole and hide a nested repository
+// inside it, and git add -A enters that one.
+func nestedDirs(exec execFn, dir string) ([]string, string) {
+	index, err := exec("git", "-C", dir, "ls-files", "-s", "-z")
+	if err != nil || index.ExitCode != 0 {
+		return nil, "the submodules of " + dir + " could not be listed"
+	}
+	var out []string
+	for _, e := range bytes.Split(index.Stdout, []byte{0}) {
+		meta, path, ok := strings.Cut(string(e), "\t")
+		if ok && strings.HasPrefix(meta, "160000 ") {
+			out = append(out, filepath.Join(dir, path))
+		}
+	}
+	untracked, err := exec("git", "-C", dir, "ls-files", "-o", "--exclude-standard", "-z")
+	if err != nil || untracked.ExitCode != 0 {
+		return nil, "the untracked nested repositories of " + dir + " could not be listed"
+	}
+	for _, e := range bytes.Split(untracked.Stdout, []byte{0}) {
+		if s := string(e); strings.HasSuffix(s, "/") {
+			out = append(out, filepath.Join(dir, s))
+		}
+	}
+	return out, ""
+}
+
+// nestedKey walks the nested repositories below the work tree top (in
+// the workspace's namespace), breadth first: each one git enters, and
+// the ones below it in turn. It returns why one of their configurations
+// (with what each includes, read as submoduleConfigs reads a submodule's)
+// names a program or the walk passes its bounds, or "" when none does.
+func nestedKey(exec execFn, top string) string {
+	type nest struct {
+		dir   string
+		depth int
+	}
+	queue := []nest{{top, 0}}
+	found := 0
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		kids, why := nestedDirs(exec, n.dir)
+		if why != "" {
+			return why
+		}
+		found += len(kids)
+		if found > nestedMaxRepos {
+			return fmt.Sprintf("there are more than %d nested repositories, past what the check reads", nestedMaxRepos)
+		}
+		for _, k := range kids {
+			if n.depth+1 > nestedMaxDepth {
+				return fmt.Sprintf("the nested repository %s is deeper than %d levels, past what the check reads", k, nestedMaxDepth)
+			}
+			kind, gitDir, hasConfig, err := nestedGit(exec, k)
+			if err != nil {
+				return fmt.Sprintf("the nested repository %s could not be read: %v", k, err)
+			}
+			if hasConfig {
+				cfg := filepath.Join(gitDir, "config")
+				out, err := configOf(exec, gitDir, cfg)
+				if err != nil {
+					return fmt.Sprintf("the config of the nested repository %s could not be read: %v", k, err)
+				}
+				if why := configWhy(out); why != "" {
+					return fmt.Sprintf("%s (set in %s)", why, cfg)
+				}
+			}
+			if kind != "none" {
+				queue = append(queue, nest{k, n.depth + 1})
 			}
 		}
 	}
