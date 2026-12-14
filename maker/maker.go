@@ -12,6 +12,11 @@
 // digits, '.', '_' and '-', and not "." or "..". A call whose id fails claims
 // no subjects, and its run refuses it before the maker sees it.
 //
+// A fetch's dir is clean: "" and "." are the location itself, and any other
+// must hold no control character or newline, be local to the location, and be
+// filepath.Clean of itself. A dir that fails is refused before the maker sees
+// it, as a bad id is.
+//
 // The offering does not serialise calls on one place: fetch declares no call
 // resource, so an executor may run two calls on one place at once. A Maker
 // must serialise its own calls on one place, or the harness must not issue
@@ -29,8 +34,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"unicode"
 
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -104,6 +111,9 @@ func fetchTool(m workspace.Maker) agenttool.Tool {
 		"Bring an ecosystem's dependencies into the place through the maker's own configuration. The request names only the ecosystem, the directory and the packages to add; the maker decides what runs and where it reaches.",
 		func(ctx context.Context, a FetchArgs) (agenttool.Result, error) {
 			if err := needID(a.ID); err != nil {
+				return failed(err, nil)
+			}
+			if err := checkDir(a.Dir); err != nil {
 				return failed(err, nil)
 			}
 			req := a.request()
@@ -206,7 +216,9 @@ func (a MakeArgs) request() workspace.MakeRequest {
 // FetchArgs are fetch's arguments: the place's id and FetchRequest's fields.
 // The id is the harness's, not the model's: the harness removes "id" from
 // the schema the model is given and sets it to the session's own place (see
-// the package doc). A call's id is checked as every place tool's is (needID).
+// the package doc). A call's id is checked as every place tool's is (needID),
+// and its dir must be clean (checkDir): "x/../secret", "./secret", "secret/"
+// and a dir with a newline are refused.
 type FetchArgs struct {
 	ID        string   `json:"id" desc:"The place's id, as make gave it"`
 	Ecosystem string   `json:"ecosystem" desc:"The ecosystem, from the maker's config"`
@@ -410,11 +422,32 @@ func placeFacts(a PlaceArgs) agenttool.Facts {
 	return agenttool.Facts{Calls: []agenttool.FactCall{subject("place:" + a.ID)}}
 }
 
+// checkDir refuses a fetch's dir that is not clean. "" and "." are the
+// location itself. Any other must hold no control character and no newline,
+// must be local to the location, and must be filepath.Clean of itself, so
+// "x/../secret", "./secret" and "secret/" are refused.
+func checkDir(dir string) error {
+	if dir == "" || dir == "." {
+		return nil
+	}
+	if strings.IndexFunc(dir, unicode.IsControl) >= 0 {
+		return fmt.Errorf("dir %q holds a control character or a newline", dir)
+	}
+	if !filepath.IsLocal(dir) {
+		return fmt.Errorf("dir %q is not local to the location", dir)
+	}
+	if clean := filepath.Clean(dir); clean != dir {
+		return fmt.Errorf("dir %q is not clean; write it as %q", dir, clean)
+	}
+	return nil
+}
+
 // fetchFacts claims a fetch as the place it names, place:<id>, and the
 // ecosystem, the directory and each package it adds. A call whose id fails
-// needID names nothing the policy can decide on.
+// needID, or whose dir fails checkDir, names nothing the policy can decide
+// on.
 func fetchFacts(a FetchArgs) agenttool.Facts {
-	if needID(a.ID) != nil {
+	if needID(a.ID) != nil || checkDir(a.Dir) != nil {
 		return noSubjects()
 	}
 	dir := a.Dir

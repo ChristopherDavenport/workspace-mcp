@@ -97,6 +97,11 @@ is non-empty, at most 128 bytes, made only of letters, digits, `.`, `_` and
 `-`, and not `.` or `..`. A call whose id fails claims nothing, and its run
 refuses it before the maker sees it.
 
+A `fetch`'s `dir` must be clean: `""` and `.` are the location itself, and any
+other must be local, hold no control character or newline, and be what
+`filepath.Clean` gives it. `x/../secret`, `./secret` and `secret/` are refused,
+and so is a dir with a newline in it, before the maker sees them.
+
 ## Packages
 
 - `tools`: the standard tools.

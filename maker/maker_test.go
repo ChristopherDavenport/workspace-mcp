@@ -551,3 +551,47 @@ func TestAPlaceIDIsChecked(t *testing.T) {
 		}
 	}
 }
+
+// A fetch's dir is clean over either transport: "" and "." are the location
+// itself. Any other dir that is not filepath.Clean of itself, is not local,
+// or holds a control character or a newline is refused before the maker is
+// called, and its call claims no subject.
+func TestAFetchDirIsClean(t *testing.T) {
+	ctx := context.Background()
+	for _, tr := range transports {
+		for _, c := range []struct {
+			dir  string
+			want bool
+		}{
+			{"", true}, {".", true}, {"secret", true}, {"a/b", true},
+			{"x/../secret", false}, {"./secret", false}, {"secret/", false}, {"a//b", false},
+			{"a/./b", false}, {"../up", false}, {"/abs", false},
+			{"a\nb", false}, {"a\tb", false}, {"a\x00b", false},
+		} {
+			t.Run(fmt.Sprintf("%s/%q", tr.name, c.dir), func(t *testing.T) {
+				f := &fake{}
+				m := tr.open(t, maker.Set(f))
+				_, err := m.Fetch(ctx, "p1", workspace.FetchRequest{Ecosystem: "go", Dir: c.dir})
+				if (err == nil) != c.want {
+					t.Errorf("error %v, want the dir accepted: %v", err, c.want)
+				}
+				if (len(f.names) == 1) != c.want {
+					t.Errorf("the maker was called %v, want %v", f.names, c.want)
+				}
+				args, _ := json.Marshal(map[string]string{"id": "p1", "ecosystem": "go", "dir": c.dir})
+				x, err := connect.InProcess(testEnv(t), maker.Set(&fake{}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { x.Close() })
+				facts, err := x.Facts(ctx, connect.Call{Tool: "fetch", Call: agenttool.Call{Args: args}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (len(facts.Calls) > 0) != c.want {
+					t.Errorf("facts claim %d subjects, want %v", len(facts.Calls), c.want)
+				}
+			})
+		}
+	}
+}
