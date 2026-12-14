@@ -225,10 +225,12 @@ func checkoutConfigKey(ctx context.Context, f *Files, rel string) (string, error
 	if out, err := f.Workspace().Exec(ctx, workspace.Command{Args: []string{"sh", "-c", modulesScript, "sh", gitDir}, Env: append(gitEnv(), "CDPATH=", "LC_ALL=C")}); err != nil || out.ExitCode != 0 || len(bytes.TrimSpace(out.Stdout)) > 0 {
 		return "the worktree's submodules are not read", nil
 	}
-	if why, _ := nestedRepoWhy(gitExec(ctx, f, rel), filepath.Join(f.Dir(), rel)); why != "" {
+	// checkoutConfigKey has no strict value of its own, so the nested
+	// repositories below the worktree are read strictly.
+	if why, _ := nestedRepoWhy(gitExec(ctx, f, rel), filepath.Join(f.Dir(), rel), true); why != "" {
 		return why, nil
 	}
-	if why := nestedKey(gitExec(ctx, f, rel), filepath.Join(f.Dir(), rel)); why != "" {
+	if why := nestedKey(gitExec(ctx, f, rel), filepath.Join(f.Dir(), rel), true); why != "" {
 		return why, nil
 	}
 	return "", nil

@@ -63,7 +63,8 @@ const (
 //
 // strict adds the keys that the auto-allow environment switches off
 // (core.fsmonitor, hooksPath, sshCommand, pager and the gpg programs),
-// for a line that will not run with it.
+// for a line that will not run with it. It applies to the nested
+// repositories and submodules' configurations too.
 //
 // The user's own system and global configuration is trusted: it is
 // theirs, and a git-lfs filter there is no hostile repository's.
@@ -128,7 +129,7 @@ func execConfigKey(ctx context.Context, f *Files, dir string, strict bool) (key 
 		}
 		// A submodule's config is read when git descends into it.
 		if len(lines) >= 1 {
-			if why := submoduleConfigs(exec, lines[0]); why != "" {
+			if why := submoduleConfigs(exec, lines[0], strict); why != "" {
 				return why, nil
 			}
 		}
@@ -136,7 +137,7 @@ func execConfigKey(ctx context.Context, f *Files, dir string, strict bool) (key 
 		// whose git directory is not under the repository's, and
 		// untracked nested repositories git adds.
 		if len(lines) == 2 {
-			if why := nestedKey(exec, lines[1]); why != "" {
+			if why := nestedKey(exec, lines[1], strict); why != "" {
 				return why, nil
 			}
 		}
@@ -259,19 +260,22 @@ func repoElsewhere(exec execFn, dir, gitDir, top string) string {
 // reads under a git directory. More than this withholds the read.
 const modulesMaxConfigs = 200
 
-// modulesScript lists the regular files called config under
-// $1/modules, links not followed, in byte order. It lists one more than
+// modulesScript lists the regular files and the symbolic links called
+// config under $1/modules, in byte order. A link is listed, not followed
+// by the script: git reads a config through a link as it reads the file
+// the link names, so configOf reads it too. It lists one more than
 // modulesMaxConfigs, so that a longer list is seen as one and withheld,
 // not cut short.
 const modulesScript = `[ -d "$1/modules" ] || exit 0
-find "$1/modules" -type f -name config 2>/dev/null | sort | head -n 201`
+find "$1/modules" \( -type f -o -type l \) -name config 2>/dev/null | sort | head -n 201`
 
 // submoduleConfigs reads the config of every submodule under the git
 // directory's modules/ and returns the first thing in one that runs a
-// program. They are the repository's own, and hostile ones are
-// possible: a submodule's config is as writable as the repository's.
-// More than modulesMaxConfigs of them is a reason too.
-func submoduleConfigs(exec execFn, gitDir string) string {
+// program, as configWhy reads it under the caller's strict. They are the
+// repository's own, and hostile ones are possible: a submodule's config is
+// as writable as the repository's. More than modulesMaxConfigs of them is
+// a reason too.
+func submoduleConfigs(exec execFn, gitDir string, strict bool) string {
 	out, err := exec("sh", "-c", modulesScript, "sh", gitDir)
 	if err != nil || out.ExitCode != 0 {
 		return "the submodules' configs under " + gitDir + " could not be listed"
@@ -290,7 +294,7 @@ func submoduleConfigs(exec execFn, gitDir string) string {
 		if err != nil {
 			return "a submodule's config " + f + " could not be read: " + err.Error()
 		}
-		if why := configWhy(cfg); why != "" {
+		if why := configWhy(cfg, strict); why != "" {
 			return fmt.Sprintf("%s (set in %s)", why, f)
 		}
 	}
@@ -314,17 +318,17 @@ func configOf(exec execFn, gitDir, cfg string) ([]byte, error) {
 
 // configWhy says what in a nested repository's configuration (cfg, the
 // output of configOf) names a program or moves the work tree, as badKey
-// reads it under strict, or returns "". core.bare and core.worktree are
-// left out: git sets both in a submodule's configuration, which keeps
-// its work tree elsewhere.
-func configWhy(cfg []byte) string {
+// reads it under the caller's strict, or returns "". core.bare and
+// core.worktree are left out: git sets both in a submodule's
+// configuration, which keeps its work tree elsewhere.
+func configWhy(cfg []byte, strict bool) string {
 	for _, kv := range bytes.Split(cfg, []byte{0}) {
 		k, v, _ := strings.Cut(string(kv), "\n")
 		lk := strings.ToLower(k)
 		if strings.HasPrefix(lk, "core.bare") || lk == "core.worktree" {
 			continue
 		}
-		if why := badKey(k, v, true); why != "" {
+		if why := badKey(k, v, strict); why != "" {
 			return why
 		}
 	}
@@ -364,9 +368,10 @@ func nestedDirs(exec execFn, dir string) ([]string, string) {
 // nestedKey walks the nested repositories below the work tree top (in
 // the workspace's namespace), breadth first: each one git enters, and
 // the ones below it in turn. It returns why one of their configurations
-// (with what each includes, read as submoduleConfigs reads a submodule's)
-// names a program or the walk passes its bounds, or "" when none does.
-func nestedKey(exec execFn, top string) string {
+// (with what each includes, read as submoduleConfigs reads a submodule's,
+// under the caller's strict) names a program or the walk passes its
+// bounds, or "" when none does.
+func nestedKey(exec execFn, top string, strict bool) string {
 	type nest struct {
 		dir   string
 		depth int
@@ -388,7 +393,7 @@ func nestedKey(exec execFn, top string) string {
 			if n.depth+1 > nestedMaxDepth {
 				return fmt.Sprintf("the nested repository %s is deeper than %d levels, past what the check reads", k, nestedMaxDepth)
 			}
-			why, isRepo := nestedRepoWhy(exec, k)
+			why, isRepo := nestedRepoWhy(exec, k, strict)
 			if why != "" {
 				return why
 			}
@@ -407,8 +412,9 @@ var gitClean = []string{"env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GI
 
 // nestedRepoWhy asks git itself about the repository it finds at k, so
 // that the check reads what git reads: the gitfile, commondir, includes
-// and the work tree. isRepo is false for a directory with no .git.
-func nestedRepoWhy(exec execFn, k string) (string, bool) {
+// and the work tree. Its configuration is read under the caller's strict.
+// isRepo is false for a directory with no .git.
+func nestedRepoWhy(exec execFn, k string, strict bool) (string, bool) {
 	git := func(args ...string) (string, bool) {
 		out, err := exec(append(append(append([]string{}, gitClean...), "git", "-C", k), args...)...)
 		if err != nil || out.ExitCode != 0 {
@@ -436,7 +442,7 @@ func nestedRepoWhy(exec execFn, k string) (string, bool) {
 		if sc := fields[i]; sc == "system" || sc == "global" || sc == "command" {
 			continue
 		}
-		if why := configWhy([]byte(fields[i+2])); why != "" {
+		if why := configWhy([]byte(fields[i+2]), strict); why != "" {
 			return why + " (set in " + fields[i+1] + ")", false
 		}
 	}
