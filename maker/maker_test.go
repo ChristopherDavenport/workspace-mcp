@@ -122,17 +122,30 @@ func testEnv(t *testing.T) toolset.Env {
 // inProcess is connect.Maker over connect.InProcess: no wire.
 func inProcess(t *testing.T, set toolset.Builder) workspace.Maker {
 	t.Helper()
+	return connect.Maker(inProcessExecutor(t, set))
+}
+
+// inProcessExecutor is the executor of the set in process, which a call
+// with raw arguments goes through.
+func inProcessExecutor(t *testing.T, set toolset.Builder) connect.Executor {
+	t.Helper()
 	x, err := connect.InProcess(testEnv(t), set)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { x.Close() })
-	return connect.Maker(x)
+	return x
 }
 
 // overMCP is connect.Maker over a real MCP server: offer.NewServer serving
 // the set, and connect.Connect over an in-memory transport.
 func overMCP(t *testing.T, set toolset.Builder) workspace.Maker {
+	t.Helper()
+	return connect.Maker(overMCPExecutor(t, set))
+}
+
+// overMCPExecutor is the executor of the set over that same MCP server.
+func overMCPExecutor(t *testing.T, set toolset.Builder) connect.Executor {
 	t.Helper()
 	ctx := context.Background()
 	srv, err := offer.NewServer(offer.ServeOptions{Name: "maker-test", Version: "test"}, testEnv(t), set)
@@ -151,7 +164,7 @@ func overMCP(t *testing.T, set toolset.Builder) workspace.Maker {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { r.Close() })
-	return connect.Maker(r)
+	return r
 }
 
 // transports are the two ways a client reaches the offering, which must
@@ -162,6 +175,16 @@ var transports = []struct {
 }{
 	{"in-process", inProcess},
 	{"over-mcp", overMCP},
+}
+
+// executors are the same two ways as executors, for a call whose raw
+// arguments the typed methods cannot send.
+var executors = []struct {
+	name string
+	open func(*testing.T, toolset.Builder) connect.Executor
+}{
+	{"in-process", inProcessExecutor},
+	{"over-mcp", overMCPExecutor},
 }
 
 // wrap is a method's two results as one pair, so a case can name any of
@@ -675,5 +698,127 @@ func TestACancelledCallReachesTheMaker(t *testing.T) {
 				t.Fatal("the maker's context was not cancelled within 5 s of the client's cancel")
 			}
 		})
+	}
+}
+
+// The argument guard, over either transport. A key that is another case of
+// a field is refused and the maker is not called. Over MCP the server's
+// schema check runs first, so a call with "ID" and no "id" is refused for
+// the missing "id" before the guard sees it; either refusal is accepted.
+// An unknown key never reaches the maker: the call runs with the known
+// fields alone, and the FetchRequest it gets has no field for hosts,
+// commands or env, so the maker is called with the known fields only.
+func TestTheArgumentGuard(t *testing.T) {
+	ctx := context.Background()
+	for _, ex := range executors {
+		for _, c := range []struct {
+			name    string
+			args    string
+			refused bool
+			why     []string // one of these must be in a refusal's text
+			seen    any
+		}{
+			{"ID in another case", `{"ID":"p1","ecosystem":"go"}`, true, []string{"another case", `missing properties: ["id"]`}, nil},
+			{"id given twice", `{"id":"p1","ID":"p2","ecosystem":"go"}`, true, []string{"another case"}, nil},
+			{"Dir in another case", `{"id":"p1","ecosystem":"go","Dir":"svc"}`, true, []string{"another case"}, nil},
+			{"ADD in another case", `{"id":"p1","ecosystem":"go","ADD":["github.com/x/y"]}`, true, []string{"another case"}, nil},
+			{"unknown keys", `{"id":"p1","ecosystem":"go","hosts":["evil.example"],"commands":["curl x"],"env":{"A":"b"}}`, false, nil,
+				fetchArgs{"p1", workspace.FetchRequest{Ecosystem: "go"}}},
+		} {
+			t.Run(ex.name+"/"+c.name, func(t *testing.T) {
+				f := &fake{}
+				x := ex.open(t, maker.Set(f))
+				_, err := x.Call(ctx, connect.Call{Tool: "fetch", Call: agenttool.Call{Args: json.RawMessage(c.args)}})
+				if c.refused {
+					ok := false
+					for _, w := range c.why {
+						ok = ok || (err != nil && strings.Contains(err.Error(), w))
+					}
+					if !ok {
+						t.Errorf("error %v, want the key refused (one of %q)", err, c.why)
+					}
+					if len(f.names) != 0 {
+						t.Errorf("the maker was called: %v", f.names)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("error %v", err)
+				}
+				if !slices.Equal(f.names, []string{"fetch"}) || !reflect.DeepEqual(f.last, c.seen) {
+					t.Errorf("the maker was called %v with\n got %#v\nwant %#v", f.names, f.last, c.seen)
+				}
+			})
+		}
+	}
+}
+
+// awaitTask waits for task to end, bounded, and returns its state.
+func awaitTask(t *testing.T, task agenttool.Task) agenttool.TaskState {
+	t.Helper()
+	select {
+	case <-task.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the task did not end")
+	}
+	st, err := task.State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// The task path: under a task store, fetch and return start as tasks, and
+// each ends with the maker's result. A return that gives a partial beside its
+// error ends completed, with the error's text as its result and the record
+// carrying the partial beside it.
+func TestTheTaskPath(t *testing.T) {
+	ctx := context.Background()
+	f := &fake{
+		fetch: func(context.Context, string, workspace.FetchRequest) (workspace.FetchResult, error) {
+			return workspace.FetchResult{Ran: true, Output: "ok", Files: []string{"go.sum"}}, nil
+		},
+		ret: func(context.Context, string) (workspace.Returned, error) {
+			return partialReturn(), errors.New("repository \"tools\" did not land: merge refused")
+		},
+	}
+	x := inProcessExecutor(t, maker.Set(f))
+	tctx := agenttool.ContextWithTasks(ctx, &agenttool.LocalTasks{})
+
+	res, err := x.Call(tctx, connect.Call{Tool: "fetch", Call: agenttool.Call{Args: json.RawMessage(`{"id":"p1","ecosystem":"go","add":["github.com/x/y"]}`)}})
+	if err != nil || res.Task == nil || !strings.Contains(res.Output.Text, "running as task "+res.Task.ID()) {
+		t.Fatalf("fetch immediate %+v, error %v", res, err)
+	}
+	st := awaitTask(t, res.Task)
+	if st.Status != agenttool.TaskCompleted || st.Result == nil || !strings.Contains(st.Result.Output.Text, `"ran":true`) {
+		t.Fatalf("fetch end %+v", st)
+	}
+
+	res, err = x.Call(tctx, connect.Call{Tool: "return", Call: agenttool.Call{Args: json.RawMessage(`{"id":"p1"}`)}})
+	if err != nil || res.Task == nil || !strings.Contains(res.Output.Text, "running as task "+res.Task.ID()) {
+		t.Fatalf("return immediate %+v, error %v", res, err)
+	}
+	st = awaitTask(t, res.Task)
+	if st.Status != agenttool.TaskCompleted || st.Result == nil {
+		t.Fatalf("return end %+v", st)
+	}
+	if want := `Error: repository "tools" did not land: merge refused`; st.Result.Output.Text != want {
+		t.Errorf("return result %q, want %q", st.Result.Output.Text, want)
+	}
+	rec, err := agenttool.RecordOf(st.Result.Details)
+	if err != nil || rec == nil || rec.NS != maker.RecordNS {
+		t.Fatalf("return record %+v, error %v", rec, err)
+	}
+	var got struct {
+		Partial workspace.Returned `json:"partial"`
+	}
+	if err := json.Unmarshal(rec.Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Partial, partialReturn()) {
+		t.Errorf("partial\n got %#v\nwant %#v", got.Partial, partialReturn())
+	}
+	if !slices.Equal(f.names, []string{"fetch", "return"}) {
+		t.Errorf("methods called %v", f.names)
 	}
 }
