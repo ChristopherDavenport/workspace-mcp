@@ -531,7 +531,10 @@ func (p *processes) start(ctx context.Context, in ProcessArgs) (agenttool.Result
 		p.mu.Unlock()
 		return agenttool.Result{}, err
 	}
+	// Under r.mu: the tool's close reads it, and r is in byID already.
+	r.mu.Lock()
 	r.p = proc
+	r.mu.Unlock()
 	proc.Stdin().Close()
 	// The call's row shows it running until the ended record, which the
 	// goroutine below writes however it ends.
@@ -902,16 +905,20 @@ func (p *processes) close() error {
 	}
 	p.mu.Unlock()
 	for _, r := range all {
-		if r.p == nil {
+		// A start still under way sets r.p under r.mu; one not started yet
+		// is ended by p.cancel below.
+		r.mu.Lock()
+		running := r.p
+		if running == nil {
+			r.mu.Unlock()
 			continue
 		}
-		r.mu.Lock()
 		r.stopped = true
 		if r.endReason == "" {
 			r.endReason = "session closed"
 		}
 		r.mu.Unlock()
-		r.p.Close()
+		running.Close()
 		// Its output drained and its status read, so a list after the
 		// close says it ended; a wire that never says so is let go, its
 		// record ended here.
