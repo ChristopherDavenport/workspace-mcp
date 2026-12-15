@@ -62,8 +62,10 @@ func (s *Server) newSession() *session {
 // makePlace is the make tool: the server's request with the mode and
 // persistence the call chose, which the server must allow. It makes the
 // place, starts the place's offering in it, connects and checks its tools,
-// and answers the place and its statement. A failure after the place is made
-// abandons it, except a found persistent place, which is only let go.
+// and answers the place, found (true when the place is the location's running
+// persistent place, not one this make made) and its statement. A failure after
+// the place is made abandons it, except a found persistent place, which is only
+// let go.
 func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, error) {
 	if err := s.srv.beginMake(); err != nil {
 		return failed(err, nil)
@@ -163,9 +165,9 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 	// that cannot be read now is not cached: the place resource reads it again.
 	st, err := s.statement(ctx)
 	if err != nil {
-		return done(map[string]any{"made": made}, nil)
+		return done(map[string]any{"made": made, "found": found}, nil)
 	}
-	return done(map[string]any{"made": made, "place": st}, nil)
+	return done(map[string]any{"made": made, "found": found, "place": st}, nil)
 }
 
 // start runs the place's offering in the made place, connects to it, checks

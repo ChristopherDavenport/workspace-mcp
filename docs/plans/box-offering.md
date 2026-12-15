@@ -76,7 +76,10 @@ the arguments as they are, and the place's offering checks the stamp.
   location's running place (`Options.Persistent`) and takes it if it is
   free. Then it starts the place's offering (`Options.ExecArgv` of
   `Options.Offer`), connects, checks the tools, and answers the place
-  statement and the `Made`. A second `make` in a session is refused.
+  statement, the `Made` and `found`. `found` is true when make took the
+  location's running persistent place (which keeps the image, mode and
+  network it was made with) rather than making one. A second `make` in a
+  session is refused.
 - `return`: lands the work (clone: `workspace/<id>/<branch>` branches; rw:
   a fast-forward of the start branch where it can). It runs as a task and
   answers `Returned`. The place's offering is closed first.

@@ -71,7 +71,7 @@ func (s *session) lifecycle() toolset.Builder {
 
 func (s *session) makeTool() agenttool.Tool {
 	return tool(toolMake,
-		"Make the session's place, the place the agent works in, over the location this server serves. By default (mode clone) it is an isolated place holding clones of the repositories, and its work comes back as git objects; mode rw writes the person's own tree in place. It answers the place's id, what it holds and the place statement. A session makes one place: a second make is refused.",
+		"Make the session's place, the place the agent works in, over the location this server serves. By default (mode clone) it is an isolated place holding clones of the repositories, and its work comes back as git objects; mode rw writes the person's own tree in place. It answers the place's id, what it holds, found (true when make took the location's running persistent place rather than making one) and the place statement. A session makes one place: a second make is refused.",
 		func(ctx context.Context, a makeArgs) (agenttool.Result, error) {
 			return s.makePlace(ctx, a)
 		},

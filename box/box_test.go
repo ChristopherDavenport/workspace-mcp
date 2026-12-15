@@ -438,6 +438,57 @@ func TestASessionsEndReturnsItsPlace(t *testing.T) {
 	}
 }
 
+// TestMakeAnswersWhetherItFoundThePlace checks that make always answers found:
+// true only when the location's running persistent place was taken, and that
+// a make which found one makes nothing.
+func TestMakeAnswersWhetherItFoundThePlace(t *testing.T) {
+	running := func(context.Context, string) (workspace.Made, bool, error) {
+		return workspace.Made{ID: "running-place", Workdir: "/work/repo", Place: fakePlace(), Persistent: true}, true, nil
+	}
+	none := func(context.Context, string) (workspace.Made, bool, error) { return workspace.Made{}, false, nil }
+	for _, tc := range []struct {
+		name       string
+		args       string
+		persistent func(context.Context, string) (workspace.Made, bool, error)
+		wantFound  bool
+		wantMakes  int
+	}{
+		{name: "a plain make makes its place", args: `{}`, persistent: nil, wantFound: false, wantMakes: 1},
+		{name: "a persistent make with none running makes one", args: `{"persistent":true}`, persistent: none, wantFound: false, wantMakes: 1},
+		{name: "a persistent make with a running place finds it", args: `{"persistent":true}`, persistent: running, wantFound: true, wantMakes: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newFakeMaker(t)
+			o := testOptions(m)
+			o.Allow.Persistent = true
+			o.Persistent = tc.persistent
+			r := client(t, newBox(t, o))
+			res, err := run(t, r, toolMake, tc.args)
+			if err != nil {
+				t.Fatalf("make: %v", err)
+			}
+			var ans map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(tools.Text(res)), &ans); err != nil {
+				t.Fatalf("make answered %q: %v", tools.Text(res), err)
+			}
+			raw, ok := ans["found"]
+			if !ok {
+				t.Fatalf("make answered %q with no found member", tools.Text(res))
+			}
+			var found bool
+			if err := json.Unmarshal(raw, &found); err != nil {
+				t.Fatalf("found = %s: %v", raw, err)
+			}
+			if found != tc.wantFound {
+				t.Errorf("found = %v; want %v", found, tc.wantFound)
+			}
+			if made, _, _ := m.recorded(); len(made) != tc.wantMakes {
+				t.Errorf("the maker made %v; want %d makes", made, tc.wantMakes)
+			}
+		})
+	}
+}
+
 func TestAPersistentPlaceIsLeftAndItsHoldReleased(t *testing.T) {
 	m := newFakeMaker(t)
 	o := testOptions(m)

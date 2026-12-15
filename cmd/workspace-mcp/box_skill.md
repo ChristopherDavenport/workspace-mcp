@@ -20,7 +20,9 @@ isolation, its network and its toolchains.
      comes back as git objects.
    - `rw`: the person's own tree, written in place. Only if the server allows it.
    - `persistent` (a flag, not a mode): keeps the place after the session.
-     Only if the server allows it.
+     Only if the server allows it. Its answer's `found` is true when make
+     took the location's running persistent place (which keeps the image,
+     mode and network it was made with) rather than making one.
 
 Until `make` succeeds, every other tool fails with "no place: call make
 first". A session makes one place.
