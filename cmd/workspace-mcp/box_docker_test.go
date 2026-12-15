@@ -161,11 +161,12 @@ func TestDockerBox(t *testing.T) {
 // checks that make answers the place's network (allow, example.com), that fetch
 // brings the module into the place, that the place builds offline with it, and
 // that the place reaches the allowed host and not another. It returns the place
-// at the end.
+// at the end. Its image needs sh, git and go; the network step needs curl too,
+// and is skipped without it.
 func TestDockerBoxFetch(t *testing.T) {
 	image := os.Getenv("AGENTWORKSPACE_CHECKOUT_IMAGE")
 	if image == "" {
-		t.Skip("AGENTWORKSPACE_CHECKOUT_IMAGE is unset: name an image with sh and git to run it")
+		t.Skip("AGENTWORKSPACE_CHECKOUT_IMAGE is unset: name an image with sh, git and go to run it")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -331,8 +332,8 @@ func TestDockerBoxFetch(t *testing.T) {
 		}
 		refused := bash("curl -sS -o /dev/null -w '%{http_code}' --max-time 30 https://example.org 2>&1 || true")
 		t.Logf("https://example.org (not allowed): %s", refused)
-		if strings.Contains(refused, "200") {
-			t.Errorf("a host not allowed answered 200: %s", refused)
+		if !strings.Contains(refused, "403") {
+			t.Errorf("the proxy did not refuse a host not allowed with 403: %s", refused)
 		}
 	}
 

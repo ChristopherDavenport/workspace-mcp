@@ -8,7 +8,7 @@ versions may break the API.
 ## Unreleased
 
 - Added: the box's `make` answers `found`, true when it took the location's running persistent place rather than making one.
-- Added: `workspace-mcp box` takes `network` in its config: `internet` is `off` (the default, no route out), `allow` (the hosts in `allow`) or `on` (any host), and a place with a network reaches out through an egress proxy, and a bad host is refused at start. The box's ecosystems are the shipped ones and those the `--dir` project is, detected at start and named in each `make`; `fetch` brings their dependencies through the fetch proxy, which is always set.
+- Added: `workspace-mcp box` takes `network` in its config: `internet` is `off` (the default, no route out), `allow` (the hosts in `allow`) or `on` (any public host, on ports 80 and 443), and a place with a network reaches out through an egress proxy; a bad host is refused at start. The box's ecosystems are the shipped ones and those the `--dir` project is, detected at start and named in each `make`; `fetch` brings their dependencies through the fetch proxy, which is always set.
 - Added: the hidden `workspace-mcp box egress`, the egress proxy a place's sidecar runs (`container.ProxyMain`).
 
 ## v0.0.4 - 2026-12-15
