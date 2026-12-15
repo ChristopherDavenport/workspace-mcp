@@ -3,7 +3,6 @@ package box
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,8 +31,16 @@ type fakeMaker struct {
 	mu        sync.Mutex
 	reqs      []workspace.MakeRequest
 	made      []string
+	fetched   []fetchCall
 	returned  []string
 	abandoned []string
+}
+
+// fetchCall is one call of the fake maker's Fetch: the place it was given and
+// the request.
+type fetchCall struct {
+	id  string
+	req workspace.FetchRequest
 }
 
 // newFakeMaker is a fake maker over a fresh directory, with its place's
@@ -68,8 +75,22 @@ func (m *fakeMaker) Make(_ context.Context, req workspace.MakeRequest) (workspac
 	return workspace.Made{ID: id, Workdir: m.dir, Place: fakePlace(), Persistent: req.Persistent}, nil
 }
 
-func (m *fakeMaker) Fetch(context.Context, string, workspace.FetchRequest) (workspace.FetchResult, error) {
-	return workspace.FetchResult{}, errors.New("the fake maker does not fetch")
+// fakeFetchOutput is the output the fake maker's Fetch answers, so a test can
+// tell the answer came from it.
+const fakeFetchOutput = "fetched by the fake maker"
+
+func (m *fakeMaker) Fetch(_ context.Context, id string, req workspace.FetchRequest) (workspace.FetchResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fetched = append(m.fetched, fetchCall{id: id, req: req})
+	return workspace.FetchResult{Ran: true, Output: fakeFetchOutput, Files: []string{"sub/out.txt"}}, nil
+}
+
+// fetches reads the fake maker's record of Fetch calls under its lock.
+func (m *fakeMaker) fetches() []fetchCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]fetchCall(nil), m.fetched...)
 }
 
 func (m *fakeMaker) Return(_ context.Context, id string) (workspace.Returned, error) {

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/ChristopherDavenport/agenttool"
@@ -201,10 +203,16 @@ func tool[A any](name, desc string, run func(context.Context, A) (agenttool.Resu
 }
 
 // decode reads raw arguments into A, refusing a key that is one of fields in
-// another case (exactKeys). It is maker's decode.
+// another case (exactKeys) and a key no field names (unnamedKeys). It is
+// maker's decode, with the second refusal added: an argument the tool does
+// not take, such as an id the harness gives the place itself, is refused, not
+// dropped.
 func decode[A any](raw json.RawMessage, fields []string) (A, error) {
 	var a A
 	if err := exactKeys(raw, fields...); err != nil {
+		return a, err
+	}
+	if err := unnamedKeys(raw, fields); err != nil {
 		return a, err
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
@@ -232,6 +240,25 @@ func exactKeys(raw json.RawMessage, fields ...string) error {
 			if k != f && strings.EqualFold(k, f) {
 				return fmt.Errorf("argument %q is %q in another case; write it once, as %q", k, f, f)
 			}
+		}
+	}
+	return nil
+}
+
+// unnamedKeys refuses arguments with a key that none of fields names, the
+// first such key in order. The decoder would drop it, and a call's id is the
+// session's own place, never the model's, so a call that names one is refused.
+func unnamedKeys(raw json.RawMessage, fields []string) error {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil
+	}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		if !slices.Contains(fields, k) {
+			return fmt.Errorf("argument %q is not one this tool takes", k)
 		}
 	}
 	return nil

@@ -102,12 +102,12 @@ func NewServer(o Options) (*Server, error) {
 }
 
 // Connect serves one session over t, on an offering of its own: the
-// lifecycle tools, the relayed tools and the place statement, as the
+// lifecycle tools, fetch, the relayed tools and the place statement, as the
 // session's place stands. The session's place is settled when the session
 // ends. Server.Close waits for that.
 func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSession, error) {
 	sess := s.newSession()
-	sets := append([]toolset.Builder{sess.lifecycle()}, s.rel.builders(sess.l)...)
+	sets := append([]toolset.Builder{sess.lifecycle(), sess.fetchSet()}, s.rel.builders(sess.l)...)
 	srv, err := offer.NewServer(offer.ServeOptions{
 		Name: s.o.Name, Version: s.o.Version, Processes: true,
 		// Before a make the view has no workspace, and a client refuses an
