@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.2 - 2026-12-15
 
 - Dependencies: agentworkspace v0.0.16 (the place statement's types, `Maker`, `checkout`, `container` and `ecosystem`), with mcpworkspace and tunnel v0.0.16; agenttool v0.0.38, mcpclient and mcpserver v0.0.38 (a completed task keeps its work's error and record).
 - Added: package `maker`, the maker offering: `Set` serves an `agentworkspace.Maker`'s methods as the tools `make`, `fetch`, `return`, `abandon`, `discards`, `status` and `sweep` (set `workspace-mcp/maker`, version 1), with the requests checked before the maker sees them, and `connect.Maker`, the client that calls them by name over an executor, in process or over MCP. A partial result and the mode flag travel in an error's record. Under a task store a failed `fetch` or `return` ends its task completed with isError and its record, as a failed inline call does.
