@@ -8,7 +8,7 @@ versions may break the API.
 ## Unreleased
 
 - Added: offer.ServeOptions.Statement, a place statement read at each read of workspace:///place, for a place made after the server starts.
-- Added: package box, a made place as one MCP server (in progress): it relays the place offering's tools, their facts claims and tasks.
+- Added: package box, a made place as one MCP server: box.Server serves each session the lifecycle tools (make, return, abandon, status, discards, sweep; set workspace-mcp/place), the place offering's tools relayed into the place, its files and process methods, and the place statement; a session's place is returned when the session ends unless it is persistent.
 
 ## v0.0.2 - 2026-12-15
 
