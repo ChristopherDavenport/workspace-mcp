@@ -30,6 +30,7 @@ time from a shell, for a host that gives a model a shell but no MCP.
 
 ```
 workspace-mcp serve [--dir D] [--processes] [--max-read N] [--place F] [--observe]
+workspace-mcp box --config F [--dir D] [--max-read N] [--allow-rw] [--allow-persistent]
 workspace-mcp <tool> [flags]        read, write, edit, glob, grep, ls or bash
 workspace-mcp export-skill <dir>    write <dir>/workspace-mcp/SKILL.md
 workspace-mcp facts <tool> [flags]  what a call would touch
@@ -71,6 +72,61 @@ its context does: the command it runs is ended, and so are the processes it
 started. SIGKILL cannot be handled, so a host that sends SIGKILL leaves those
 processes running. A process that starts its own session (`setsid`) is outside
 the call's process group and survives the call's end.
+
+## The box
+
+`workspace-mcp box` serves a box over MCP on standard input and output. A
+box is a made place: each session makes one container over `--dir`, and
+the place's own `workspace-mcp serve` runs in it, so the tools act in the
+place and not on the machine. The place's work comes back to the person's
+repositories with `return`, as git branches.
+
+```
+workspace-mcp box --config F [--dir D] [--max-read N] [--allow-rw] [--allow-persistent]
+```
+
+`--config` is required and names the JSON file below. `--dir` is the
+location the places are made over, and defaults to the current directory.
+`--max-read` is as for `serve`. `--allow-rw` and `--allow-persistent` let a
+session's `make` choose mode `rw` or a persistent place; the config's
+`allow` does the same.
+
+The config is one JSON object, and an unknown field is refused:
+
+| Field | Meaning |
+| --- | --- |
+| `image` | the container image every place runs (required) |
+| `runtime` | `runsc`, `kata` or `runc`; empty is the maker's default, `runsc` |
+| `limits.cpus` | the CPUs each place asks for |
+| `limits.memory_bytes` | the memory each place asks for |
+| `limits.pids` | the process limit each place asks for |
+| `state_dir` | an absolute directory for the places' state |
+| `lock_dir` | the directory for the containers' locks |
+| `allow.rw` | a session's `make` may choose mode `rw` |
+| `allow.persistent` | a session's `make` may choose a persistent place |
+
+A session serves three tool sets. `workspace-mcp/place` holds `make`,
+`return`, `abandon`, `status`, `discards` and `sweep`. `workspace-mcp/fetch`
+holds `fetch`, for a place with no network. `workspace-mcp/standard` holds
+the standard tools, relayed into the place. The place's statement is the
+resource `workspace:///place`.
+
+A session ends by returning its place, unless the place is persistent; a
+persistent place keeps running and is released. `workspace-mcp box
+export-skill DIR` writes `DIR/workspace-mcp-box/SKILL.md`, the Agent Skill
+that teaches a client with no harness support to make, work and return.
+
+The place runs this very binary as its offering (mounted read-only at
+`/usr/local/bin/workspace-offer`), so it must run in the image: build it
+with `CGO_ENABLED=0` for the image's OS and architecture. A binary that
+cannot run there fails `make` at its connect. A `return` or `abandon`, and
+the return at a session's end, runs to the maker's end or to the return
+timeout (10 minutes): neither a cancel nor an interrupt cuts it short, so
+an interrupted server may take that long to exit.
+
+Not yet: network allow-lists and ecosystems, so a box has no network and
+`fetch` has no ecosystem to run until the config can name them; and serving
+over HTTP.
 
 ## The maker offering
 

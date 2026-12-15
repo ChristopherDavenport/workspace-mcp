@@ -1,0 +1,73 @@
+---
+name: workspace-mcp-box
+description: Work in an isolated container place over a directory through the workspace-mcp box MCP server: make the place, work with its tools, fetch dependencies, then return the work as git branches.
+---
+
+# workspace-mcp box
+
+The box is an MCP server. Each session owns one place: a container made over
+the directory the server was started with. The standard tools (read, write,
+edit, glob, grep, ls, bash and background) act inside the place, not on the
+machine. The resource `workspace:///place` says what the place is: its
+isolation, its network and its toolchains.
+
+## Start
+
+1. Optionally call `sweep`. It recovers or removes the places a crashed
+   session left behind. It works before `make`.
+2. Call `make`. Its `mode` is one of these:
+   - `clone` (the default): isolated clones of the repositories. Their work
+     comes back as git objects.
+   - `rw`: the person's own tree, written in place. Only if the server allows it.
+   - `persistent` (a flag, not a mode): keeps the place after the session.
+     Only if the server allows it.
+
+Until `make` succeeds, every other tool fails with "no place: call make
+first". A session makes one place.
+
+## Work
+
+Use the standard tools as you would on any machine. The place has no
+network, so bring in dependencies with `fetch`. Its arguments are:
+
+- `ecosystem`: the ecosystem, as the server's configuration names it.
+- `dir`: the directory the dependencies are added in, relative to the
+  location. Empty means the location itself.
+- `add`: the packages to add, as the ecosystem names them.
+
+`status` shows each repository's commit, branch, changed paths and commits
+past its start. `discards` lists the files changed outside the repositories,
+which a return drops.
+
+## Finish
+
+- `return` lands the work. For clone, it makes branches named
+  `workspace/<id>/<branch>` in the person's repositories. For rw, it
+  fast-forwards the branch the place started on, where it can.
+  `return` runs as a task. Its result comes when the task ends, and
+  says what landed, what was refused and what needs review.
+- `abandon` drops the work. What a return would keep for a terminal
+  repository is kept, and the result says where.
+- A session that ends with neither has its place returned for it, unless
+  the place is persistent.
+
+## Configure
+
+Give your MCP client this command for the server:
+
+```json
+{"command": "workspace-mcp", "args": ["box", "--config", "/path/box.json", "--dir", "/path/to/project"]}
+```
+
+`--dir` is the directory the places are made over. `--config` names a JSON
+file. The only required field is `image`, the container image every place
+runs. A minimal file:
+
+```json
+{"image": "example/toolchains:latest", "allow": {"rw": true}}
+```
+
+Other fields are `runtime` (runsc, kata or runc), `limits` (`cpus`,
+`memory_bytes`, `pids`), `state_dir`, `lock_dir`, and `allow` (`rw` and
+`persistent`). A session may choose `rw` or `persistent` only when the
+config or the command line allows it.

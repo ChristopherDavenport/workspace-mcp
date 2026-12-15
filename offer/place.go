@@ -11,6 +11,7 @@ package offer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -52,15 +53,50 @@ func (p placeStatement) add(srv *sdk.Server) {
 	if p.data == nil {
 		return
 	}
-	srv.AddResource(&sdk.Resource{
+	srv.AddResource(placeResource(), func(_ context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
+		return placeResult(req, p.data), nil
+	})
+}
+
+// addFunc serves the resource on srv, read through read at each read, for a
+// place made after the server starts (ServeOptions.Statement). A read that
+// read refuses fails with its error; a nil place is not made yet; and a place
+// that does not Validate is refused. The check is Validate alone: the place a
+// caller gives may carry observed members, which CheckMade would refuse.
+func addFunc(srv *sdk.Server, read func(ctx context.Context) (*workspace.Place, error)) {
+	srv.AddResource(placeResource(), func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
+		p, err := read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if p == nil {
+			return nil, errors.New("the place is not made yet")
+		}
+		if err := p.Validate(); err != nil {
+			return nil, fmt.Errorf("the place statement is refused: %w", err)
+		}
+		data, err := json.Marshal(p)
+		if err != nil {
+			return nil, fmt.Errorf("the place statement: %w", err)
+		}
+		return placeResult(req, data), nil
+	})
+}
+
+// placeResource is the resource workspace:///place is served as.
+func placeResource() *sdk.Resource {
+	return &sdk.Resource{
 		URI:         workspace.PlaceURI,
 		Name:        "place",
 		Title:       "The place the tools act in",
 		Description: "The place statement: where the workspace's tools act, each member with its source.",
 		MIMEType:    "application/json",
-	}, func(_ context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
-		return &sdk.ReadResourceResult{Contents: []*sdk.ResourceContents{{
-			URI: req.Params.URI, MIMEType: "application/json", Text: string(p.data),
-		}}}, nil
-	})
+	}
+}
+
+// placeResult is the read of the place resource at req's URI, its text data.
+func placeResult(req *sdk.ReadResourceRequest, data []byte) *sdk.ReadResourceResult {
+	return &sdk.ReadResourceResult{Contents: []*sdk.ResourceContents{{
+		URI: req.Params.URI, MIMEType: "application/json", Text: string(data),
+	}}}
 }

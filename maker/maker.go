@@ -119,7 +119,7 @@ func fetchTool(m workspace.Maker) agenttool.Tool {
 			if err := needID(a.ID); err != nil {
 				return failed(err, nil)
 			}
-			if err := checkDir(a.Dir); err != nil {
+			if err := CheckDir(a.Dir); err != nil {
 				return failed(err, nil)
 			}
 			req := a.request()
@@ -241,7 +241,7 @@ func (a MakeArgs) request() workspace.MakeRequest {
 // The id is the harness's, not the model's: the harness removes "id" from
 // the schema the model is given and sets it to the session's own place (see
 // the package doc). A call's id is checked as every place tool's is (needID),
-// and its dir must be clean (checkDir): "x/../secret", "./secret", "secret/"
+// and its dir must be clean (CheckDir): "x/../secret", "./secret", "secret/"
 // and a dir with a newline are refused.
 type FetchArgs struct {
 	ID        string   `json:"id" desc:"The place's id, as make gave it"`
@@ -448,11 +448,11 @@ func placeFacts(a PlaceArgs) agenttool.Facts {
 	return agenttool.Facts{Calls: []agenttool.FactCall{subject("place:" + a.ID)}}
 }
 
-// checkDir refuses a fetch's dir that is not clean. "" and "." are the
+// CheckDir refuses a fetch's dir that is not clean. "" and "." are the
 // location itself. Any other must hold no control character and no newline,
 // must be local to the location, and must be filepath.Clean of itself, so
 // "x/../secret", "./secret" and "secret/" are refused.
-func checkDir(dir string) error {
+func CheckDir(dir string) error {
 	if dir == "" || dir == "." {
 		return nil
 	}
@@ -470,10 +470,10 @@ func checkDir(dir string) error {
 
 // fetchFacts claims a fetch as the place it names, place:<id>, and the
 // ecosystem, the directory and each package it adds. A call whose id fails
-// needID, or whose dir fails checkDir, names nothing the policy can decide
+// needID, or whose dir fails CheckDir, names nothing the policy can decide
 // on.
 func fetchFacts(a FetchArgs) agenttool.Facts {
-	if needID(a.ID) != nil || checkDir(a.Dir) != nil {
+	if needID(a.ID) != nil || CheckDir(a.Dir) != nil {
 		return noSubjects()
 	}
 	dir := a.Dir

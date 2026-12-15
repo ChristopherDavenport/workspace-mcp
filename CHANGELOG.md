@@ -5,6 +5,13 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: offer.ServeOptions.Statement, a place statement read at each read of workspace:///place, for a place made after the server starts.
+- Changed: maker's dir check is exported as maker.CheckDir.
+- Added: package box, a made place as one MCP server: box.Server serves each session the lifecycle tools (make, return, abandon, status, discards, sweep; set workspace-mcp/place), fetch for the session's place (set workspace-mcp/fetch), the place offering's tools relayed into the place, its files and process methods, and the place statement; a session's place is returned when the session ends unless it is persistent.
+- Added: workspace-mcp box, which serves a box over stdio from a JSON config (image, runtime, limits, state and lock dirs, allow), with the place's offering as this binary's serve in the place; box export-skill writes its skill.
+
 ## v0.0.2 - 2026-12-15
 
 - Dependencies: agentworkspace v0.0.16 (the place statement's types, `Maker`, `checkout`, `container` and `ecosystem`), with mcpworkspace and tunnel v0.0.16; agenttool v0.0.38, mcpclient and mcpserver v0.0.38 (a completed task keeps its work's error and record).
