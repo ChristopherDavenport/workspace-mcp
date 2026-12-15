@@ -4,13 +4,13 @@ go 1.26
 
 require (
 	github.com/ChristopherDavenport/agentpolicy v0.0.22
-	github.com/ChristopherDavenport/agenttool v0.0.37
-	github.com/ChristopherDavenport/agenttool/mcpclient v0.0.37
-	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.36
+	github.com/ChristopherDavenport/agenttool v0.0.38
+	github.com/ChristopherDavenport/agenttool/mcpclient v0.0.38
+	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.38
 	github.com/ChristopherDavenport/agentturn v0.0.52
-	github.com/ChristopherDavenport/agentworkspace v0.0.15
-	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.15
-	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.15
+	github.com/ChristopherDavenport/agentworkspace v0.0.16
+	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.16
+	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.16
 	github.com/ChristopherDavenport/openresponses v0.0.24
 	github.com/ChristopherDavenport/toolbundle v0.0.4
 	github.com/modelcontextprotocol/go-sdk v1.8.0

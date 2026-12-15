@@ -43,7 +43,7 @@ const sessionIDHeader = "Mcp-Session-Id"
 // address naming another host (the SDK's DNS-rebinding check, left
 // on), and a cross-origin request from a page.
 func Handler(s *Server, done <-chan struct{}) http.Handler {
-	h := &httpSessions{s: s, seen: map[string]time.Time{}}
+	h := &httpSessions{s: s, idle: SessionIdle, seen: map[string]time.Time{}}
 	// The SDK asks for a server on every request, but serves one only
 	// to a request that starts a session; a session's requests go to
 	// the server it started on. probe answers the others, which read
@@ -74,6 +74,9 @@ func Handler(s *Server, done <-chan struct{}) http.Handler {
 type httpSessions struct {
 	s    *Server
 	next http.Handler
+	// idle is SessionIdle as Handler read it, once: the sweep reads this
+	// copy, so a test that sets SessionIdle again does not race it.
+	idle time.Duration
 
 	mu   sync.Mutex
 	seen map[string]time.Time // by session ID
@@ -107,7 +110,7 @@ func (h *httpSessions) session(id string) *sdk.ServerSession {
 // for SessionIdle, its processes first. A session is first seen when
 // sweep finds it, if it has started no request since it initialized.
 func (h *httpSessions) sweep(done <-chan struct{}) {
-	tick := time.NewTicker(SessionIdle / 4)
+	tick := time.NewTicker(h.idle / 4)
 	defer tick.Stop()
 	for {
 		select {
@@ -128,7 +131,7 @@ func (h *httpSessions) sweep(done <-chan struct{}) {
 			last, ok := h.seen[id]
 			if !ok {
 				h.seen[id] = now
-			} else if now.Sub(last) >= SessionIdle {
+			} else if now.Sub(last) >= h.idle {
 				idle = append(idle, ss)
 				delete(h.seen, id)
 			}
