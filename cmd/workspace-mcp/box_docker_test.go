@@ -1,0 +1,157 @@
+//go:build docker
+
+package main
+
+// A real-docker run of workspace-mcp box: the box makes a clone place over a
+// git repository, a write and a commit land in it, and return carries the
+// commit back as a branch in the repository. It runs the image named by
+// AGENTWORKSPACE_CHECKOUT_IMAGE, which must have sh and git, under the runtime
+// AGENTWORKSPACE_CHECKOUT_RUNTIME (the box's default, runsc, when unset). The
+// test is skipped when the image is unset, as agentworkspace's docker tests are.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ChristopherDavenport/agenttool"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/connect"
+)
+
+// TestDockerBox runs the box on real docker: make, write, a commit through
+// bash, then return, and checks the repository's host branch holds the file.
+func TestDockerBox(t *testing.T) {
+	image := os.Getenv("AGENTWORKSPACE_CHECKOUT_IMAGE")
+	if image == "" {
+		t.Skip("AGENTWORKSPACE_CHECKOUT_IMAGE is unset: name an image with sh and git to run it")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	// git runs in dir with the given arguments and returns its output. The
+	// repository's identity is set on the command, not in its configuration.
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		full := append([]string{"-C", dir, "-c", "user.name=dax", "-c", "user.email=dax@example.com"}, args...)
+		out, err := exec.CommandContext(ctx, "git", full...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+
+	// The binary is this command for linux, built with cgo off, as the place's
+	// offering is mounted into the container.
+	root := t.TempDir()
+	bin := filepath.Join(root, "workspace-mcp")
+	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/workspace-mcp")
+	build.Dir = "../.." // the module root
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build workspace-mcp: %v\n%s", err, out)
+	}
+
+	// The location: a repository with one commit.
+	repo := filepath.Join(root, "repo")
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(repo, "init", "--quiet")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("the location\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(repo, "add", "README.md")
+	git(repo, "commit", "--quiet", "-m", "init")
+
+	// The config: the image, the runtime when the environment names one, and
+	// the state and lock directories in the test's own root.
+	cfg := map[string]any{
+		"image":     image,
+		"state_dir": filepath.Join(root, "state"),
+		"lock_dir":  filepath.Join(root, "lock"),
+	}
+	if rt := os.Getenv("AGENTWORKSPACE_CHECKOUT_RUNTIME"); rt != "" {
+		cfg["runtime"] = rt
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(root, "box.json")
+	if err := os.WriteFile(cfgPath, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, bin, "box", "--config", cfgPath, "--dir", repo)
+	cmd.Stderr = &stderr
+	r, err := connect.Connect(ctx, &sdk.CommandTransport{Command: cmd}, connect.ConnectOptions{Name: "test", Version: "1"})
+	if err != nil {
+		t.Fatalf("connect: %v\nstderr: %s", err, stderr.String())
+	}
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Errorf("close: %v\nstderr: %s", err, stderr.String())
+		}
+	}()
+
+	// call runs a tool of the box with its arguments, as JSON.
+	call := func(tool string, args any) (agenttool.Result, error) {
+		t.Helper()
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Call(ctx, connect.Call{Tool: tool, Call: agenttool.Call{ID: tool, Args: raw}})
+	}
+
+	if res, err := call("make", map[string]any{}); err != nil {
+		t.Fatalf("make: %v\n%s\nstderr: %s", err, res.Output.String(), stderr.String())
+	}
+	if res, err := call("write", map[string]string{"path": "hello.txt", "content": "hello\n"}); err != nil {
+		t.Fatalf("write: %v\n%s", err, res.Output.String())
+	}
+
+	// bash's claim is decided by the host: its stamped arguments (Rewrite) are
+	// the ones it runs, so the call runs as the host allowed it.
+	commit := json.RawMessage(`{"command":"git add hello.txt && git commit -q -m hi"}`)
+	facts, err := r.Facts(ctx, connect.Call{Tool: "bash", Call: agenttool.Call{ID: "commit", Args: commit}})
+	if err != nil {
+		t.Fatalf("bash facts: %v", err)
+	}
+	if facts.Rewrite != nil {
+		commit = facts.Rewrite
+	}
+	if res, err := r.Call(ctx, connect.Call{Tool: "bash", Call: agenttool.Call{ID: "commit", Args: commit}}); err != nil {
+		t.Fatalf("bash commit: %v\n%s", err, res.Output.String())
+	}
+
+	// return runs as a task; the call returns its result when the task ends.
+	if res, err := call("return", map[string]any{}); err != nil {
+		t.Fatalf("return: %v\n%s", err, res.Output.String())
+	}
+
+	// The host repository holds a branch workspace/<id>/<branch> with the file.
+	refs := git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/workspace/")
+	var found string
+	for _, ref := range strings.Fields(refs) {
+		if strings.Count(strings.TrimPrefix(ref, "refs/heads/"), "/") >= 2 {
+			if out, err := exec.CommandContext(ctx, "git", "-C", repo, "show", ref+":hello.txt").Output(); err == nil && string(out) == "hello\n" {
+				found = ref
+				break
+			}
+		}
+	}
+	if found == "" {
+		t.Fatalf("no branch workspace/<id>/<branch> holds hello.txt; branches:\n%s\nstderr: %s", refs, stderr.String())
+	}
+	t.Logf("returned to %s", found)
+}
