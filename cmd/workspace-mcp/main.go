@@ -75,7 +75,7 @@ func run(args []string) int {
 	// The bundle's tools act in the current directory. Its workspace is
 	// closed once the program has returned, so a process a bash call left
 	// running ends with the call.
-	b, ws, err := bundle.Standard(".", serveCommand())
+	b, ws, err := bundle.Standard(".", serveCommand(), boxCommand())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "workspace-mcp: %v\n", err)
 		return 1
@@ -97,7 +97,7 @@ func run(args []string) int {
 }
 
 // commandsLine names the commands the usage does not list.
-const commandsLine = "Also: serve, which serves the tools over MCP on standard input and output (serve --help lists its flags), and export-skill <dir>, which writes the Agent Skill."
+const commandsLine = "Also: serve, which serves the tools over MCP on standard input and output (serve --help lists its flags), box, which serves a box over MCP the same way (box --help lists its flags), and export-skill <dir>, which writes the Agent Skill."
 
 // usageRequest reports whether args asks for the usage: no command at all,
 // or help with no tool named.
