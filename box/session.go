@@ -31,6 +31,12 @@ type session struct {
 	v   *view
 	pl  *place
 
+	// endMu serialises the ends of the place: return, abandon, and the
+	// session's settlement (end, and a make that settles its own place). Only
+	// one maker Return or Abandon of the place runs at once. It is taken before
+	// mu, never after.
+	endMu sync.Mutex
+
 	mu      sync.Mutex
 	making  bool             // a make began and has not failed: a session makes one place
 	closing bool             // the session has ended
@@ -55,6 +61,10 @@ func (s *Server) newSession() *session {
 // and answers the place and its statement. A failure after the place is made
 // abandons it, except a found persistent place, which is only let go.
 func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, error) {
+	if err := s.srv.beginMake(); err != nil {
+		return failed(err, nil)
+	}
+	defer s.srv.ends.Done()
 	o := s.srv.o
 	mode := a.Mode
 	if mode == "" {
@@ -81,17 +91,21 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 		found bool // the place is the location's running persistent place
 		held  bool // this session took the location's hold
 	)
-	// refuse ends the make as a failure. A place it made is abandoned (a
-	// found one is only let go), unless that fails: then the session makes no
-	// other place, since one is left behind.
+	// refuse ends the make as a failure. The hold is released first, whatever
+	// the abandon does. A place it made is abandoned (a found one is only let
+	// go), within the return bound; unless that fails: then the session makes
+	// no other place, since one is left behind.
 	refuse := func(cause error, partial json.RawMessage, placed bool) (agenttool.Result, error) {
-		if placed && !found {
-			if _, err := o.Maker.Abandon(context.WithoutCancel(ctx), made.ID); err != nil {
-				return failed(fmt.Errorf("%w; the place %s could not be abandoned, so this session makes no other place: %w", cause, made.ID, err), partial)
-			}
-		}
 		if held {
 			s.srv.unhold(loc, s)
+		}
+		if placed && !found {
+			actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.srv.returnTimeout())
+			_, err := o.Maker.Abandon(actx, made.ID)
+			cancel()
+			if err != nil {
+				return failed(fmt.Errorf("%w; the place %s could not be abandoned, so this session makes no other place: %w", cause, made.ID, err), partial)
+			}
 		}
 		s.mu.Lock()
 		s.making = false
@@ -131,12 +145,17 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 	if late {
 		// The session ended while its place was made: nothing else will end
 		// it, so it is settled here.
-		s.srv.record(s.settle(made, a.Persistent))
+		s.endMu.Lock()
+		err := s.settle(made, a.Persistent)
+		s.endMu.Unlock()
+		s.srv.record(err)
 		return failed(errors.New("the session ended while its place was made, so the place was settled"), nil)
 	}
+	// The place is made and attached, so the answer is success. A statement
+	// that cannot be read now is not cached: the place resource reads it again.
 	st, err := s.statement(ctx)
 	if err != nil {
-		return failed(fmt.Errorf("the place is made, but its statement could not be read: %w", err), partialOf(made))
+		return done(map[string]any{"made": made}, nil)
 	}
 	return done(map[string]any{"made": made, "place": st}, nil)
 }
@@ -296,11 +315,19 @@ func (s *session) detach() *connect.Remote {
 	return r
 }
 
-// endWith ends the live place m: its offering is detached and closed, then
-// end (the maker's Return or Abandon) runs on it. A success marks the place
-// ended and releases the session's hold. A failure leaves it live, so it can
-// be tried again.
-func (s *session) endWith(ctx context.Context, m workspace.Made, end func(context.Context, string) (workspace.Returned, error)) (agenttool.Result, error) {
+// endWith ends the session's live place: its offering is detached and closed,
+// then end (the maker's Return or Abandon) runs on it. It holds endMu across
+// that, and checks the place again under it, so a second end waits for the
+// first and answers the ended error. A success marks the place ended and
+// releases the session's hold. A failure leaves it live, so it can be tried
+// again.
+func (s *session) endWith(ctx context.Context, end func(context.Context, string) (workspace.Returned, error)) (agenttool.Result, error) {
+	s.endMu.Lock()
+	defer s.endMu.Unlock()
+	m, err := s.livePlace()
+	if err != nil {
+		return failed(err, nil)
+	}
 	if r := s.detach(); r != nil {
 		r.Close()
 	}
@@ -315,15 +342,20 @@ func (s *session) endWith(ctx context.Context, m workspace.Made, end func(contex
 }
 
 // end is the session's end: the place is settled unless it was returned or
-// abandoned. closing is set under the same lock that reads the place, so a
-// make that finishes after this either is seen here or settles its own place
-// (see makePlace).
+// abandoned. It holds endMu, so it waits for an end in flight. closing is set
+// under the same lock that reads the place, so a make that finishes after this
+// either is seen here or settles its own place (see makePlace). The hold is
+// released whatever the place's state, which is safe: unhold only takes the
+// hold this session holds.
 func (s *session) end() error {
+	s.endMu.Lock()
+	defer s.endMu.Unlock()
 	s.mu.Lock()
 	s.closing = true
 	live := s.made && !s.ended
 	m, persist := s.m, s.persist
 	s.mu.Unlock()
+	s.srv.unhold(s.srv.o.Request.Location, s)
 	if !live {
 		return nil
 	}
@@ -333,8 +365,15 @@ func (s *session) end() error {
 // settle ends the place m, which is neither returned nor abandoned: its
 // offering is detached and closed, and the place is returned, unless it is
 // persistent, when it is left running and the hold is released. A return that
-// fails is an error, and the place stays as it is.
+// fails is an error, and the place stays as it is. The caller holds endMu, and
+// settle does nothing when the place was ended in the meantime.
 func (s *session) settle(m workspace.Made, persist bool) error {
+	s.mu.Lock()
+	ended := s.ended
+	s.mu.Unlock()
+	if ended {
+		return nil
+	}
 	if r := s.detach(); r != nil {
 		r.Close()
 	}

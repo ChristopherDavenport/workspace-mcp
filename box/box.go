@@ -66,6 +66,10 @@ const boxKind = "box"
 // errClosed is Connect's error once the server is closed.
 var errClosed = errors.New("box: the server is closed")
 
+// errClosing is a make's error once the server is closing: a make that starts
+// after Close has begun is refused, so Close waits for no new make.
+var errClosing = errors.New("the server is closing")
+
 // Server serves MCP sessions, each one a box: a session makes at most one
 // place, with the lifecycle tools, the place's relayed tools and the place
 // statement. A session's place is returned when the session ends, unless it
@@ -76,9 +80,10 @@ type Server struct {
 
 	mu     sync.Mutex
 	closed bool
-	holds  map[string]*session // the session holding each persistent location
-	ends   sync.WaitGroup      // the sessions whose ends are not yet settled
-	errs   []error             // the errors of settling the sessions' places
+	holds  map[string]*session         // the session holding each persistent location
+	served map[*sdk.ServerSession]bool // the sessions served and not yet ended
+	ends   sync.WaitGroup              // the sessions' ends and the makes in flight, not yet settled
+	errs   []error                     // the errors of settling the sessions' places
 }
 
 // NewServer checks o and builds the relay of its sets once. The sets are
@@ -98,7 +103,7 @@ func NewServer(o Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's sets: %w", err)
 	}
-	return &Server{o: o, rel: rel, holds: map[string]*session{}}, nil
+	return &Server{o: o, rel: rel, holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}, nil
 }
 
 // Connect serves one session over t, on an offering of its own: the
@@ -134,28 +139,65 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 		s.ends.Done()
 		return nil, err
 	}
+	s.mu.Lock()
+	if s.closed {
+		// Close began while the session connected, so Close did not see it.
+		s.mu.Unlock()
+		_ = ss.Close()
+		srv.Close()
+		s.ends.Done()
+		return nil, errClosed
+	}
+	s.served[ss] = true
+	s.mu.Unlock()
 	go func() {
 		defer s.ends.Done()
 		_ = ss.Wait()
+		s.mu.Lock()
+		delete(s.served, ss)
+		s.mu.Unlock()
 		endErr := sess.end()
 		s.record(errors.Join(endErr, srv.Close()))
 	}()
 	return ss, nil
 }
 
-// Close refuses further sessions and waits for the sessions' ends to be
-// settled: a session's place that is neither returned, abandoned nor
-// persistent is returned then. It returns the errors of those settlements.
-// The sessions end when their transports close, so a caller closes its
-// clients first.
+// Close refuses further sessions and makes, closes the sessions it serves,
+// and waits for the sessions' ends and the makes in flight to be settled: a
+// session's place that is neither returned, abandoned nor persistent is
+// returned then. It returns the errors of those settlements. A client need
+// not be closed first.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
+	open := make([]*sdk.ServerSession, 0, len(s.served))
+	for ss := range s.served {
+		open = append(open, ss)
+	}
 	s.mu.Unlock()
+	for _, ss := range open {
+		// A session that already ended reports its own errors through its end,
+		// so a close that fails here is not an error of the server.
+		_ = ss.Close()
+	}
 	s.ends.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return errors.Join(s.errs...)
+}
+
+// beginMake counts a make in flight, so that Close waits for it. A make that
+// starts after Close has begun is refused. The check and the count are under
+// the lock Close sets closed under, so the count is never added during Close's
+// wait.
+func (s *Server) beginMake() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errClosing
+	}
+	s.ends.Add(1)
+	return nil
 }
 
 // record keeps err, a settlement's error, for Close to return.
