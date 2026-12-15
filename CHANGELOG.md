@@ -5,6 +5,10 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: a box whose MaxReadBytes is not the default no longer fails make: the relayed tools are built at the box's read limit, as the place's offering serves them.
+
 ## v0.0.3 - 2026-12-15
 
 - Added: offer.ServeOptions.Statement, a place statement read at each read of workspace:///place, for a place made after the server starts.

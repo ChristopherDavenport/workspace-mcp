@@ -79,7 +79,7 @@ func placeOffering(t *testing.T) (string, *connect.Remote) {
 // returns the relay's executor, the client, and the placeholder directory.
 func relayServer(t *testing.T) (*lazy, *connect.Remote, string) {
 	t.Helper()
-	rel, err := newRelay([]toolset.Builder{toolset.Standard()})
+	rel, err := newRelay([]toolset.Builder{toolset.Standard()}, tools.DefaultMaxRead)
 	if err != nil {
 		t.Fatal(err)
 	}

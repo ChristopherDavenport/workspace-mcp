@@ -99,7 +99,7 @@ func NewServer(o Options) (*Server, error) {
 	case o.Sets == nil:
 		return nil, errors.New("box: no Sets")
 	}
-	rel, err := newRelay(o.Sets)
+	rel, err := newRelay(o.Sets, o.MaxReadBytes)
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's sets: %w", err)
 	}
