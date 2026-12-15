@@ -84,6 +84,13 @@ type ServeOptions struct {
 	// Ecosystems are the languages that Observe looks for. nil is
 	// ecosystem.Defaults.
 	Ecosystems []ecosystem.Ecosystem
+	// Statement, when set, is the place statement read at each read of the
+	// resource workspace:///place, for a place made after the server starts
+	// (package box's). nil from it means the place is not made yet, and the
+	// read fails saying so. It goes with neither Place nor Observe: NewServer
+	// refuses either beside it. A session served with it has no instructions
+	// from the statement, since they are fixed at initialize.
+	Statement func(ctx context.Context) (*workspace.Place, error)
 }
 
 // Server is an executor's MCP server, NewServer's: each session it
@@ -160,6 +167,9 @@ type sessionTools struct {
 func NewServer(o ServeOptions, env toolset.Env, sets ...toolset.Builder) (*Server, error) {
 	if env.Workspace == nil {
 		return nil, errors.New("executor: no workspace")
+	}
+	if o.Statement != nil && (o.Place != nil || o.Observe) {
+		return nil, errors.New("executor: ServeOptions.Statement goes with neither Place nor Observe")
 	}
 	if o.MaxReadBytes < 0 {
 		return nil, fmt.Errorf("executor: a read limit of %d bytes", o.MaxReadBytes)
@@ -492,7 +502,11 @@ func (s *Server) session() (*sdk.Server, error) {
 		},
 	})
 	mcpworkspace.ServeFiles(srv, s.env.Workspace.FS())
-	s.statement.add(srv)
+	if s.o.Statement != nil {
+		addFunc(srv, s.o.Statement)
+	} else {
+		s.statement.add(srv)
+	}
 	if s.procs != nil {
 		if err := s.procs.Register(srv); err != nil {
 			return nil, err
