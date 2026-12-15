@@ -296,6 +296,16 @@ func boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, nw *workspac
 	}, nil
 }
 
+// checkRequest reports every way the box's request r breaks workspace's request
+// rules, joined, or nil for a valid one. The request has no mode (each make sets
+// one), so r is checked as the clone mode every make defaults to, which is the
+// same checks: a bad host, port, duplicate or count is refused at start, not at
+// each make.
+func checkRequest(r workspace.MakeRequest) error {
+	r.Mode = workspace.ModeClone
+	return r.Check()
+}
+
 // boxEgress is box egress ARGS...: the egress proxy a place's sidecar runs,
 // with the arguments container.ProxyMain reads (--listen, --rules, --check).
 // Its flags are not parsed here. It returns 0 when the proxy ends cleanly and
@@ -371,6 +381,10 @@ func serveBox(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	}
 	opts, err := boxOptions(cfg, boxFlags{dir: abs, maxRead: *maxRead, allowRW: *allowRW, allowPersistent: *allowPersistent}, m, nw, names)
 	if err != nil {
+		fmt.Fprintf(stderr, "workspace-mcp box: %v\n", err)
+		return 2
+	}
+	if err := checkRequest(opts.Request); err != nil {
 		fmt.Fprintf(stderr, "workspace-mcp box: %v\n", err)
 		return 2
 	}

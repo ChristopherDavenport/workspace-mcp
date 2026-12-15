@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -197,6 +198,7 @@ func TestBoxCommandArgumentsAndExitStatus(t *testing.T) {
 	bad := writeFile(t, dir, "bad.json", `{"image": "i", "nope": 1}`)
 	good := writeFile(t, dir, "good.json", `{"image": "i"}`)
 	badNet := writeFile(t, dir, "badnet.json", `{"image": "i", "network": {"internet": "some"}}`)
+	badHost := writeFile(t, dir, "badhost.json", fmt.Sprintf(`{"image": "i", "state_dir": %q, "lock_dir": %q, "network": {"internet": "allow", "allow": ["http://a.com"]}}`, dir, dir))
 	for _, tc := range []struct {
 		name   string
 		args   []string
@@ -205,6 +207,7 @@ func TestBoxCommandArgumentsAndExitStatus(t *testing.T) {
 	}{
 		{"a location that is not there", []string{"--config", good, "--dir", filepath.Join(dir, "missing")}, 2, "--dir"},
 		{"a network that is refused", []string{"--config", badNet}, 2, `network.internet "some"`},
+		{"a host the place cannot name", []string{"--config", badHost, "--dir", dir}, 2, `workspace-mcp box: agentworkspace: network host "http://a.com"`},
 		{"help", []string{"--help"}, 0, "-config"},
 		{"a bad flag", []string{"--nope"}, 2, "flag provided but not defined"},
 		{"a stray argument", []string{"--config", bad, "extra"}, 2, `unexpected argument "extra"`},
@@ -358,6 +361,70 @@ func TestBoxRequestNamesTheNetworkAndEcosystems(t *testing.T) {
 	}
 	if opts.Request.Network != nw || !slices.Equal(opts.Request.Ecosystems, []string{"go"}) {
 		t.Errorf("request network %+v ecosystems %q", opts.Request.Network, opts.Request.Ecosystems)
+	}
+}
+
+// TestBoxRequestIsCheckedAtStart: the box's request, built as serveBox builds
+// it, is checked once with the clone mode every make sets. A host the place
+// cannot name, a port out of range, a duplicate host and more hosts than a place
+// may name are refused, each naming its fault; a good allow config with limits
+// over a Go project (its ecosystem name), an on network and no network pass.
+func TestBoxRequestIsCheckedAtStart(t *testing.T) {
+	goDir := t.TempDir()
+	writeFile(t, goDir, "go.mod", "module example.com/x\n\ngo 1.26\n")
+	many := make([]string, workspace.MaxPlaceHosts+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("h%d.example", i)
+	}
+	allow := func(hosts ...string) boxConfig {
+		cfg := boxConfig{Image: "i"}
+		cfg.Network.Internet, cfg.Network.Allow = "allow", hosts
+		return cfg
+	}
+	limited := allow("a.example", "*.b.example:443")
+	limited.Limits.CPUs, limited.Limits.MemoryBytes, limited.Limits.PIDs = 1.5, 1<<30, 64
+	on := boxConfig{Image: "i"}
+	on.Network.Internet = "on"
+	for _, tc := range []struct {
+		name      string
+		cfg       boxConfig
+		goProject bool   // the location is goDir, with a go.mod; else an empty directory
+		want      string // in the error; "" means the request passes
+	}{
+		{"a good allow config with limits over a Go project", limited, true, ""},
+		{"an on network", on, false, ""},
+		{"no network", boxConfig{Image: "i"}, false, ""},
+		{"a host with a scheme", allow("http://a.example"), false, `network host "http://a.example"`},
+		{"a port of zero", allow("a.example:0"), false, `port "0" is not 1 to 65535`},
+		{"a port over 65535", allow("*.example:99999"), false, `port "99999" is not 1 to 65535`},
+		{"a host listed twice", allow("a.example", "a.example"), false, `network host "a.example" is listed twice`},
+		{"more hosts than a place may name", allow(many...), false, "over the 256 a place may name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.goProject {
+				dir = goDir
+			}
+			const self = "/usr/local/bin/workspace-mcp"
+			_, nw, names, err := boxPlan(tc.cfg, dir, self)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts, err := boxOptions(tc.cfg, boxFlags{dir: dir}, testMaker(t), nw, names)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = checkRequest(opts.Request)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("the request is refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %v, want it to hold %q", err, tc.want)
+			}
+		})
 	}
 }
 

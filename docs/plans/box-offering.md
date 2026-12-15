@@ -71,12 +71,14 @@ the arguments as they are, and the place's offering checks the stamp.
 - `make {mode?, persistent?}`: `mode` is `clone` (the default) or `rw`.
   `persistent` keeps the place after the session. Location, image,
   runtime, limits, network and ecosystems are the server's
-  (`Options.Request`); a client can choose only what `Options.Allow`
-  permits (`rw`, `persistent`). With `persistent` it first looks for the
-  location's running place (`Options.Persistent`) and takes it if it is
-  free. Then it starts the place's offering (`Options.ExecArgv` of
-  `Options.Offer`), connects, checks the tools, and answers the place
-  statement, the `Made` and `found`. `found` is true when make took the
+  (`Options.Request`; the network is the `workspace-mcp box` config's
+  `network` field, and the ecosystems are detected from `--dir`); a client
+  can choose only what `Options.Allow` permits (`rw`, `persistent`). With
+  `persistent` it first looks for the location's running place
+  (`Options.Persistent`) and takes it if it is free. Then it starts the
+  place's offering (`Options.ExecArgv` of `Options.Offer`), connects,
+  checks the tools, and answers the place statement, the `Made` and
+  `found`. `found` is true when make took the
   location's running persistent place (which keeps the image, mode and
   network it was made with) rather than making one. A second `make` in a
   session is refused.

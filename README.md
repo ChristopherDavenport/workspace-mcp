@@ -104,7 +104,7 @@ The config is one JSON object, and an unknown field is refused:
 | `lock_dir` | the directory for the containers' locks |
 | `allow.rw` | a session's `make` may choose mode `rw` |
 | `allow.persistent` | a session's `make` may choose a persistent place |
-| `network.internet` | `off` (the default: no route out), `allow` (the hosts in `network.allow`) or `on` (any host); `allow` and `on` go through an egress proxy |
+| `network.internet` | `off` (the default: no route out), `allow` (the hosts in `network.allow`) or `on` (any public host, on ports 80 and 443 only: the proxy's `*` names no port); `allow` and `on` go through an egress proxy |
 | `network.allow` | the hosts an `allow` network reaches, as the proxy's allow list takes them: a host, `*.domain`, or `*`, each with an optional `:port`; required with `allow`, refused with any other `internet` |
 
 A place's ecosystems are the shipped ones, and those the `--dir` project is
@@ -134,7 +134,9 @@ an interrupted server may take that long to exit.
 
 A place's egress and fetch proxies are sidecars that run this binary's
 hidden `box egress` subcommand, which serves the proxy; it is not a command
-to run by hand.
+to run by hand. The sidecar and the place's offering both run this same
+binary inside linux containers, so it must be a static linux build
+(`CGO_ENABLED=0`).
 
 Not yet: serving over HTTP.
 

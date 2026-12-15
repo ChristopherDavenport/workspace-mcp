@@ -32,7 +32,9 @@ first". A session makes one place.
 Use the standard tools as you would on any machine. The place usually has
 no network, so bring in dependencies with `fetch`. Its arguments are:
 
-- `ecosystem`: the ecosystem, as the server's configuration names it.
+- `ecosystem`: the ecosystem. The box's ecosystems are the shipped ones; the
+  place's are those the location's project is (detected at start, e.g. `go`
+  for a go.mod), which the place statement lists.
 - `dir`: the directory the dependencies are added in, relative to the
   location. Empty means the location itself.
 - `add`: the packages to add, as the ecosystem names them.
@@ -70,6 +72,9 @@ runs. A minimal file:
 ```
 
 Other fields are `runtime` (runsc, kata or runc), `limits` (`cpus`,
-`memory_bytes`, `pids`), `state_dir`, `lock_dir`, and `allow` (`rw` and
-`persistent`). A session may choose `rw` or `persistent` only when the
-config or the command line allows it.
+`memory_bytes`, `pids`), `state_dir`, `lock_dir`, `allow` (`rw` and
+`persistent`), and `network`. `network.internet` is `off` (the default: no
+route out), `allow` (the hosts in `network.allow` only) or `on` (any public
+host, on ports 80 and 443). A host in `network.allow` is a host name, a
+`*.domain` or `*`, each with an optional `:port`. A session may choose `rw`
+or `persistent` only when the config or the command line allows it.
