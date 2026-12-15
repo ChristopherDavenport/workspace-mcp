@@ -41,7 +41,7 @@ func innerPlace(t *testing.T) (string, *connect.Remote) {
 // no workspace. How a box names its workspace before make is part 3's.
 func viewServer(t *testing.T) (*place, *connect.Remote) {
 	t.Helper()
-	rel, err := newRelay([]toolset.Builder{toolset.Standard()})
+	rel, err := newRelay([]toolset.Builder{toolset.Standard()}, tools.DefaultMaxRead)
 	if err != nil {
 		t.Fatal(err)
 	}

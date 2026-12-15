@@ -107,11 +107,18 @@ type fetchCall struct {
 }
 
 // newFakeMaker is a fake maker over a fresh directory, with its place's
-// offering serving the standard set there.
+// offering serving the standard set there at the default read limit.
 func newFakeMaker(t *testing.T) *fakeMaker {
 	t.Helper()
+	return newFakeMakerAt(t, 0)
+}
+
+// newFakeMakerAt is newFakeMaker whose place's offering serves reads at
+// maxRead (zero is the default).
+func newFakeMakerAt(t *testing.T, maxRead int64) *fakeMaker {
+	t.Helper()
 	dir, ws := localDir(t)
-	inner, err := offer.NewServer(offer.ServeOptions{Name: "place", Version: "test", Processes: true},
+	inner, err := offer.NewServer(offer.ServeOptions{Name: "place", Version: "test", Processes: true, MaxReadBytes: maxRead},
 		toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
 	if err != nil {
 		t.Fatal(err)
@@ -508,6 +515,68 @@ func TestASecondSessionIsRefusedTheHold(t *testing.T) {
 	const want = "the persistent place at /work/repo is held by another session"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("the second session's make gave %v; want an error containing %q", err, want)
+	}
+}
+
+// descriptionOf is the description of the tool name in r's listing.
+func descriptionOf(t *testing.T, r *connect.Remote, name string) string {
+	t.Helper()
+	list, err := r.Tools(bounded(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range list {
+		if tl.Name() != name {
+			continue
+		}
+		b, err := json.Marshal(tl.Definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d struct {
+			Description string `json:"description"`
+		}
+		if err := json.Unmarshal(b, &d); err != nil {
+			t.Fatal(err)
+		}
+		return d.Description
+	}
+	t.Fatalf("the listing has no %s tool", name)
+	return ""
+}
+
+// TestAMakeAtANonDefaultReadLimit: a box whose read limit is not the default
+// makes its place, and the relayed read tool's description is the one the
+// place's offering serves at that limit.
+func TestAMakeAtANonDefaultReadLimit(t *testing.T) {
+	const limit = 1 << 15
+	m := newFakeMakerAt(t, limit)
+	o := testOptions(m)
+	o.MaxReadBytes = limit
+	r := client(t, newBox(t, o))
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatalf("make at read limit %d: %v", limit, err)
+	}
+	got := descriptionOf(t, r, "read")
+
+	// The place's offering, dialed as the box dials it, at the same limit.
+	tr, err := m.dial(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, err := connect.Connect(bounded(t), tr, connect.ConnectOptions{Name: "box", Version: "test", MaxReadBytes: limit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { inner.Close() })
+	want := descriptionOf(t, inner, "read")
+
+	const at = "Only the first 32 KiB of a file"
+	if !strings.Contains(want, at) {
+		t.Fatalf("the place's read description does not name the limit %q: %q", at, want)
+	}
+	if got != want {
+		t.Errorf("the box's read description is not the place's:\n got %q\nwant %q", got, want)
 	}
 }
 

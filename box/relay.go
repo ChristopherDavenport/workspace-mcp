@@ -32,8 +32,9 @@ type relay struct {
 // directory, and keeps the records of what they build. The records are
 // what a place's offering serves when it serves the same builders. The
 // environment is the one an MCP client that takes tasks gets from the
-// offering (Served, not NoTasks), and the default read limit.
-func newRelay(builders []toolset.Builder) (*relay, error) {
+// offering (Served, not NoTasks), at maxRead, the read limit the place's
+// offering serves at (a tool's description names it).
+func newRelay(builders []toolset.Builder, maxRead int64) (*relay, error) {
 	dir, err := os.MkdirTemp("", "box-relay-")
 	if err != nil {
 		return nil, err
@@ -44,7 +45,7 @@ func newRelay(builders []toolset.Builder) (*relay, error) {
 		return nil, err
 	}
 	defer ws.Close()
-	x, err := bind.Build(toolset.Env{Workspace: ws, Served: true}, builders...)
+	x, err := bind.Build(toolset.Env{Workspace: ws, Served: true, MaxReadBytes: maxRead}, builders...)
 	if err != nil {
 		return nil, err
 	}
