@@ -204,8 +204,11 @@ func sameListing(rel *relay, x *connect.Remote) error {
 
 // readOf is a tool as its JSON reads, with object keys in no order, so that
 // the same definition written in another order is the same. Resumes is left
-// out: the relay's records are made before a place is, so they cannot say
-// whether the place's offering finds its tasks again.
+// out on purpose: the box serves its relayed tools as not resuming, whatever
+// the place's offering says, because its connection to that offering lasts
+// only this session, and a resumed session reaches a new one (a new place, or
+// a new offering process in a persistent place) that cannot find the tasks.
+// Within the session, lazy.ResumeTask still reaches the place.
 func readOf(t connect.Tool) (any, error) {
 	b, err := json.Marshal(t)
 	if err != nil {
