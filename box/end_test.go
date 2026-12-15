@@ -165,9 +165,14 @@ func TestAFailedAbandonReleasesTheHold(t *testing.T) {
 	o.Persistent = func(context.Context, string) (workspace.Made, bool, error) { return workspace.Made{}, false, nil }
 	// A listing that differs makes every make fail after its place is made.
 	o.Sets = []toolset.Builder{oneTool}
-	srv := newBox(t, o)
+	// Not newBox: Close's error is checked at the end, and newBox's cleanup
+	// would fail the test on it.
+	srv, err := NewServer(o)
+	if err != nil {
+		t.Fatal(err)
+	}
 	first := client(t, srv)
-	_, err := mk(t, first, `{"persistent":true}`)
+	_, err = mk(t, first, `{"persistent":true}`)
 	if err == nil || !strings.Contains(err.Error(), "could not be abandoned") {
 		t.Fatalf("the first session's make gave %v; want the abandon failure", err)
 	}
@@ -178,6 +183,87 @@ func TestAFailedAbandonReleasesTheHold(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "serves the sets") {
 		t.Errorf("the second session's make gave %v; want the listing mismatch, so it reached the place", err)
+	}
+	// The place the failed abandon left behind is named by Close.
+	if err := closeWithin(t, srv); err == nil || !strings.Contains(err.Error(), "was left behind") {
+		t.Errorf("closing the server gave %v; want the place left behind named", err)
+	}
+}
+
+func TestALateReturnAfterTheSessionEndIsRefused(t *testing.T) {
+	m := newFakeMaker(t)
+	o := testOptions(m)
+	o.Allow.Persistent = true
+	o.Persistent = func(context.Context, string) (workspace.Made, bool, error) { return workspace.Made{}, false, nil }
+	srv := newBox(t, o)
+	// The session is driven directly: once its end has run, no client can
+	// reach it, so a late return is the one the session's own call makes.
+	s := srv.newSession()
+	ctx := bounded(t)
+	if _, err := s.makePlace(ctx, makeArgs{Persistent: true}); err != nil {
+		t.Fatalf("make persistent: %v", err)
+	}
+	// The end leaves a persistent place running and releases its hold, with no
+	// maker call. A return or abandon that reaches the lock after it is refused.
+	if err := s.end(); err != nil {
+		t.Fatalf("the session's end: %v", err)
+	}
+	for _, late := range []struct {
+		name string
+		end  func(context.Context, string) (workspace.Returned, error)
+	}{{"return", m.Return}, {"abandon", m.Abandon}} {
+		if _, err := s.endWith(ctx, late.end); err == nil || !strings.Contains(err.Error(), "settled by the session's end") {
+			t.Errorf("a late %s gave %v; want the session is ending error", late.name, err)
+		}
+	}
+	if made, returned, abandoned := m.recorded(); len(made) != 1 || len(returned) != 0 || len(abandoned) != 0 {
+		t.Errorf("made %v, returned %v, abandoned %v; want the place made and no maker end call", made, returned, abandoned)
+	}
+	srv.mu.Lock()
+	held := len(srv.holds)
+	srv.mu.Unlock()
+	if held != 0 {
+		t.Errorf("%d holds after the session's end; want the hold released", held)
+	}
+}
+
+func TestAReturnThatBlocksPastItsTimeoutEndsWithADeadline(t *testing.T) {
+	m := newFakeMaker(t)
+	m.returnHook = newHook()
+	o := testOptions(m)
+	o.ReturnTimeout = 100 * time.Millisecond
+	// Not newBox: Close's error is checked below, and newBox's cleanup would
+	// close the server a second time and fail on the same error.
+	srv, err := NewServer(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := client(t, srv)
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatalf("make: %v", err)
+	}
+	ret := await(t, callAsync(t, r, toolReturn, "{}"), "the return's answer")
+	if ret.err == nil || !strings.Contains(ret.err.Error(), "deadline exceeded") {
+		t.Errorf("the blocked return gave %v; want a deadline error", ret.err)
+	}
+	// The place is still live, so the session's end tries to return it, within
+	// the same bound, and Close reports that the place was not returned.
+	if err := closeWithin(t, srv); err == nil || !strings.Contains(err.Error(), "was not returned") {
+		t.Errorf("closing the server gave %v; want the place not returned named", err)
+	}
+}
+
+func TestAMakeThatLeavesAPlaceBesideItsErrorAbandonsIt(t *testing.T) {
+	m := newFakeMaker(t)
+	m.failMakes(errors.New("the make is refused"))
+	srv := newBox(t, testOptions(m))
+	r := client(t, srv)
+	if _, err := mk(t, r, `{}`); err == nil || !strings.Contains(err.Error(), "the make is refused") {
+		t.Fatalf("make gave %v; want the make's error", err)
+	}
+	made, returned, abandoned := m.recorded()
+	if len(made) != 1 || len(abandoned) != 1 || abandoned[0] != made[0] || len(returned) != 0 {
+		t.Errorf("made %v, returned %v, abandoned %v; want the place left by make abandoned", made, returned, abandoned)
 	}
 }
 

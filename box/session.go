@@ -18,6 +18,10 @@ import (
 // errEnded is the error of a call on a place that was returned or abandoned.
 var errEnded = errors.New("this session's place is ended: it was returned or abandoned")
 
+// errEnding is the error of an end, return or abandon that comes after the
+// session has ended: its place was settled by the session's end.
+var errEnding = errors.New("the session is ending; its place is settled by the session's end")
+
 // errMadeAlready is the error of a second make in a session.
 var errMadeAlready = errors.New("this session's place is made already")
 
@@ -104,6 +108,9 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 			_, err := o.Maker.Abandon(actx, made.ID)
 			cancel()
 			if err != nil {
+				// Close reports the place left behind, whether or not the call's
+				// answer reaches anyone.
+				s.srv.record(fmt.Errorf("the place %s was left behind: %w", made.ID, err))
 				return failed(fmt.Errorf("%w; the place %s could not be abandoned, so this session makes no other place: %w", cause, made.ID, err), partial)
 			}
 		}
@@ -131,7 +138,8 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 		var err error
 		made, err = o.Maker.Make(ctx, req)
 		if err != nil {
-			return refuse(err, partialOf(made), false)
+			// A place Make left behind beside its error is abandoned too.
+			return refuse(err, partialOf(made), made.ID != "")
 		}
 	}
 	remote, err := s.start(ctx, made)
@@ -320,10 +328,19 @@ func (s *session) detach() *connect.Remote {
 // that, and checks the place again under it, so a second end waits for the
 // first and answers the ended error. A success marks the place ended and
 // releases the session's hold. A failure leaves it live, so it can be tried
-// again.
+// again. Once the session has ended, a return or abandon that gets the lock is
+// refused: end settled the place, and a persistent place's hold is gone. The
+// maker's call is bounded by the return timeout, so a hung maker cannot hold
+// the end forever.
 func (s *session) endWith(ctx context.Context, end func(context.Context, string) (workspace.Returned, error)) (agenttool.Result, error) {
 	s.endMu.Lock()
 	defer s.endMu.Unlock()
+	s.mu.Lock()
+	closing := s.closing
+	s.mu.Unlock()
+	if closing {
+		return failed(errEnding, nil)
+	}
 	m, err := s.livePlace()
 	if err != nil {
 		return failed(err, nil)
@@ -331,7 +348,11 @@ func (s *session) endWith(ctx context.Context, end func(context.Context, string)
 	if r := s.detach(); r != nil {
 		r.Close()
 	}
-	res, err := end(ctx, m.ID)
+	// The call is not cut by the caller's cancel (the client's disconnect ends
+	// the session's requests), only by the return timeout.
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.srv.returnTimeout())
+	res, err := end(actx, m.ID)
+	cancel()
 	if err == nil {
 		s.mu.Lock()
 		s.ended = true

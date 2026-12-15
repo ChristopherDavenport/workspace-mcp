@@ -36,6 +36,7 @@ type fakeMaker struct {
 	returned   []string
 	abandoned  []string
 	abandonErr error // what Abandon answers, when set
+	makeErr    error // what Make answers beside the place it made, when set
 
 	// makeHook and returnHook hold a call of Make and of Return once it has
 	// begun, until the test releases them. nil lets the call run on.
@@ -58,11 +59,12 @@ func newHook() *hook {
 	return &hook{entered: make(chan struct{}, 16), release: make(chan struct{})}
 }
 
-// pass is the hook's call: it announces the call and waits for its release. A
-// nil hook passes at once.
-func (h *hook) pass() {
+// wait is the hook's call: it announces the call, then waits until the hook is
+// released, the context ends (its error is returned) or 30 seconds pass. A nil
+// hook passes at once.
+func (h *hook) wait(ctx context.Context) error {
 	if h == nil {
-		return
+		return nil
 	}
 	select {
 	case h.entered <- struct{}{}:
@@ -70,8 +72,16 @@ func (h *hook) pass() {
 	}
 	select {
 	case <-h.release:
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-time.After(30 * time.Second):
 	}
+	return nil
+}
+
+// pass is wait with no context, for a call that is not bounded.
+func (h *hook) pass() {
+	_ = h.wait(context.Background())
 }
 
 // failAbandons makes the fake maker's Abandon answer err from now on.
@@ -79,6 +89,14 @@ func (m *fakeMaker) failAbandons(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.abandonErr = err
+}
+
+// failMakes makes the fake maker's Make answer err beside the place it made,
+// so the place is left behind with its error.
+func (m *fakeMaker) failMakes(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.makeErr = err
 }
 
 // fetchCall is one call of the fake maker's Fetch: the place it was given and
@@ -116,9 +134,10 @@ func (m *fakeMaker) Make(_ context.Context, req workspace.MakeRequest) (workspac
 	id := fmt.Sprintf("0123456789%02x", len(m.made)+1)
 	m.reqs = append(m.reqs, req)
 	m.made = append(m.made, id)
+	makeErr := m.makeErr
 	m.mu.Unlock()
 	m.makeHook.pass()
-	return workspace.Made{ID: id, Workdir: m.dir, Place: fakePlace(), Persistent: req.Persistent}, nil
+	return workspace.Made{ID: id, Workdir: m.dir, Place: fakePlace(), Persistent: req.Persistent}, makeErr
 }
 
 // fakeFetchOutput is the output the fake maker's Fetch answers, so a test can
@@ -140,8 +159,9 @@ func (m *fakeMaker) fetches() []fetchCall {
 }
 
 // Return counts the calls running at once, and holds at its hook, which it
-// reaches after it has recorded the call.
-func (m *fakeMaker) Return(_ context.Context, id string) (workspace.Returned, error) {
+// reaches after it has recorded the call. A hold that its context ends answers
+// that context's error.
+func (m *fakeMaker) Return(ctx context.Context, id string) (workspace.Returned, error) {
 	n := m.returning.Add(1)
 	defer m.returning.Add(-1)
 	for {
@@ -153,7 +173,9 @@ func (m *fakeMaker) Return(_ context.Context, id string) (workspace.Returned, er
 	m.mu.Lock()
 	m.returned = append(m.returned, id)
 	m.mu.Unlock()
-	m.returnHook.pass()
+	if err := m.returnHook.wait(ctx); err != nil {
+		return workspace.Returned{}, err
+	}
 	return workspace.Returned{}, nil
 }
 
