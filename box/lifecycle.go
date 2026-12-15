@@ -99,7 +99,7 @@ func (s *session) returnTool() agenttool.Tool {
 				return failed(err, nil)
 			}
 			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
-				return s.endWith(tctx, s.srv.o.Maker.Return)
+				return s.endWith(tctx, toolReturn, s.srv.o.Maker.Return)
 			}, runningAs(toolReturn))
 		},
 		s.claim)
@@ -112,7 +112,7 @@ func (s *session) abandonTool() agenttool.Tool {
 			if _, err := s.livePlace(); err != nil {
 				return failed(err, nil)
 			}
-			return s.endWith(ctx, s.srv.o.Maker.Abandon)
+			return s.endWith(ctx, toolAbandon, s.srv.o.Maker.Abandon)
 		},
 		s.claim)
 }

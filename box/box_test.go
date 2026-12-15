@@ -36,6 +36,7 @@ type fakeMaker struct {
 	returned   []string
 	abandoned  []string
 	abandonErr error // what Abandon answers, when set
+	returnErr  error // what Return answers once its hold ends, when set
 	makeErr    error // what Make answers beside the place it made, when set
 
 	// makeHook and returnHook hold a call of Make and of Return once it has
@@ -89,6 +90,13 @@ func (m *fakeMaker) failAbandons(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.abandonErr = err
+}
+
+// failReturns makes the fake maker's Return answer err from now on.
+func (m *fakeMaker) failReturns(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.returnErr = err
 }
 
 // failMakes makes the fake maker's Make answer err beside the place it made,
@@ -183,7 +191,9 @@ func (m *fakeMaker) Return(ctx context.Context, id string) (workspace.Returned, 
 	if err := m.returnHook.wait(ctx); err != nil {
 		return workspace.Returned{}, err
 	}
-	return workspace.Returned{}, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return workspace.Returned{}, m.returnErr
 }
 
 func (m *fakeMaker) Abandon(_ context.Context, id string) (workspace.Returned, error) {

@@ -90,7 +90,9 @@ the arguments as they are, and the place's offering checks the stamp.
   harness calls it before `make`.
 - When a session ends with a place that is neither returned, abandoned nor
   persistent, the server **returns** it, so work is never lost. A
-  persistent place is left running and its hold is released.
+  persistent place is left running and its hold is released. A return or
+  abandon that failed is not tried again at the session's end: the place is
+  left to the next `sweep`, and `Close` names it.
 
 **One holder for a persistent place.** Across processes the maker's lock
 already refuses a second holder (`ErrLocked`). Within one process the

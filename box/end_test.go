@@ -212,7 +212,7 @@ func TestALateReturnAfterTheSessionEndIsRefused(t *testing.T) {
 		name string
 		end  func(context.Context, string) (workspace.Returned, error)
 	}{{"return", m.Return}, {"abandon", m.Abandon}} {
-		if _, err := s.endWith(ctx, late.end); err == nil || !strings.Contains(err.Error(), "settled by the session's end") {
+		if _, err := s.endWith(ctx, late.name, late.end); err == nil || !strings.Contains(err.Error(), "settled by the session's end") {
 			t.Errorf("a late %s gave %v; want the session is ending error", late.name, err)
 		}
 	}
@@ -246,10 +246,57 @@ func TestAReturnThatBlocksPastItsTimeoutEndsWithADeadline(t *testing.T) {
 	if ret.err == nil || !strings.Contains(ret.err.Error(), "deadline exceeded") {
 		t.Errorf("the blocked return gave %v; want a deadline error", ret.err)
 	}
-	// The place is still live, so the session's end tries to return it, within
-	// the same bound, and Close reports that the place was not returned.
-	if err := closeWithin(t, srv); err == nil || !strings.Contains(err.Error(), "was not returned") {
-		t.Errorf("closing the server gave %v; want the place not returned named", err)
+	// The return failed, so the session's end does not try it again: the place
+	// is left to the next sweep, and Close names it.
+	if err := closeWithin(t, srv); err == nil || !strings.Contains(err.Error(), "next sweep") {
+		t.Errorf("closing the server gave %v; want the place left for the next sweep named", err)
+	}
+	if _, returned, _ := m.recorded(); len(returned) != 1 {
+		t.Errorf("the maker returned %v; want the one blocked return and no settlement", returned)
+	}
+}
+
+// TestAFailedEndIsNotSettledAgain: a return or abandon that failed is not tried
+// again when the session ends. The maker is called once for the end, and Close
+// names the place left for the next sweep.
+func TestAFailedEndIsNotSettledAgain(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		fail func(*fakeMaker, error)
+		call func(*testing.T, *connect.Remote) (agenttool.Result, error)
+		// the maker's Return and Abandon calls the end makes, and no others
+		returns, abandons int
+	}{
+		{"return", (*fakeMaker).failReturns, runReturn, 1, 0},
+		{"abandon", (*fakeMaker).failAbandons, func(t *testing.T, r *connect.Remote) (agenttool.Result, error) {
+			return run(t, r, toolAbandon, "{}")
+		}, 0, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := newFakeMaker(t)
+			c.fail(m, errors.New("the "+c.name+" is refused"))
+			// Not newBox: Close's error is checked below, and newBox's cleanup
+			// would fail the test on it.
+			srv, err := NewServer(testOptions(m))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := client(t, srv)
+			ans, err := mk(t, r, `{}`)
+			if err != nil {
+				t.Fatalf("make: %v", err)
+			}
+			if _, err := c.call(t, r); err == nil || !strings.Contains(err.Error(), "is refused") {
+				t.Fatalf("%s gave %v; want the maker's error", c.name, err)
+			}
+			if err := closeWithin(t, srv); err == nil || !strings.Contains(err.Error(), ans.Made.ID) || !strings.Contains(err.Error(), "next sweep") {
+				t.Errorf("closing the server gave %v; want the place %s left after its %s failed, for the next sweep", err, ans.Made.ID, c.name)
+			}
+			made, returned, abandoned := m.recorded()
+			if len(made) != 1 || len(returned) != c.returns || len(abandoned) != c.abandons {
+				t.Errorf("made %v, returned %v, abandoned %v; want the place made and its one %s call, with no settlement", made, returned, abandoned, c.name)
+			}
+		})
 	}
 }
 

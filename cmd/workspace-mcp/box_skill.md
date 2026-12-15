@@ -53,7 +53,8 @@ which a return drops.
 - `abandon` drops the work. What a return would keep for a terminal
   repository is kept, and the result says where.
 - A session that ends with neither has its place returned for it, unless
-  the place is persistent.
+  the place is persistent. If a `return` or `abandon` failed, the session's
+  end does not try again: the place is left for the next `sweep`.
 
 ## Configure
 
