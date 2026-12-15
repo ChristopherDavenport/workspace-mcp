@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.3 - 2026-12-15
 
 - Added: offer.ServeOptions.Statement, a place statement read at each read of workspace:///place, for a place made after the server starts.
 - Changed: maker's dir check is exported as maker.CheckDir.
