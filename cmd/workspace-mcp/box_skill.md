@@ -29,8 +29,8 @@ first". A session makes one place.
 
 ## Work
 
-Use the standard tools as you would on any machine. The place has no
-network, so bring in dependencies with `fetch`. Its arguments are:
+Use the standard tools as you would on any machine. The place usually has
+no network, so bring in dependencies with `fetch`. Its arguments are:
 
 - `ecosystem`: the ecosystem, as the server's configuration names it.
 - `dir`: the directory the dependencies are added in, relative to the

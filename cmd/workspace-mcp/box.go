@@ -5,8 +5,14 @@ package main
 // the location, through agentworkspace's docker maker, and the place's own
 // workspace-mcp serve is run in it, so the session's tools act in the place.
 //
-// The network is none in this version, and the box sets no place proxy and no
-// ecosystems: a box with ecosystems or a network is left for a later part.
+// The place's network is the config's network: off (the default, no route
+// out), allow (the hosts it names) or on (any host). An allow or on network
+// goes through an egress proxy, which is this binary's hidden subcommand
+// `box egress ARGS...`: a sidecar runs it, and it serves
+// container.ProxyMain. The place's fetch goes through the same proxy, and its
+// ecosystems are the shipped ones, of which those the location is are
+// detected from --dir. The egress subcommand is internal: a person does not run
+// it, and its flags are ProxyMain's.
 
 import (
 	"context"
@@ -18,10 +24,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
+	"github.com/ChristopherDavenport/agentworkspace/container"
+	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
 	"github.com/ChristopherDavenport/toolbundle"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -112,7 +121,21 @@ type boxConfig struct {
 		RW         bool `json:"rw,omitempty"`
 		Persistent bool `json:"persistent,omitempty"`
 	} `json:"allow,omitempty"`
+	// Network is the place's network. Its internet is off (the default: no
+	// route out), allow (the hosts in network.allow, through the egress proxy)
+	// or on (any host, through the same proxy). Hosts are given with allow alone.
+	Network struct {
+		Internet string   `json:"internet,omitempty"`
+		Allow    []string `json:"allow,omitempty"`
+	} `json:"network,omitempty"`
 }
+
+// The values of the config's network.internet.
+const (
+	internetOff   = "off"
+	internetOn    = "on"
+	internetAllow = "allow"
+)
 
 // boxFlags are the box command's flags that the options take.
 type boxFlags struct {
@@ -145,15 +168,98 @@ func loadBoxConfig(path string) (boxConfig, error) {
 	if l := cfg.Limits; l.CPUs < 0 || l.MemoryBytes < 0 || l.PIDs < 0 {
 		return boxConfig{}, fmt.Errorf("limits cpus %v, memory_bytes %d and pids %d are negative", l.CPUs, l.MemoryBytes, l.PIDs)
 	}
+	if err := checkNetwork(cfg.Network.Internet, cfg.Network.Allow); err != nil {
+		return boxConfig{}, err
+	}
 	return cfg, nil
 }
 
-// boxOptions are the box's options for cfg, the flags f and the maker m. Each
-// place is made over f.dir from cfg's image and limits. Its offering is this
-// binary, mounted in the place, which serves the place's own directory: the
-// directory the maker starts the place in, which is the descriptor's root.
-// Offer omits --max-read when the read limit is zero.
-func boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker) (box.Options, error) {
+// checkNetwork refuses a network the place cannot have: an internet other than
+// off, on or allow (or the empty default, off); allow with no host; hosts with
+// an internet other than allow; and an empty host.
+func checkNetwork(internet string, hosts []string) error {
+	switch internet {
+	case "", internetOff, internetOn, internetAllow:
+	default:
+		return fmt.Errorf("network.internet %q: want %s, %s or %s", internet, internetOff, internetOn, internetAllow)
+	}
+	if internet == internetAllow && len(hosts) == 0 {
+		return errors.New("network.internet is allow, but network.allow names no host")
+	}
+	if internet != internetAllow && len(hosts) > 0 {
+		return fmt.Errorf("network.allow names hosts, which need network.internet %q", internetAllow)
+	}
+	for _, h := range hosts {
+		if h == "" {
+			return errors.New("network.allow names an empty host")
+		}
+	}
+	return nil
+}
+
+// boxNetwork is the place's network for cfg's internet and hosts, the networks
+// the maker lists for it, and the egress sidecar an allow or on network goes
+// through. Off, and no internet named, is a network with no route out and no
+// sidecar.
+func boxNetwork(cfg boxConfig, sidecar *container.ProxySidecar) (*workspace.PlaceNetwork, []string, *container.ProxySidecar, error) {
+	none := string(container.NetworkNone)
+	allow := string(container.NetworkAllow)
+	switch cfg.Network.Internet {
+	case "", internetOff:
+		return &workspace.PlaceNetwork{Mode: none}, []string{none}, nil, nil
+	case internetAllow:
+		return &workspace.PlaceNetwork{Mode: allow, Hosts: slices.Clone(cfg.Network.Allow)}, []string{none, allow}, sidecar, nil
+	case internetOn:
+		return &workspace.PlaceNetwork{Mode: allow, Hosts: []string{"*"}}, []string{none, allow}, sidecar, nil
+	}
+	return nil, nil, nil, fmt.Errorf("network.internet %q: want %s, %s or %s", cfg.Network.Internet, internetOff, internetOn, internetAllow)
+}
+
+// boxPlan is the maker's options for cfg over dir, with self, this binary, as
+// the place's offering and as the program of the egress sidecar and the fetch
+// proxy. It also returns the place's network and the names of the ecosystems
+// dir is, which the request names. It reads dir, to detect the ecosystems, and
+// makes nothing.
+func boxPlan(cfg boxConfig, dir, self string) (checkout.DockerOptions, *workspace.PlaceNetwork, []string, error) {
+	sidecar := &container.ProxySidecar{Binary: self, Args: []string{"box", "egress"}}
+	nw, networks, placeProxy, err := boxNetwork(cfg, sidecar)
+	if err != nil {
+		return checkout.DockerOptions{}, nil, nil, err
+	}
+	all, err := ecosystem.Defaults()
+	if err != nil {
+		return checkout.DockerOptions{}, nil, nil, fmt.Errorf("ecosystems: %w", err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return checkout.DockerOptions{}, nil, nil, fmt.Errorf("--dir %s: %w", dir, err)
+	}
+	defer root.Close()
+	var names []string
+	for _, e := range ecosystem.Detect(root) {
+		names = append(names, e.Name())
+	}
+	opts := checkout.DockerOptions{
+		StateDir:   cfg.StateDir,
+		LockDir:    cfg.LockDir,
+		Runtime:    workspace.Runtime(cfg.Runtime),
+		Networks:   networks,
+		PlaceProxy: placeProxy,
+		FetchProxy: sidecar,
+		Ecosystems: all,
+		Offering:   self,
+	}
+	return opts, nw, names, nil
+}
+
+// boxOptions are the box's options for cfg, the flags f, the maker m, the
+// place's network nw and the ecosystem names the request names (from boxPlan).
+// Each place is made over f.dir from cfg's image and limits. Its offering is
+// this binary, mounted in the place, which serves the place's own directory:
+// the directory the maker starts the place in, which is the descriptor's root.
+// Offer omits --max-read when the read limit is zero. MaxReadBytes is the
+// read limit; the box sets no MaxLimits.
+func boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, nw *workspace.PlaceNetwork, names []string) (box.Options, error) {
 	maxRead := f.maxRead
 	return box.Options{
 		Name:    "workspace-mcp",
@@ -171,6 +277,8 @@ func boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker) (box.Options
 				MemoryBytes: cfg.Limits.MemoryBytes,
 				PIDs:        cfg.Limits.PIDs,
 			},
+			Network:    nw,
+			Ecosystems: names,
 		},
 		Allow: box.Allow{
 			RW:         cfg.Allow.RW || f.allowRW,
@@ -188,18 +296,33 @@ func boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker) (box.Options
 	}, nil
 }
 
+// boxEgress is box egress ARGS...: the egress proxy a place's sidecar runs,
+// with the arguments container.ProxyMain reads (--listen, --rules, --check).
+// Its flags are not parsed here. It returns 0 when the proxy ends cleanly and
+// 1 when it fails.
+func boxEgress(ctx context.Context, args []string, stderr io.Writer) int {
+	if err := container.ProxyMain(ctx, args, stderr); err != nil {
+		fmt.Fprintf(stderr, "workspace-mcp box egress: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
 // serveBox is the box command: it parses its flags, makes the docker maker
 // and serves the box over standard input and output until the client hangs up
 // or ctx ends. It returns the exit status: 0 for success, 1 for a failure to
-// serve and 2 for a usage error.
+// serve and 2 for a usage error. The argument egress runs boxEgress instead.
 func serveBox(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "export-skill" {
 		return exportBoxSkill(args[1:], stderr)
 	}
+	if len(args) > 0 && args[0] == "egress" {
+		return boxEgress(ctx, args[1:], stderr)
+	}
 	fs := flag.NewFlagSet("workspace-mcp box", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dir := fs.String("dir", ".", "the location the box's places are made over")
-	config := fs.String("config", "", "a JSON file with the place's image (required), runtime, limits, state and lock directories, and what a session may choose")
+	dir := fs.String("dir", ".", "the location the box's places are made over; its ecosystems are detected from it")
+	config := fs.String("config", "", "a JSON file with the place's image (required), runtime, limits, state and lock directories, what a session may choose, and the network (network.internet off, on or allow, and network.allow hosts)")
 	maxRead := fs.Int64("max-read", 0, "the most bytes of a file that read scans, edit rewrites and bash's analyzer reads in a place (0 is the tools' default)")
 	allowRW := fs.Bool("allow-rw", false, "let a session's make choose mode rw, which the maker may refuse")
 	allowPersistent := fs.Bool("allow-persistent", false, "let a session's make choose a persistent place")
@@ -236,17 +359,17 @@ func serveBox(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		fmt.Fprintf(stderr, "workspace-mcp box: %v\n", err)
 		return 1
 	}
-	m, err := checkout.NewDocker(checkout.DockerOptions{
-		StateDir: cfg.StateDir,
-		LockDir:  cfg.LockDir,
-		Runtime:  workspace.Runtime(cfg.Runtime),
-		Offering: self,
-	})
+	plan, nw, names, err := boxPlan(cfg, abs, self)
+	if err != nil {
+		fmt.Fprintf(stderr, "workspace-mcp box: %v\n", err)
+		return 2
+	}
+	m, err := checkout.NewDocker(plan)
 	if err != nil {
 		fmt.Fprintf(stderr, "workspace-mcp box: %v\n", err)
 		return 1
 	}
-	opts, err := boxOptions(cfg, boxFlags{dir: abs, maxRead: *maxRead, allowRW: *allowRW, allowPersistent: *allowPersistent}, m)
+	opts, err := boxOptions(cfg, boxFlags{dir: abs, maxRead: *maxRead, allowRW: *allowRW, allowPersistent: *allowPersistent}, m, nw, names)
 	if err != nil {
 		fmt.Fprintf(stderr, "workspace-mcp box: %v\n", err)
 		return 2

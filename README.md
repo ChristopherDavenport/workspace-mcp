@@ -104,10 +104,18 @@ The config is one JSON object, and an unknown field is refused:
 | `lock_dir` | the directory for the containers' locks |
 | `allow.rw` | a session's `make` may choose mode `rw` |
 | `allow.persistent` | a session's `make` may choose a persistent place |
+| `network.internet` | `off` (the default: no route out), `allow` (the hosts in `network.allow`) or `on` (any host); `allow` and `on` go through an egress proxy |
+| `network.allow` | the hosts an `allow` network reaches, as the proxy's allow list takes them: a host, `*.domain`, or `*`, each with an optional `:port`; required with `allow`, refused with any other `internet` |
+
+A place's ecosystems are the shipped ones, and those the `--dir` project is
+(its `go.mod`, for one), detected when the server starts and named in each
+`make`. `fetch` brings in the dependencies of those ecosystems through the
+fetch proxy, which is always set, whatever `network.internet` says. The
+config names no ecosystem.
 
 A session serves three tool sets. `workspace-mcp/place` holds `make`,
 `return`, `abandon`, `status`, `discards` and `sweep`. `workspace-mcp/fetch`
-holds `fetch`, for a place with no network. `workspace-mcp/standard` holds
+holds `fetch`. `workspace-mcp/standard` holds
 the standard tools, relayed into the place. The place's statement is the
 resource `workspace:///place`.
 
@@ -124,9 +132,11 @@ the return at a session's end, runs to the maker's end or to the return
 timeout (10 minutes): neither a cancel nor an interrupt cuts it short, so
 an interrupted server may take that long to exit.
 
-Not yet: network allow-lists and ecosystems, so a box has no network and
-`fetch` has no ecosystem to run until the config can name them; and serving
-over HTTP.
+A place's egress and fetch proxies are sidecars that run this binary's
+hidden `box egress` subcommand, which serves the proxy; it is not a command
+to run by hand.
+
+Not yet: serving over HTTP.
 
 ## The maker offering
 

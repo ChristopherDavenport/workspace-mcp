@@ -136,7 +136,10 @@ The functions keep `box` free of `checkout` and docker. The command
    over stdio, with a box config file (image, runtime, limits, network,
    allow) and the place's offering as `workspace-mcp serve` in the place.
    `export-skill` writes the box skill. README and CHANGELOG. A real-docker
-   test behind the `docker` tag.
+   test behind the `docker` tag. Done: the network (`network.internet`,
+   `network.allow`) and the ecosystems detected from `--dir`, with the
+   fetch proxy always set and the hidden `box egress` as the sidecar's
+   program.
 5. **dax**: the local box path runs `box.Server` in process over
    in-memory transports, with the place's offering as `dax execute` and
    `agent.ServedSets` as its sets. dax calls `sweep` and `make` at start
