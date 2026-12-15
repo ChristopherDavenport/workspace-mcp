@@ -7,6 +7,7 @@ versions may break the API.
 
 ## Unreleased
 
+- Dependencies: agentworkspace v0.0.16 (the place statement's types, `Maker`, `checkout`, `container` and `ecosystem`), with mcpworkspace and tunnel v0.0.16; agenttool v0.0.38, mcpclient and mcpserver v0.0.38 (a completed task keeps its work's error and record).
 - Added: package `maker`, the maker offering: `Set` serves an `agentworkspace.Maker`'s methods as the tools `make`, `fetch`, `return`, `abandon`, `discards`, `status` and `sweep` (set `workspace-mcp/maker`, version 1), with the requests checked before the maker sees them, and `connect.Maker`, the client that calls them by name over an executor, in process or over MCP. A partial result and the mode flag travel in an error's record. Under a task store a failed `fetch` or `return` ends its task completed with isError and its record, as a failed inline call does.
 - Added: the maker offering's `make` takes `persistent` (a place that outlives its session, as `MakeRequest.Persistent`) and `network` (`{mode: none|allow, hosts}`, as `MakeRequest.Network`), and its answer carries `persistent`. Mode `rw` is built: it gives the agent the person's own tree to write in place, which is not isolated, so the description no longer calls it reserved. The set stays version 1, as it is not yet released.
 - Fixed: the `background` tool's close no longer races a start still under way: it read the process a start was writing (the race detector failed dax's `TestTheBackgroundToolsRecordsAreOnTheRecord` on Go 1.27).
