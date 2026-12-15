@@ -360,8 +360,11 @@ func (s *session) endWith(ctx context.Context, name string, end func(context.Con
 	res, err := end(actx, m.ID)
 	cancel()
 	if err == nil {
+		// A success clears the failed end of an earlier call: the place is ended,
+		// so the session's end has nothing left to settle.
 		s.mu.Lock()
 		s.ended = true
+		s.endName, s.endErr = "", nil
 		s.mu.Unlock()
 		s.srv.unhold(s.srv.o.Request.Location, s)
 	} else {
@@ -395,13 +398,16 @@ func (s *session) end() error {
 }
 
 // settle ends the place m, which is neither returned nor abandoned: its
-// offering is detached and closed, and the place is returned, unless it is
-// persistent, when it is left running and the hold is released. A return that
-// fails is an error, and the place stays as it is. When an end of the place
-// (return or abandon) already failed, the maker is not called again: the place
-// is left to the next sweep, and settle returns an error that names it, which
-// Close reports. The caller holds endMu, and settle does nothing when the place
-// was ended in the meantime.
+// offering is detached and closed, and the hold is released. Then, when an end
+// of the place (return or abandon) failed, the maker is not called again: the
+// place is left, and settle returns an error that names it, which Close reports.
+// That holds for a persistent place too. Otherwise a persistent place is left
+// running, and any other is returned; a return that fails is an error, and the
+// place stays as it is. The next sweep settles a left place only from a process
+// that does not hold it: a maker holds its place while its process lives, so a
+// long-lived server's own sweep does not, and `workspace-mcp box` and dax sweep
+// at start. The caller holds endMu, and settle does nothing when the place was
+// ended in the meantime.
 func (s *session) settle(m workspace.Made, persist bool) error {
 	s.mu.Lock()
 	ended, endName, endErr := s.ended, s.endName, s.endErr
@@ -413,11 +419,11 @@ func (s *session) settle(m workspace.Made, persist bool) error {
 		r.Close()
 	}
 	s.srv.unhold(s.srv.o.Request.Location, s)
-	if persist {
-		return nil
-	}
 	if endName != "" {
 		return fmt.Errorf("the place %s was left after its %s failed (%w); the next sweep settles it", m.ID, endName, endErr)
+	}
+	if persist {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.srv.returnTimeout())
 	defer cancel()

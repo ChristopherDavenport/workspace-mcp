@@ -258,31 +258,45 @@ func TestAReturnThatBlocksPastItsTimeoutEndsWithADeadline(t *testing.T) {
 
 // TestAFailedEndIsNotSettledAgain: a return or abandon that failed is not tried
 // again when the session ends. The maker is called once for the end, and Close
-// names the place left for the next sweep.
+// names the place left for the next sweep. A persistent place whose end failed
+// is named too: settle reports it before it would leave a persistent place
+// running.
 func TestAFailedEndIsNotSettledAgain(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		fail func(*fakeMaker, error)
-		call func(*testing.T, *connect.Remote) (agenttool.Result, error)
+		name       string
+		persistent bool
+		fail       func(*fakeMaker, error)
+		call       func(*testing.T, *connect.Remote) (agenttool.Result, error)
 		// the maker's Return and Abandon calls the end makes, and no others
 		returns, abandons int
 	}{
-		{"return", (*fakeMaker).failReturns, runReturn, 1, 0},
-		{"abandon", (*fakeMaker).failAbandons, func(t *testing.T, r *connect.Remote) (agenttool.Result, error) {
+		{"return", false, (*fakeMaker).failReturns, runReturn, 1, 0},
+		{"abandon", false, (*fakeMaker).failAbandons, func(t *testing.T, r *connect.Remote) (agenttool.Result, error) {
+			return run(t, r, toolAbandon, "{}")
+		}, 0, 1},
+		{"persistent return", true, (*fakeMaker).failReturns, runReturn, 1, 0},
+		{"persistent abandon", true, (*fakeMaker).failAbandons, func(t *testing.T, r *connect.Remote) (agenttool.Result, error) {
 			return run(t, r, toolAbandon, "{}")
 		}, 0, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := newFakeMaker(t)
 			c.fail(m, errors.New("the "+c.name+" is refused"))
+			o := testOptions(m)
+			o.Allow.Persistent = true
+			o.Persistent = func(context.Context, string) (workspace.Made, bool, error) { return workspace.Made{}, false, nil }
 			// Not newBox: Close's error is checked below, and newBox's cleanup
 			// would fail the test on it.
-			srv, err := NewServer(testOptions(m))
+			srv, err := NewServer(o)
 			if err != nil {
 				t.Fatal(err)
 			}
 			r := client(t, srv)
-			ans, err := mk(t, r, `{}`)
+			args := `{}`
+			if c.persistent {
+				args = `{"persistent":true}`
+			}
+			ans, err := mk(t, r, args)
 			if err != nil {
 				t.Fatalf("make: %v", err)
 			}
@@ -297,6 +311,56 @@ func TestAFailedEndIsNotSettledAgain(t *testing.T) {
 				t.Errorf("made %v, returned %v, abandoned %v; want the place made and its one %s call, with no settlement", made, returned, abandoned, c.name)
 			}
 		})
+	}
+}
+
+// TestASecondEndAfterAFailedOneSettlesNothing: a return that fails and a second
+// return that succeeds leave the place ended, so the session's end has nothing
+// to settle: the maker is called twice and Close reports nothing.
+func TestASecondEndAfterAFailedOneSettlesNothing(t *testing.T) {
+	m := newFakeMaker(t)
+	m.failReturns(errors.New("the return is refused"))
+	srv := newBox(t, testOptions(m))
+	r := client(t, srv)
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatalf("make: %v", err)
+	}
+	if _, err := runReturn(t, r); err == nil || !strings.Contains(err.Error(), "is refused") {
+		t.Fatalf("the first return gave %v; want the maker's error", err)
+	}
+	// The maker accepts the next return: the fake's Return answers its error
+	// only while it is set.
+	m.failReturns(nil)
+	if _, err := runReturn(t, r); err != nil {
+		t.Fatalf("the second return: %v", err)
+	}
+	if err := closeWithin(t, srv); err != nil {
+		t.Errorf("closing the server gave %v; want nil", err)
+	}
+	if _, returned, _ := m.recorded(); len(returned) != 2 {
+		t.Errorf("the maker returned %v; want exactly two Return calls", returned)
+	}
+}
+
+// TestAPersistentPlaceWithNoEndAttemptIsLeftRunning: a persistent place that
+// was never returned or abandoned is left running at the session's end, so
+// Close reports nothing and the maker is not called.
+func TestAPersistentPlaceWithNoEndAttemptIsLeftRunning(t *testing.T) {
+	m := newFakeMaker(t)
+	o := testOptions(m)
+	o.Allow.Persistent = true
+	o.Persistent = func(context.Context, string) (workspace.Made, bool, error) { return workspace.Made{}, false, nil }
+	srv := newBox(t, o)
+	r := client(t, srv)
+	if _, err := mk(t, r, `{"persistent":true}`); err != nil {
+		t.Fatalf("make: %v", err)
+	}
+	if err := closeWithin(t, srv); err != nil {
+		t.Errorf("closing the server gave %v; want nil", err)
+	}
+	made, returned, abandoned := m.recorded()
+	if len(made) != 1 || len(returned) != 0 || len(abandoned) != 0 {
+		t.Errorf("made %v, returned %v, abandoned %v; want the place made and no maker end call", made, returned, abandoned)
 	}
 }
 

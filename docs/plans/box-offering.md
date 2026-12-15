@@ -92,7 +92,10 @@ the arguments as they are, and the place's offering checks the stamp.
   persistent, the server **returns** it, so work is never lost. A
   persistent place is left running and its hold is released. A return or
   abandon that failed is not tried again at the session's end: the place is
-  left to the next `sweep`, and `Close` names it.
+  left to the next `sweep`, and `Close` names it (a persistent place too). That
+  sweep must come from a process that does not hold the place: a maker holds
+  its place while its process lives, so a long-lived server's own sweep does
+  not settle it; `workspace-mcp box` and dax sweep at start.
 
 **One holder for a persistent place.** Across processes the maker's lock
 already refuses a second holder (`ErrLocked`). Within one process the

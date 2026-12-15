@@ -75,7 +75,9 @@ var errClosing = errors.New("the server is closing")
 // statement. A session's place is returned when the session ends, unless it
 // was returned or abandoned before, it is persistent, or a return or abandon
 // of it failed: then the session's end does not try again, and the next sweep
-// settles the place.
+// settles the place, from a process that does not hold it (a maker holds its
+// place while its process lives, so a long-lived server's own sweep does not;
+// `workspace-mcp box` and dax sweep at start).
 type Server struct {
 	o   Options
 	rel *relay
@@ -168,8 +170,10 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 // and waits for the sessions' ends and the makes in flight to be settled: a
 // session's place that is neither returned, abandoned nor persistent is
 // returned then, unless a return or abandon of it failed, when it is left for
-// the next sweep. It returns the errors of those settlements, and so names each
-// place left. A client need not be closed first.
+// the next sweep, which settles it only from a process that does not hold the
+// place (a long-lived server's own sweep does not; `workspace-mcp box` and dax
+// sweep at start). It returns the errors of those settlements, and so names
+// each place left. A client need not be closed first.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
