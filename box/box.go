@@ -1,0 +1,210 @@
+package box
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"sync"
+	"time"
+
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
+	"github.com/ChristopherDavenport/workspace-mcp/toolset"
+)
+
+// Allow is what a session's make may choose beyond the server's request.
+type Allow struct {
+	// RW lets a make choose mode rw, which the maker may refuse.
+	RW bool
+	// Persistent lets a make choose a persistent place.
+	Persistent bool
+}
+
+// Options are a box server's: the maker that makes the places, what a
+// session's make asks of it, and how the place's offering is started and
+// reached.
+type Options struct {
+	// Name and Version are the server's implementation, and the client's
+	// implementation to the place's offering.
+	Name, Version string
+	// Maker makes, returns, abandons and sweeps the places.
+	Maker workspace.Maker
+	// ExecArgv is the command line that runs argv in the made place id
+	// (checkout.DockerMaker.ExecArgv with Interactive set, in the command).
+	ExecArgv func(ctx context.Context, id string, argv []string) ([]string, error)
+	// Persistent finds location's running persistent place
+	// (DockerMaker.Persistent). nil when the maker keeps none.
+	Persistent func(ctx context.Context, location string) (workspace.Made, bool, error)
+	// Request is the request every make starts from: the location, the
+	// image, the limits, the network. A make chooses only the mode and
+	// persistence, which Allow permits.
+	Request workspace.MakeRequest
+	// Allow is what a session's make may choose.
+	Allow Allow
+	// Offer is the argv that runs the place's offering in the made place.
+	Offer func(workspace.Made) []string
+	// Sets are the sets the place's offering serves, the same builders.
+	Sets []toolset.Builder
+	// MaxReadBytes is the read limit asked of the place's offering, and the
+	// ceiling of the sessions' own reads. Zero is the default.
+	MaxReadBytes int64
+	// Dial opens the transport to the place's offering from the full argv
+	// that ExecArgv gave. nil runs it as a command over its standard input
+	// and output. A test gives an in-process one.
+	Dial func(ctx context.Context, argv []string) (sdk.Transport, error)
+	// ReturnTimeout bounds the return of a session's place at the session's
+	// end. Zero is ten minutes.
+	ReturnTimeout time.Duration
+}
+
+// boxKind is the kind a box names its offering by, before a place is made.
+const boxKind = "box"
+
+// errClosed is Connect's error once the server is closed.
+var errClosed = errors.New("box: the server is closed")
+
+// Server serves MCP sessions, each one a box: a session makes at most one
+// place, with the lifecycle tools, the place's relayed tools and the place
+// statement. A session's place is returned when the session ends, unless it
+// was returned or abandoned before, or it is persistent.
+type Server struct {
+	o   Options
+	rel *relay
+
+	mu     sync.Mutex
+	closed bool
+	holds  map[string]*session // the session holding each persistent location
+	ends   sync.WaitGroup      // the sessions whose ends are not yet settled
+	errs   []error             // the errors of settling the sessions' places
+}
+
+// NewServer checks o and builds the relay of its sets once. The sets are
+// built over a throwaway directory, so a set that fails fails here.
+func NewServer(o Options) (*Server, error) {
+	switch {
+	case o.Maker == nil:
+		return nil, errors.New("box: no Maker")
+	case o.ExecArgv == nil:
+		return nil, errors.New("box: no ExecArgv")
+	case o.Offer == nil:
+		return nil, errors.New("box: no Offer")
+	case o.Sets == nil:
+		return nil, errors.New("box: no Sets")
+	}
+	rel, err := newRelay(o.Sets)
+	if err != nil {
+		return nil, fmt.Errorf("box: the place's sets: %w", err)
+	}
+	return &Server{o: o, rel: rel, holds: map[string]*session{}}, nil
+}
+
+// Connect serves one session over t, on an offering of its own: the
+// lifecycle tools, the relayed tools and the place statement, as the
+// session's place stands. The session's place is settled when the session
+// ends. Server.Close waits for that.
+func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSession, error) {
+	sess := s.newSession()
+	sets := append([]toolset.Builder{sess.lifecycle()}, s.rel.builders(sess.l)...)
+	srv, err := offer.NewServer(offer.ServeOptions{
+		Name: s.o.Name, Version: s.o.Version, Processes: true,
+		// Before a make the view has no workspace, and a client refuses an
+		// offering that names none, so the box names itself: its kind and the
+		// location its places are made over.
+		Descriptor:   workspace.Descriptor{Kind: boxKind, Root: s.o.Request.Location},
+		Statement:    sess.statement,
+		MaxReadBytes: s.o.MaxReadBytes,
+	}, toolset.Env{Workspace: sess.v}, sets...)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		srv.Close()
+		return nil, errClosed
+	}
+	s.ends.Add(1)
+	s.mu.Unlock()
+	ss, err := srv.Connect(ctx, t, nil)
+	if err != nil {
+		srv.Close()
+		s.ends.Done()
+		return nil, err
+	}
+	go func() {
+		defer s.ends.Done()
+		_ = ss.Wait()
+		endErr := sess.end()
+		s.record(errors.Join(endErr, srv.Close()))
+	}()
+	return ss, nil
+}
+
+// Close refuses further sessions and waits for the sessions' ends to be
+// settled: a session's place that is neither returned, abandoned nor
+// persistent is returned then. It returns the errors of those settlements.
+// The sessions end when their transports close, so a caller closes its
+// clients first.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.ends.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return errors.Join(s.errs...)
+}
+
+// record keeps err, a settlement's error, for Close to return.
+func (s *Server) record(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.errs = append(s.errs, err)
+}
+
+// returnTimeout is the bound of a session's return at its end.
+func (s *Server) returnTimeout() time.Duration {
+	if s.o.ReturnTimeout > 0 {
+		return s.o.ReturnTimeout
+	}
+	return defaultReturnTimeout
+}
+
+// defaultReturnTimeout is the return bound when Options.ReturnTimeout is zero.
+const defaultReturnTimeout = 10 * time.Minute
+
+// hold takes the hold of a persistent location for sess. Another session's
+// hold refuses it, so one location has one holder in the server.
+func (s *Server) hold(location string, sess *session) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if other := s.holds[location]; other != nil && other != sess {
+		return fmt.Errorf("the persistent place at %s is held by another session", location)
+	}
+	s.holds[location] = sess
+	return nil
+}
+
+// unhold releases sess's hold of location, if it has one.
+func (s *Server) unhold(location string, sess *session) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.holds[location] == sess {
+		delete(s.holds, location)
+	}
+}
+
+// dialCommand runs argv as a command: the place's offering, served over its
+// standard input and output.
+func dialCommand(_ context.Context, argv []string) (sdk.Transport, error) {
+	if len(argv) == 0 {
+		return nil, errors.New("box: no command line for the place's offering")
+	}
+	return &sdk.CommandTransport{Command: exec.Command(argv[0], argv[1:]...)}, nil
+}

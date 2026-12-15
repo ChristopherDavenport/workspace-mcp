@@ -1,0 +1,351 @@
+package box
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"sync"
+
+	"github.com/ChristopherDavenport/agenttool"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/workspace-mcp/connect"
+)
+
+// errEnded is the error of a call on a place that was returned or abandoned.
+var errEnded = errors.New("this session's place is ended: it was returned or abandoned")
+
+// errMadeAlready is the error of a second make in a session.
+var errMadeAlready = errors.New("this session's place is made already")
+
+// session is one MCP session's box: its lazy relayed tools (l), its view of
+// the place's files and processes (v), and the two of them as one place
+// (pl). Its place is made by its make call and ended by return, abandon or
+// the session's end.
+type session struct {
+	srv *Server
+	l   *lazy
+	v   *view
+	pl  *place
+
+	mu      sync.Mutex
+	making  bool             // a make began and has not failed: a session makes one place
+	closing bool             // the session has ended
+	made    bool             // the session's place is made
+	ended   bool             // the place was returned or abandoned
+	m       workspace.Made   // the place, once made
+	persist bool             // the place is persistent
+	remote  *connect.Remote  // the place's offering, while it is attached
+	stmt    *workspace.Place // the place statement, once read
+}
+
+// newSession is a session with no place.
+func (s *Server) newSession() *session {
+	l := s.rel.lazy()
+	v := newView()
+	return &session{srv: s, l: l, v: v, pl: newPlace(l, v)}
+}
+
+// makePlace is the make tool: the server's request with the mode and
+// persistence the call chose, which the server must allow. It makes the
+// place, starts the place's offering in it, connects and checks its tools,
+// and answers the place and its statement. A failure after the place is made
+// abandons it, except a found persistent place, which is only let go.
+func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, error) {
+	o := s.srv.o
+	mode := a.Mode
+	if mode == "" {
+		mode = workspace.ModeClone
+	}
+	switch {
+	case mode == workspace.ModeRW && !o.Allow.RW:
+		return failed(errors.New("mode rw is not allowed: this server's Options.Allow.RW is off"), nil)
+	case a.Persistent && !o.Allow.Persistent:
+		return failed(errors.New("persistent is not allowed: this server's Options.Allow.Persistent is off"), nil)
+	}
+	s.mu.Lock()
+	busy := s.making
+	s.making = true
+	s.mu.Unlock()
+	if busy {
+		return failed(errMadeAlready, nil)
+	}
+	req := o.Request
+	req.Mode, req.Persistent = mode, a.Persistent
+	loc := req.Location
+	var (
+		made  workspace.Made
+		found bool // the place is the location's running persistent place
+		held  bool // this session took the location's hold
+	)
+	// refuse ends the make as a failure. A place it made is abandoned (a
+	// found one is only let go), unless that fails: then the session makes no
+	// other place, since one is left behind.
+	refuse := func(cause error, partial json.RawMessage, placed bool) (agenttool.Result, error) {
+		if placed && !found {
+			if _, err := o.Maker.Abandon(context.WithoutCancel(ctx), made.ID); err != nil {
+				return failed(fmt.Errorf("%w; the place %s could not be abandoned, so this session makes no other place: %w", cause, made.ID, err), partial)
+			}
+		}
+		if held {
+			s.srv.unhold(loc, s)
+		}
+		s.mu.Lock()
+		s.making = false
+		s.mu.Unlock()
+		return failed(cause, partial)
+	}
+	if a.Persistent && o.Persistent != nil {
+		p, ok, err := o.Persistent(ctx, loc)
+		if err != nil {
+			return refuse(err, nil, false)
+		}
+		if ok {
+			made, found = p, true
+		}
+	}
+	if a.Persistent {
+		if err := s.srv.hold(loc, s); err != nil {
+			return refuse(err, nil, false)
+		}
+		held = true
+	}
+	if !found {
+		var err error
+		made, err = o.Maker.Make(ctx, req)
+		if err != nil {
+			return refuse(err, partialOf(made), false)
+		}
+	}
+	remote, err := s.start(ctx, made)
+	if err != nil {
+		return refuse(err, nil, true)
+	}
+	s.mu.Lock()
+	s.made, s.m, s.persist, s.remote = true, made, a.Persistent, remote
+	late := s.closing
+	s.mu.Unlock()
+	if late {
+		// The session ended while its place was made: nothing else will end
+		// it, so it is settled here.
+		s.srv.record(s.settle(made, a.Persistent))
+		return failed(errors.New("the session ended while its place was made, so the place was settled"), nil)
+	}
+	st, err := s.statement(ctx)
+	if err != nil {
+		return failed(fmt.Errorf("the place is made, but its statement could not be read: %w", err), partialOf(made))
+	}
+	return done(map[string]any{"made": made, "place": st}, nil)
+}
+
+// start runs the place's offering in the made place, connects to it, checks
+// that it serves the relay's sets and tools, and attaches it to the session.
+func (s *session) start(ctx context.Context, m workspace.Made) (*connect.Remote, error) {
+	o := s.srv.o
+	argv, err := o.ExecArgv(ctx, m.ID, o.Offer(m))
+	if err != nil {
+		return nil, fmt.Errorf("box: the place's offering command: %w", err)
+	}
+	dial := o.Dial
+	if dial == nil {
+		dial = dialCommand
+	}
+	t, err := dial(ctx, argv)
+	if err != nil {
+		return nil, fmt.Errorf("box: the place's offering: %w", err)
+	}
+	r, err := connect.Connect(context.WithoutCancel(ctx), t, connect.ConnectOptions{
+		Name: o.Name, Version: o.Version, MaxReadBytes: o.MaxReadBytes,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("box: the place's offering: %w", err)
+	}
+	if err := sameListing(s.srv.rel, r); err != nil {
+		r.Close()
+		return nil, err
+	}
+	if err := s.pl.attach(r); err != nil {
+		r.Close()
+		return nil, err
+	}
+	return r, nil
+}
+
+// sameListing says whether the place's offering x serves the sets and tools
+// the relay relays: the same sets in order, and the same tools in order, each
+// with the same definition and claims. It names the first difference.
+func sameListing(rel *relay, x *connect.Remote) error {
+	if sets := x.Sets(); !slices.Equal(sets, rel.sets) {
+		return fmt.Errorf("the place's offering serves the sets %v, not the %v this server relays", sets, rel.sets)
+	}
+	got, err := x.Tools(context.Background())
+	if err != nil {
+		return err
+	}
+	if len(got) != len(rel.tools) {
+		return fmt.Errorf("the place's offering lists %d tools, not the %d this server relays", len(got), len(rel.tools))
+	}
+	for i := range got {
+		g, w := got[i], rel.tools[i]
+		if g.Name() != w.Name() {
+			return fmt.Errorf("the place's offering lists the tool %q where this server relays %q", g.Name(), w.Name())
+		}
+		a, errA := readOf(g)
+		b, errB := readOf(w)
+		if errA != nil || errB != nil || !reflect.DeepEqual(a, b) {
+			return fmt.Errorf("the place's offering's tool %q is not the one this server relays (its definition or claims differ)", g.Name())
+		}
+	}
+	return nil
+}
+
+// readOf is a tool as its JSON reads, with object keys in no order, so that
+// the same definition written in another order is the same. Resumes is left
+// out: the relay's records are made before a place is, so they cannot say
+// whether the place's offering finds its tasks again.
+func readOf(t connect.Tool) (any, error) {
+	b, err := json.Marshal(t)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	delete(m, "Resumes")
+	return m, nil
+}
+
+// statement is the place statement the offering serves: nil before the place
+// is made, so the read says it is not made yet; the made part with what the
+// place's offering observed, once made; and an error once the place is ended.
+// It is read once, then kept.
+func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
+	s.mu.Lock()
+	switch {
+	case !s.made:
+		s.mu.Unlock()
+		return nil, nil
+	case s.ended:
+		s.mu.Unlock()
+		return nil, errEnded
+	case s.stmt != nil:
+		st := s.stmt
+		s.mu.Unlock()
+		return st, nil
+	}
+	m, r := s.m, s.remote
+	s.mu.Unlock()
+	if r == nil {
+		return nil, errNoPlace
+	}
+	observed, err := r.Place(ctx)
+	if err != nil {
+		return nil, err
+	}
+	st := m.Place.Made()
+	if observed != nil {
+		st = workspace.MergePlace(m.Place, *observed)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stmt == nil {
+		s.stmt = &st
+	}
+	return s.stmt, nil
+}
+
+// livePlace is the session's place when it is made and not ended, else the
+// error that says why not.
+func (s *session) livePlace() (workspace.Made, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case !s.made:
+		return workspace.Made{}, errNoPlace
+	case s.ended:
+		return workspace.Made{}, errEnded
+	}
+	return s.m, nil
+}
+
+// madePlace is the session's place when it is made, ended or not.
+func (s *session) madePlace() (workspace.Made, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.made {
+		return workspace.Made{}, errNoPlace
+	}
+	return s.m, nil
+}
+
+// detach takes the place's offering away from the session's tools and returns
+// it, for the caller to close.
+func (s *session) detach() *connect.Remote {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.remote
+	s.remote = nil
+	s.pl.detach()
+	return r
+}
+
+// endWith ends the live place m: its offering is detached and closed, then
+// end (the maker's Return or Abandon) runs on it. A success marks the place
+// ended and releases the session's hold. A failure leaves it live, so it can
+// be tried again.
+func (s *session) endWith(ctx context.Context, m workspace.Made, end func(context.Context, string) (workspace.Returned, error)) (agenttool.Result, error) {
+	if r := s.detach(); r != nil {
+		r.Close()
+	}
+	res, err := end(ctx, m.ID)
+	if err == nil {
+		s.mu.Lock()
+		s.ended = true
+		s.mu.Unlock()
+		s.srv.unhold(s.srv.o.Request.Location, s)
+	}
+	return done(res, err)
+}
+
+// end is the session's end: the place is settled unless it was returned or
+// abandoned. closing is set under the same lock that reads the place, so a
+// make that finishes after this either is seen here or settles its own place
+// (see makePlace).
+func (s *session) end() error {
+	s.mu.Lock()
+	s.closing = true
+	live := s.made && !s.ended
+	m, persist := s.m, s.persist
+	s.mu.Unlock()
+	if !live {
+		return nil
+	}
+	return s.settle(m, persist)
+}
+
+// settle ends the place m, which is neither returned nor abandoned: its
+// offering is detached and closed, and the place is returned, unless it is
+// persistent, when it is left running and the hold is released. A return that
+// fails is an error, and the place stays as it is.
+func (s *session) settle(m workspace.Made, persist bool) error {
+	if r := s.detach(); r != nil {
+		r.Close()
+	}
+	s.srv.unhold(s.srv.o.Request.Location, s)
+	if persist {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.srv.returnTimeout())
+	defer cancel()
+	if _, err := s.srv.o.Maker.Return(ctx, m.ID); err != nil {
+		return fmt.Errorf("the session's place %s was not returned: %w", m.ID, err)
+	}
+	s.mu.Lock()
+	s.ended = true
+	s.mu.Unlock()
+	return nil
+}

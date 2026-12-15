@@ -1,0 +1,430 @@
+package box
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ChristopherDavenport/agenttool"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/connect"
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
+	"github.com/ChristopherDavenport/workspace-mcp/tools"
+	"github.com/ChristopherDavenport/workspace-mcp/toolset"
+)
+
+// fakeMaker is a maker over one directory. Each Make makes a place whose work
+// is that directory, and it records what the server asks of it. Its place's
+// offering is an offer server over the directory, dialed in memory.
+type fakeMaker struct {
+	dir   string
+	inner *offer.Server
+
+	mu        sync.Mutex
+	reqs      []workspace.MakeRequest
+	made      []string
+	returned  []string
+	abandoned []string
+}
+
+// newFakeMaker is a fake maker over a fresh directory, with its place's
+// offering serving the standard set there.
+func newFakeMaker(t *testing.T) *fakeMaker {
+	t.Helper()
+	dir, ws := localDir(t)
+	inner, err := offer.NewServer(offer.ServeOptions{Name: "place", Version: "test", Processes: true},
+		toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { inner.Close() })
+	return &fakeMaker{dir: dir, inner: inner}
+}
+
+// fakePlace is a made place: a network with no route and a process limit, both
+// the maker's word.
+func fakePlace() workspace.Place {
+	return workspace.Place{
+		Network: &workspace.Network{Source: workspace.SourceMade, Mode: workspace.NetworkNone},
+		Limits:  &workspace.Limits{Source: workspace.SourceMade, PIDs: 256},
+	}
+}
+
+func (m *fakeMaker) Make(_ context.Context, req workspace.MakeRequest) (workspace.Made, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := fmt.Sprintf("0123456789%02x", len(m.made)+1)
+	m.reqs = append(m.reqs, req)
+	m.made = append(m.made, id)
+	return workspace.Made{ID: id, Workdir: m.dir, Place: fakePlace(), Persistent: req.Persistent}, nil
+}
+
+func (m *fakeMaker) Fetch(context.Context, string, workspace.FetchRequest) (workspace.FetchResult, error) {
+	return workspace.FetchResult{}, errors.New("the fake maker does not fetch")
+}
+
+func (m *fakeMaker) Return(_ context.Context, id string) (workspace.Returned, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.returned = append(m.returned, id)
+	return workspace.Returned{}, nil
+}
+
+func (m *fakeMaker) Abandon(_ context.Context, id string) (workspace.Returned, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.abandoned = append(m.abandoned, id)
+	return workspace.Returned{}, nil
+}
+
+func (m *fakeMaker) Discards(context.Context, string) (workspace.DiscardList, error) {
+	return workspace.DiscardList{}, nil
+}
+
+func (m *fakeMaker) Status(context.Context, string) (workspace.PlaceStatus, error) {
+	return workspace.PlaceStatus{}, nil
+}
+
+func (m *fakeMaker) Sweep(context.Context) ([]workspace.Swept, error) { return nil, nil }
+
+// dial connects the place's offering in memory. argv is not read: the test's
+// ExecArgv names no process.
+func (m *fakeMaker) dial(_ context.Context, _ []string) (sdk.Transport, error) {
+	st, ct := sdk.NewInMemoryTransports()
+	if _, err := m.inner.Connect(context.Background(), st, nil); err != nil {
+		return nil, err
+	}
+	return ct, nil
+}
+
+// reqsMode is the mode of the last make's request.
+func (m *fakeMaker) reqsMode() workspace.MakeMode {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.reqs) == 0 {
+		return ""
+	}
+	return m.reqs[len(m.reqs)-1].Mode
+}
+
+// recorded reads the maker's record under its lock.
+func (m *fakeMaker) recorded() (made, returned, abandoned []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.made...), append([]string(nil), m.returned...), append([]string(nil), m.abandoned...)
+}
+
+// testOptions are the server's options over m: the standard set, a request
+// over /work/repo and an offering argv that names the place.
+func testOptions(m *fakeMaker) Options {
+	return Options{
+		Name: "box", Version: "test", Maker: m,
+		ExecArgv: func(_ context.Context, id string, _ []string) ([]string, error) {
+			return []string{"inner", id}, nil
+		},
+		Request: workspace.MakeRequest{Location: "/work/repo"},
+		Offer:   func(workspace.Made) []string { return []string{"offer"} },
+		Sets:    []toolset.Builder{toolset.Standard()},
+		Dial:    m.dial,
+	}
+}
+
+// closeWithin closes srv, which waits for its sessions' ends, and fails the
+// test if that takes more than 30 seconds.
+func closeWithin(t *testing.T, srv *Server) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- srv.Close() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(30 * time.Second):
+		t.Error("the server did not close: a session did not end")
+		return nil
+	}
+}
+
+// newBox is a server over o, closed when the test ends.
+func newBox(t *testing.T, o Options) *Server {
+	t.Helper()
+	srv, err := NewServer(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := closeWithin(t, srv); err != nil {
+			t.Errorf("closing the server: %v", err)
+		}
+	})
+	return srv
+}
+
+// client connects a client to srv in memory, closed when the test ends.
+func client(t *testing.T, srv *Server) *connect.Remote {
+	t.Helper()
+	st, ct := sdk.NewInMemoryTransports()
+	if _, err := srv.Connect(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	r, err := connect.Connect(context.Background(), ct, connect.ConnectOptions{Name: "client", Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	return r
+}
+
+// run calls tool with args on r, the call stamped as a decision would stamp it.
+func run(t *testing.T, r *connect.Remote, tool, args string) (agenttool.Result, error) {
+	t.Helper()
+	return r.Call(bounded(t), stamped(t, r, call(tool, args)))
+}
+
+// runReturn calls return on r as an inline call: the client takes no task, so
+// the call answers when the return ends. A task the server ran anyway is
+// waited for.
+func runReturn(t *testing.T, r *connect.Remote) (agenttool.Result, error) {
+	t.Helper()
+	res, err := r.Call(agenttool.ContextWithTasks(bounded(t), nil), stamped(t, r, call(toolReturn, "{}")))
+	if err == nil && res.Task != nil {
+		select {
+		case <-res.Task.Done():
+		case <-time.After(30 * time.Second):
+			t.Fatal("the return task did not end")
+		}
+	}
+	return res, err
+}
+
+// madeAnswer is what make answers: the place and its statement.
+type madeAnswer struct {
+	Made  workspace.Made  `json:"made"`
+	Place workspace.Place `json:"place"`
+}
+
+// mk calls make with args and decodes its answer.
+func mk(t *testing.T, r *connect.Remote, args string) (madeAnswer, error) {
+	t.Helper()
+	var ans madeAnswer
+	res, err := run(t, r, toolMake, args)
+	if err != nil {
+		return ans, err
+	}
+	if err := json.Unmarshal([]byte(tools.Text(res)), &ans); err != nil {
+		t.Fatalf("make answered %q: %v", tools.Text(res), err)
+	}
+	return ans, nil
+}
+
+// oneTool is a set of one tool, which the standard set is not.
+func oneTool(toolset.Env) (toolset.Set, error) {
+	return toolset.Set{
+		ID: "test/one", Version: "1",
+		Tools: []agenttool.Tool{agenttool.NewFunc("only", "The only tool of the test set.",
+			json.RawMessage(`{"type":"object"}`),
+			func(context.Context, agenttool.Call) (agenttool.Result, error) { return agenttool.Text("only"), nil })},
+	}, nil
+}
+
+func TestBeforeMakeThereIsNoPlace(t *testing.T) {
+	srv := newBox(t, testOptions(newFakeMaker(t)))
+	r := client(t, srv)
+	const want = "no place: call make first"
+	if _, err := r.Call(bounded(t), call("read", `{"path":"notes.txt"}`)); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("read before make gave %v; want an error containing %q", err, want)
+	}
+	if _, err := r.Place(bounded(t)); err == nil || !strings.Contains(err.Error(), "not made yet") {
+		t.Errorf("the place statement before make gave %v; want not made yet", err)
+	}
+}
+
+func TestMakeWriteRead(t *testing.T) {
+	m := newFakeMaker(t)
+	srv := newBox(t, testOptions(m))
+	r := client(t, srv)
+	ans, err := mk(t, r, `{}`)
+	if err != nil {
+		t.Fatalf("make: %v", err)
+	}
+	if made, _, _ := m.recorded(); len(made) != 1 || ans.Made.ID != made[0] {
+		t.Fatalf("make answered place %q, want the made place %v", ans.Made.ID, made)
+	}
+	if _, err := run(t, r, "write", `{"path":"notes.txt","content":"hello"}`); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(m.dir, "notes.txt"))
+	if err != nil || string(got) != "hello" {
+		t.Errorf("the place's file = %q, %v; want hello", got, err)
+	}
+	res, err := run(t, r, "read", `{"path":"notes.txt"}`)
+	if err != nil || !strings.Contains(res.Output.String(), "hello") {
+		t.Errorf("read back: %+v, %v", res, err)
+	}
+}
+
+func TestThePlaceStatementCarriesTheMadeMembers(t *testing.T) {
+	m := newFakeMaker(t)
+	srv := newBox(t, testOptions(m))
+	r := client(t, srv)
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatalf("make: %v", err)
+	}
+	p, err := r.Place(bounded(t))
+	if err != nil || p == nil {
+		t.Fatalf("the place statement = %+v, %v", p, err)
+	}
+	if p.Network == nil || p.Network.Mode != workspace.NetworkNone || p.Network.Source != workspace.SourceMade {
+		t.Errorf("network = %+v; want the made no-route network", p.Network)
+	}
+	if p.Limits == nil || p.Limits.PIDs != 256 {
+		t.Errorf("limits = %+v; want the made 256 processes", p.Limits)
+	}
+}
+
+func TestReturnEndsThePlace(t *testing.T) {
+	m := newFakeMaker(t)
+	srv := newBox(t, testOptions(m))
+	r := client(t, srv)
+	ans, err := mk(t, r, `{}`)
+	if err != nil {
+		t.Fatalf("make: %v", err)
+	}
+	if _, err := runReturn(t, r); err != nil {
+		t.Fatalf("return: %v", err)
+	}
+	if _, returned, _ := m.recorded(); len(returned) != 1 || returned[0] != ans.Made.ID {
+		t.Errorf("the maker returned %v; want [%s]", returned, ans.Made.ID)
+	}
+	if _, err := r.Call(bounded(t), call("read", `{"path":"notes.txt"}`)); err == nil || !strings.Contains(err.Error(), "no place") {
+		t.Errorf("read after return gave %v; want no place", err)
+	}
+	if _, err := mk(t, r, `{}`); err == nil || !strings.Contains(err.Error(), "made already") {
+		t.Errorf("a second make gave %v; want it refused as made already", err)
+	}
+}
+
+func TestASessionsEndReturnsItsPlace(t *testing.T) {
+	m := newFakeMaker(t)
+	srv := newBox(t, testOptions(m))
+	r := client(t, srv)
+	ans, err := mk(t, r, `{}`)
+	if err != nil {
+		t.Fatalf("make: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("closing the client: %v", err)
+	}
+	if err := closeWithin(t, srv); err != nil {
+		t.Fatalf("the session's end: %v", err)
+	}
+	if _, returned, abandoned := m.recorded(); len(returned) != 1 || returned[0] != ans.Made.ID || len(abandoned) != 0 {
+		t.Errorf("the maker returned %v and abandoned %v; want the place returned once", returned, abandoned)
+	}
+}
+
+func TestAPersistentPlaceIsLeftAndItsHoldReleased(t *testing.T) {
+	m := newFakeMaker(t)
+	o := testOptions(m)
+	o.Allow.Persistent = true
+	o.Persistent = func(context.Context, string) (workspace.Made, bool, error) { return workspace.Made{}, false, nil }
+	srv := newBox(t, o)
+	first := client(t, srv)
+	if _, err := mk(t, first, `{"persistent":true}`); err != nil {
+		t.Fatalf("make persistent: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("closing the client: %v", err)
+	}
+	// The hold goes with the session's end, which is not waited for by a
+	// call, so the next make is tried again until it is free.
+	second := client(t, srv)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		_, err := mk(t, second, `{"persistent":true}`)
+		if err == nil {
+			break
+		}
+		if !strings.Contains(err.Error(), "held by another session") || time.Now().After(deadline) {
+			t.Fatalf("the second session's make: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if made, returned, abandoned := m.recorded(); len(made) != 2 || len(returned) != 0 || len(abandoned) != 0 {
+		t.Errorf("made %v, returned %v, abandoned %v; want two makes and nothing returned", made, returned, abandoned)
+	}
+}
+
+func TestRWIsRefusedUnlessAllowed(t *testing.T) {
+	const want = "Allow.RW"
+	refused := newFakeMaker(t)
+	if _, err := mk(t, client(t, newBox(t, testOptions(refused))), `{"mode":"rw"}`); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("rw not allowed gave %v; want an error naming %s", err, want)
+	}
+	if made, _, _ := refused.recorded(); len(made) != 0 {
+		t.Errorf("the maker made %v for a refused make", made)
+	}
+	m := newFakeMaker(t)
+	o := testOptions(m)
+	o.Allow.RW = true
+	if _, err := mk(t, client(t, newBox(t, o)), `{"mode":"rw"}`); err != nil {
+		t.Fatalf("rw allowed: %v", err)
+	}
+	if got := m.reqsMode(); got != workspace.ModeRW {
+		t.Errorf("the maker was asked for mode %q; want rw", got)
+	}
+}
+
+func TestPersistentIsRefusedUnlessAllowed(t *testing.T) {
+	const want = "Allow.Persistent"
+	m := newFakeMaker(t)
+	if _, err := mk(t, client(t, newBox(t, testOptions(m))), `{"persistent":true}`); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("persistent not allowed gave %v; want an error naming %s", err, want)
+	}
+	if made, _, _ := m.recorded(); len(made) != 0 {
+		t.Errorf("the maker made %v for a refused make", made)
+	}
+}
+
+func TestASecondSessionIsRefusedTheHold(t *testing.T) {
+	m := newFakeMaker(t)
+	o := testOptions(m)
+	o.Allow.Persistent = true
+	o.Persistent = func(context.Context, string) (workspace.Made, bool, error) { return workspace.Made{}, false, nil }
+	srv := newBox(t, o)
+	first, second := client(t, srv), client(t, srv)
+	if _, err := mk(t, first, `{"persistent":true}`); err != nil {
+		t.Fatalf("the first session's make: %v", err)
+	}
+	_, err := mk(t, second, `{"persistent":true}`)
+	const want = "the persistent place at /work/repo is held by another session"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("the second session's make gave %v; want an error containing %q", err, want)
+	}
+}
+
+func TestAListingThatDiffersAbandonsThePlace(t *testing.T) {
+	m := newFakeMaker(t)
+	o := testOptions(m)
+	o.Sets = []toolset.Builder{oneTool}
+	srv := newBox(t, o)
+	r := client(t, srv)
+	if _, err := mk(t, r, `{}`); err == nil {
+		t.Fatal("make over a place serving other sets succeeded")
+	}
+	made, returned, abandoned := m.recorded()
+	if len(made) != 1 || len(abandoned) != 1 || abandoned[0] != made[0] || len(returned) != 0 {
+		t.Errorf("made %v, returned %v, abandoned %v; want the place made and abandoned", made, returned, abandoned)
+	}
+	if _, err := r.Call(bounded(t), call("only", `{}`)); err == nil || !strings.Contains(err.Error(), "no place") {
+		t.Errorf("a relayed call after a failed make gave %v; want no place", err)
+	}
+}
