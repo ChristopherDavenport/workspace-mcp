@@ -16,12 +16,21 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
-// The lifecycle set: its ID and version, and its tools' names, which a client
-// calls them by. None takes a place id: the session's place is the place.
+// The sets' identities. PlaceSetID and PlaceSetVersion identify the lifecycle
+// set: make, return, abandon, status, discards and sweep. A harness that calls
+// them itself (at a session's start and end) hides this set from its model.
+// FetchSetID and FetchSetVersion identify the fetch set: fetch, for an agent
+// whose place has no network.
 const (
-	setID      = "workspace-mcp/place"
-	setVersion = "1"
+	PlaceSetID      = "workspace-mcp/place"
+	PlaceSetVersion = "1"
+	FetchSetID      = "workspace-mcp/fetch"
+	FetchSetVersion = "1"
+)
 
+// The lifecycle set's tools' names, which a client calls them by. None takes
+// a place id: the session's place is the place.
+const (
 	toolMake     = "make"
 	toolReturn   = "return"
 	toolAbandon  = "abandon"
@@ -47,8 +56,8 @@ type noArgs struct {
 func (s *session) lifecycle() toolset.Builder {
 	return func(toolset.Env) (toolset.Set, error) {
 		return toolset.Set{
-			ID:      setID,
-			Version: setVersion,
+			ID:      PlaceSetID,
+			Version: PlaceSetVersion,
 			Tools: []agenttool.Tool{
 				s.makeTool(), s.returnTool(), s.abandonTool(),
 				s.statusTool(), s.discardsTool(), s.sweepTool(),
