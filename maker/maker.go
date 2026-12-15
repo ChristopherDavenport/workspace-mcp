@@ -98,7 +98,7 @@ func Set(m workspace.Maker) toolset.Builder {
 
 func makeTool(m workspace.Maker) agenttool.Tool {
 	return tool(ToolMake,
-		"Make a place over a location on this computer: an isolated place holding clones of its repositories, which the agent works in. The request names the location, the directory the agent starts in and the ecosystems to set up, and returns the place's id and what it holds.",
+		"Make a place over a location on this computer, which the agent works in. By default (mode clone) it is an isolated place holding clones of the repositories, and its work comes back as git objects; mode rw gives the agent the person's own tree to write in place, which is not isolated. The request names the location, the directory the agent starts in and the ecosystems to set up, and returns the place's id, what it holds and whether it is persistent.",
 		func(ctx context.Context, a MakeArgs) (agenttool.Result, error) {
 			req := a.request()
 			if err := req.Check(); err != nil {
@@ -203,23 +203,38 @@ func sweepTool(m workspace.Maker) agenttool.Tool {
 		}, nil)
 }
 
-// MakeArgs are make's arguments: workspace.MakeRequest's fields.
+// MakeArgs are make's arguments: workspace.MakeRequest's fields, with the
+// network as NetworkArgs.
 type MakeArgs struct {
 	Location   string                 `json:"location" desc:"The absolute, clean path the place is made over: one repository, or a folder holding several"`
 	Workdir    string                 `json:"workdir,omitempty" desc:"The directory the agent starts in, relative to the location; empty is the location itself"`
-	Mode       workspace.MakeMode     `json:"mode,omitempty" desc:"clone (the default): the place holds clones of the repositories. rw is reserved and refused"`
+	Mode       workspace.MakeMode     `json:"mode,omitempty" desc:"clone (the default): the place holds clones of the repositories, isolated from them. rw: the person's own repositories, written in place; the place is not isolated, and a maker that does not support rw refuses it"`
 	Image      string                 `json:"image,omitempty" desc:"The container image the place runs"`
 	Runtime    workspace.Runtime      `json:"runtime,omitempty" desc:"The isolation runtime: runc, runsc or kata; empty for the maker's default"`
 	Limits     workspace.MakeLimits   `json:"limits,omitempty" desc:"The resource limits the place asks for: cpus, memory_bytes and pids; zero is not set"`
 	Ecosystems []string               `json:"ecosystems,omitempty" desc:"The ecosystems to set up, from the maker's config, each once"`
 	Labels     map[string]string      `json:"labels,omitempty" desc:"Labels the place's container carries"`
 	From       []workspace.ResumeFrom `json:"from,omitempty" desc:"Earlier work to resume: each a path relative to the location and a branch in that repository"`
+	Network    *NetworkArgs           `json:"network,omitempty" desc:"The place's network. Empty is none, which has no route out; the maker refuses a mode it does not allow"`
+	Persistent bool                   `json:"persistent,omitempty" desc:"Keep the place across sessions: a sweep leaves it running while its container runs, and a later call finds it again by its location. A place over the same location is refused until this one is returned or abandoned"`
 	Stamp      string                 `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
+// NetworkArgs are a place's network as make's arguments name it: the mode
+// and, for allow, the hosts (workspace.PlaceNetwork's fields).
+type NetworkArgs struct {
+	Mode  string   `json:"mode" desc:"none: no route out. allow: the hosts listed, through the maker's egress proxy, and nothing else"`
+	Hosts []string `json:"hosts,omitempty" desc:"For mode allow: the hosts the place reaches, each a host name, *.domain for every name below it, or * alone, with an optional :port; a name with no port takes 80 and 443"`
+}
+
 func (a MakeArgs) request() workspace.MakeRequest {
-	return workspace.MakeRequest{Location: a.Location, Workdir: a.Workdir, Mode: a.Mode, Image: a.Image,
-		Runtime: a.Runtime, Limits: a.Limits, Ecosystems: a.Ecosystems, Labels: a.Labels, From: a.From}
+	req := workspace.MakeRequest{Location: a.Location, Workdir: a.Workdir, Mode: a.Mode, Image: a.Image,
+		Runtime: a.Runtime, Limits: a.Limits, Ecosystems: a.Ecosystems, Labels: a.Labels, From: a.From,
+		Persistent: a.Persistent}
+	if a.Network != nil {
+		req.Network = &workspace.PlaceNetwork{Mode: a.Network.Mode, Hosts: a.Network.Hosts}
+	}
+	return req
 }
 
 // FetchArgs are fetch's arguments: the place's id and FetchRequest's fields.

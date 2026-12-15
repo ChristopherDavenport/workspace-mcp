@@ -2,13 +2,56 @@ package connect
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/ChristopherDavenport/agenttool"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
 
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 )
+
+// argsRecorder is an executor that keeps the raw arguments of its call and
+// answers with a made place that is persistent.
+type argsRecorder struct {
+	Executor
+	args json.RawMessage
+}
+
+func (r *argsRecorder) Call(_ context.Context, c Call) (agenttool.Result, error) {
+	r.args = c.Call.Args
+	return agenttool.Text(`{"id":"p1","persistent":true}`), nil
+}
+
+// TestMakeSendsPersistentAndNetwork checks that connect.Maker sends a
+// request's persistent flag, its rw mode and its network to the maker's make
+// tool as the offering names them, and returns the persistent flag the place
+// answers with.
+func TestMakeSendsPersistentAndNetwork(t *testing.T) {
+	x := &argsRecorder{}
+	req := workspace.MakeRequest{Location: "/work/repo", Mode: workspace.ModeRW, Persistent: true,
+		Network: &workspace.PlaceNetwork{Mode: "allow", Hosts: []string{"github.com"}}}
+	made, err := Maker(x).Make(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !made.Persistent {
+		t.Errorf("made.Persistent = false, want the place's persistent flag")
+	}
+	var sent struct {
+		Mode       string                  `json:"mode"`
+		Persistent bool                    `json:"persistent"`
+		Network    *workspace.PlaceNetwork `json:"network"`
+	}
+	if err := json.Unmarshal(x.args, &sent); err != nil {
+		t.Fatalf("arguments %s: %v", x.args, err)
+	}
+	if sent.Mode != "rw" || !sent.Persistent || !reflect.DeepEqual(sent.Network, req.Network) {
+		t.Errorf("sent %s, want mode rw, persistent, and the network %+v", x.args, req.Network)
+	}
+}
 
 // recorder is an executor that counts its calls and answers each with an
 // empty list, which is what Sweep reads. Its other methods are the embedded

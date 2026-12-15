@@ -241,6 +241,28 @@ func TestEachMethodRoundTrips(t *testing.T) {
 				want: made(), seen: req, names: []string{"make"},
 			},
 			{
+				name: "make's persistent place and its network reach the maker and come back",
+				setup: func(f *fake) {
+					f.make = func(context.Context, workspace.MakeRequest) (workspace.Made, error) {
+						m := made()
+						m.Persistent = true
+						return m, nil
+					}
+				},
+				run: func(m workspace.Maker) (any, error) {
+					r := req
+					r.Mode = workspace.ModeRW
+					r.Persistent = true
+					r.Network = &workspace.PlaceNetwork{Mode: "allow", Hosts: []string{"proxy.golang.org", "*.example.com:8443"}}
+					return wrap(m.Make(ctx, r))
+				},
+				want: func() workspace.Made { m := made(); m.Persistent = true; return m }(),
+				seen: workspace.MakeRequest{Location: "/work/repo", Workdir: "svc", Mode: workspace.ModeRW,
+					Limits: req.Limits, Ecosystems: req.Ecosystems, From: req.From, Persistent: true,
+					Network: &workspace.PlaceNetwork{Mode: "allow", Hosts: []string{"proxy.golang.org", "*.example.com:8443"}}},
+				names: []string{"make"},
+			},
+			{
 				name: "fetch returns its result and names the id and request",
 				setup: func(f *fake) {
 					f.fetch = func(context.Context, string, workspace.FetchRequest) (workspace.FetchResult, error) {
@@ -339,12 +361,12 @@ func TestEachMethodRoundTrips(t *testing.T) {
 				name: "a mode the maker does not support keeps ErrModeUnsupported",
 				setup: func(f *fake) {
 					f.make = func(context.Context, workspace.MakeRequest) (workspace.Made, error) {
-						return workspace.Made{}, errors.Join(workspace.ErrModeUnsupported, errors.New("mode \"rw\" is reserved"))
+						return workspace.Made{}, errors.Join(workspace.ErrModeUnsupported, errors.New("mode \"rw\" is not offered here"))
 					}
 				},
 				run:     func(m workspace.Maker) (any, error) { return wrap(m.Make(ctx, req)) },
 				want:    workspace.Made{},
-				wantErr: "agentworkspace: mode not supported\nmode \"rw\" is reserved",
+				wantErr: "agentworkspace: mode not supported\nmode \"rw\" is not offered here",
 				mode:    true,
 				seen:    req, names: []string{"make"},
 			},
@@ -433,10 +455,18 @@ func TestARequestThatFailsItsChecksNeverReachesTheMaker(t *testing.T) {
 				_, err := m.Make(context.Background(), workspace.MakeRequest{Location: "repo"})
 				return err
 			}, "location", false},
-			{"reserved mode rw", func(m workspace.Maker) error {
-				_, err := m.Make(context.Background(), workspace.MakeRequest{Location: "/work/repo", Mode: workspace.ModeRW})
+			{"unknown mode", func(m workspace.Maker) error {
+				_, err := m.Make(context.Background(), workspace.MakeRequest{Location: "/work/repo", Mode: "shared"})
 				return err
-			}, "reserved", true},
+			}, "not clone or rw", false},
+			{"network mode neither none nor allow", func(m workspace.Maker) error {
+				_, err := m.Make(context.Background(), workspace.MakeRequest{Location: "/work/repo", Network: &workspace.PlaceNetwork{Mode: "host"}})
+				return err
+			}, "not none or allow", false},
+			{"network allow with no hosts", func(m workspace.Maker) error {
+				_, err := m.Make(context.Background(), workspace.MakeRequest{Location: "/work/repo", Network: &workspace.PlaceNetwork{Mode: "allow"}})
+				return err
+			}, "names no hosts", false},
 			{"unknown runtime", func(m workspace.Maker) error {
 				_, err := m.Make(context.Background(), workspace.MakeRequest{Location: "/work/repo", Runtime: "crun"})
 				return err
@@ -516,6 +546,34 @@ func TestTheSetHoldsSevenToolsInOrder(t *testing.T) {
 		if got, want := agenttool.IsFactual(tl), tl.Name() != "sweep"; got != want {
 			t.Errorf("%s: factual %v, want %v", tl.Name(), got, want)
 		}
+	}
+}
+
+// make's schema carries the persistent and network arguments, and describes
+// rw as the person's own tree written in place, not as reserved.
+func TestMakeSchemaDescribesRWAndTheNewArguments(t *testing.T) {
+	raw, err := agenttool.SchemaFor[maker.MakeArgs]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sch struct {
+		Properties map[string]struct {
+			Description string `json:"description"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &sch); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"persistent", "network", "mode"} {
+		if _, ok := sch.Properties[name]; !ok {
+			t.Errorf("make's schema has no %q", name)
+		}
+	}
+	if strings.Contains(string(raw), "reserved") {
+		t.Errorf("make's schema still calls a mode reserved: %s", raw)
+	}
+	if d := sch.Properties["mode"].Description; !strings.Contains(d, "rw") || !strings.Contains(d, "own repositories") || !strings.Contains(d, "not isolated") {
+		t.Errorf("mode's description %q does not say rw is the person's own tree, not isolated", d)
 	}
 }
 
