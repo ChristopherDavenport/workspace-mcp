@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -31,6 +32,47 @@ import (
 // offeringPath is the place's offering binary, which the maker mounts read-only
 // in every place (checkout.DockerOptions.Offering).
 const offeringPath = "/usr/local/bin/workspace-offer"
+
+// boxSkill is the Agent Skill that teaches a client to drive a box, which
+// export-skill writes.
+//
+//go:embed box_skill.md
+var boxSkill string
+
+// exportSkillName is the directory export-skill makes in DIR, and the skill's
+// name in its front matter.
+const exportSkillName = "workspace-mcp-box"
+
+// exportBoxSkill is box export-skill DIR: it writes the box skill to
+// DIR/workspace-mcp-box/SKILL.md, making that directory. DIR must exist. It
+// returns 0 on success, 1 when the files cannot be written and 2 for a usage
+// error.
+func exportBoxSkill(args []string, stderr io.Writer) int {
+	if len(args) != 1 {
+		fmt.Fprintln(stderr, "workspace-mcp box export-skill: want one directory, DIR")
+		return 2
+	}
+	dir := args[0]
+	info, err := os.Stat(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "workspace-mcp box export-skill: %v\n", err)
+		return 2
+	}
+	if !info.IsDir() {
+		fmt.Fprintf(stderr, "workspace-mcp box export-skill: %s is not a directory\n", dir)
+		return 2
+	}
+	sub := filepath.Join(dir, exportSkillName)
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		fmt.Fprintf(stderr, "workspace-mcp box export-skill: %v\n", err)
+		return 1
+	}
+	if err := os.WriteFile(filepath.Join(sub, "SKILL.md"), []byte(boxSkill), 0o644); err != nil {
+		fmt.Fprintf(stderr, "workspace-mcp box export-skill: %v\n", err)
+		return 1
+	}
+	return 0
+}
 
 // boxCommand is the box command as a command of the bundle, which runs it with
 // the words after its name. It is served over standard input and output until
@@ -151,6 +193,9 @@ func boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker) (box.Options
 // or ctx ends. It returns the exit status: 0 for success, 1 for a failure to
 // serve and 2 for a usage error.
 func serveBox(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "export-skill" {
+		return exportBoxSkill(args[1:], stderr)
+	}
 	fs := flag.NewFlagSet("workspace-mcp box", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", ".", "the location the box's places are made over")

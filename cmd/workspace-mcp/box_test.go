@@ -196,6 +196,51 @@ func TestBoxCommandIsNamedBox(t *testing.T) {
 	}
 }
 
+// TestBoxExportSkill: box export-skill DIR writes the skill to
+// DIR/workspace-mcp-box/SKILL.md, whose front matter names it; a DIR that does
+// not exist, a missing DIR argument and a file given as DIR exit 2.
+func TestBoxExportSkill(t *testing.T) {
+	dir := t.TempDir()
+	var stderr bytes.Buffer
+	if code := serveBox(context.Background(), []string{"export-skill", dir}, strings.NewReader(""), io.Discard, &stderr); code != 0 {
+		t.Fatalf("export-skill exit %d: %q", code, stderr.String())
+	}
+	path := filepath.Join(dir, "workspace-mcp-box", "SKILL.md")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(b), "---\nname: workspace-mcp-box\n") {
+		t.Errorf("skill starts %q", string(b[:min(len(b), 60)]))
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Errorf("skill mode %v, want 0644", info.Mode().Perm())
+	}
+	if dinfo, err := os.Stat(filepath.Join(dir, "workspace-mcp-box")); err != nil || dinfo.Mode().Perm() != 0o755 {
+		t.Errorf("skill directory %v, %v; want 0755", dinfo, err)
+	}
+	file := writeFile(t, dir, "not-a-dir", "x")
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"a missing DIR", []string{"export-skill", filepath.Join(dir, "missing")}},
+		{"no DIR argument", []string{"export-skill"}},
+		{"a file as DIR", []string{"export-skill", file}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			if code := serveBox(context.Background(), tc.args, strings.NewReader(""), io.Discard, &stderr); code != 2 {
+				t.Errorf("exit %d, want 2 (stderr %q)", code, stderr.String())
+			}
+		})
+	}
+}
+
 // TestServeObservedStatementIsRead: a server started with --observe and no made
 // part serves a statement that connect reads back: the directory's declared
 // ecosystem is in it, and it validates. This is the statement a box's place
