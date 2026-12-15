@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,12 +29,56 @@ type fakeMaker struct {
 	dir   string
 	inner *offer.Server
 
-	mu        sync.Mutex
-	reqs      []workspace.MakeRequest
-	made      []string
-	fetched   []fetchCall
-	returned  []string
-	abandoned []string
+	mu         sync.Mutex
+	reqs       []workspace.MakeRequest
+	made       []string
+	fetched    []fetchCall
+	returned   []string
+	abandoned  []string
+	abandonErr error // what Abandon answers, when set
+
+	// makeHook and returnHook hold a call of Make and of Return once it has
+	// begun, until the test releases them. nil lets the call run on.
+	makeHook, returnHook *hook
+
+	returning    atomic.Int32 // the Return calls running now
+	maxReturning atomic.Int32 // the most Return calls ever running at once
+}
+
+// hook holds a fake maker's call once it has begun: a call sends on entered
+// when it reaches the hook, then waits until release is closed. Each wait is
+// bounded, so a test that never releases a hook fails rather than hangs.
+type hook struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+// newHook is a hook nothing has reached and nothing has released.
+func newHook() *hook {
+	return &hook{entered: make(chan struct{}, 16), release: make(chan struct{})}
+}
+
+// pass is the hook's call: it announces the call and waits for its release. A
+// nil hook passes at once.
+func (h *hook) pass() {
+	if h == nil {
+		return
+	}
+	select {
+	case h.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-h.release:
+	case <-time.After(30 * time.Second):
+	}
+}
+
+// failAbandons makes the fake maker's Abandon answer err from now on.
+func (m *fakeMaker) failAbandons(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.abandonErr = err
 }
 
 // fetchCall is one call of the fake maker's Fetch: the place it was given and
@@ -68,10 +113,11 @@ func fakePlace() workspace.Place {
 
 func (m *fakeMaker) Make(_ context.Context, req workspace.MakeRequest) (workspace.Made, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	id := fmt.Sprintf("0123456789%02x", len(m.made)+1)
 	m.reqs = append(m.reqs, req)
 	m.made = append(m.made, id)
+	m.mu.Unlock()
+	m.makeHook.pass()
 	return workspace.Made{ID: id, Workdir: m.dir, Place: fakePlace(), Persistent: req.Persistent}, nil
 }
 
@@ -93,10 +139,21 @@ func (m *fakeMaker) fetches() []fetchCall {
 	return append([]fetchCall(nil), m.fetched...)
 }
 
+// Return counts the calls running at once, and holds at its hook, which it
+// reaches after it has recorded the call.
 func (m *fakeMaker) Return(_ context.Context, id string) (workspace.Returned, error) {
+	n := m.returning.Add(1)
+	defer m.returning.Add(-1)
+	for {
+		top := m.maxReturning.Load()
+		if n <= top || m.maxReturning.CompareAndSwap(top, n) {
+			break
+		}
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.returned = append(m.returned, id)
+	m.mu.Unlock()
+	m.returnHook.pass()
 	return workspace.Returned{}, nil
 }
 
@@ -104,7 +161,7 @@ func (m *fakeMaker) Abandon(_ context.Context, id string) (workspace.Returned, e
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.abandoned = append(m.abandoned, id)
-	return workspace.Returned{}, nil
+	return workspace.Returned{}, m.abandonErr
 }
 
 func (m *fakeMaker) Discards(context.Context, string) (workspace.DiscardList, error) {
