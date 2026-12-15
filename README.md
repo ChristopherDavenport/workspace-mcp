@@ -116,6 +116,14 @@ persistent place keeps running and is released. `workspace-mcp box
 export-skill DIR` writes `DIR/workspace-mcp-box/SKILL.md`, the Agent Skill
 that teaches a client with no harness support to make, work and return.
 
+The place runs this very binary as its offering (mounted read-only at
+`/usr/local/bin/workspace-offer`), so it must run in the image: build it
+with `CGO_ENABLED=0` for the image's OS and architecture. A binary that
+cannot run there fails `make` at its connect. A `return` or `abandon`, and
+the return at a session's end, runs to the maker's end or to the return
+timeout (10 minutes): neither a cancel nor an interrupt cuts it short, so
+an interrupted server may take that long to exit.
+
 Not yet: network allow-lists and ecosystems, so a box has no network and
 `fetch` has no ecosystem to run until the config can name them; and serving
 over HTTP.

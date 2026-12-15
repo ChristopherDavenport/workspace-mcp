@@ -93,7 +93,7 @@ func (s *session) makeFacts(a makeArgs) agenttool.Facts {
 
 func (s *session) returnTool() agenttool.Tool {
 	return tool(toolReturn,
-		"Carry the place's work back as git objects: the repositories it landed or refused, what was dropped, and what needs a review. The place's offering is closed first. It can be called again; a partial result comes back beside an error.",
+		"Carry the place's work back as git objects: the repositories it landed or refused, what was dropped, and what needs a review. The place's offering is closed first. Once begun it is not cut short by a cancel: it ends when the maker does, or at the server's return timeout. It can be called again; a partial result comes back beside an error.",
 		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
 			if _, err := s.livePlace(); err != nil {
 				return failed(err, nil)
@@ -107,7 +107,7 @@ func (s *session) returnTool() agenttool.Tool {
 
 func (s *session) abandonTool() agenttool.Tool {
 	return tool(toolAbandon,
-		"End the place: drop its work. What a return keeps for a terminal repository is kept, and the result says where; a partial result comes back beside an error.",
+		"End the place: drop its work. What a return keeps for a terminal repository is kept, and the result says where. Once begun it is not cut short by a cancel: it ends when the maker does, or at the server's return timeout. A partial result comes back beside an error.",
 		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
 			if _, err := s.livePlace(); err != nil {
 				return failed(err, nil)
