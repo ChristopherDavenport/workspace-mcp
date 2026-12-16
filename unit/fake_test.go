@@ -101,19 +101,6 @@ func (f *fakeDocker) find(ref string) *fakeBox {
 	return nil
 }
 
-// running is the number of containers whose program is running.
-func (f *fakeDocker) running() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := 0
-	for _, b := range f.boxes {
-		if b.running {
-			n++
-		}
-	}
-	return n
-}
-
 // count is the number of containers that exist.
 func (f *fakeDocker) count() int {
 	f.mu.Lock()
