@@ -14,6 +14,8 @@ import (
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 )
 
 // Place is the place statement the executor serves, as the executor gave it:
@@ -26,13 +28,42 @@ import (
 // which keeps only what may be kept, and renders the result with place.Render,
 // which bounds it.
 func (r *Remote) Place(ctx context.Context) (*workspace.Place, error) {
+	p, err := r.readPlace(ctx, workspace.PlaceURI)
+	if err != nil {
+		return nil, fmt.Errorf("connect: reading the place statement: %w", err)
+	}
+	return p, nil
+}
+
+// ServerPlace is the place statement of the MCP server called name, which runs
+// apart from the executor's tools (a box's unit): the resource
+// handshake.ServerPlaceURI(name), bounded and read as Place reads the place's.
+// It returns (nil, nil) when the server lists no such resource, and an error
+// for a name no server may have. The statement is only as good as the trust in
+// the server: a client believes it on an in-process connection, or of a program
+// it started itself. Like Place, it does not validate the statement or drop
+// anything from it.
+func (r *Remote) ServerPlace(ctx context.Context, name string) (*workspace.Place, error) {
+	if !workspace.ValidServerName(name) {
+		return nil, fmt.Errorf("connect: %q is not a server's name", name)
+	}
+	p, err := r.readPlace(ctx, handshake.ServerPlaceURI(name))
+	if err != nil {
+		return nil, fmt.Errorf("connect: reading the place statement of server %q: %w", name, err)
+	}
+	return p, nil
+}
+
+// readPlace reads the place statement at uri, or (nil, nil) when the server
+// lists no such resource.
+func (r *Remote) readPlace(ctx context.Context, uri string) (*workspace.Place, error) {
 	var p *workspace.Place
 	err := r.readFiles(ctx, func(cs *sdk.ClientSession) error {
-		listed, err := listsResource(ctx, cs, workspace.PlaceURI)
+		listed, err := listsResource(ctx, cs, uri)
 		if err != nil || !listed {
 			return err
 		}
-		res, err := cs.ReadResource(ctx, &sdk.ReadResourceParams{URI: workspace.PlaceURI})
+		res, err := cs.ReadResource(ctx, &sdk.ReadResourceParams{URI: uri})
 		if err != nil {
 			return err
 		}
@@ -50,7 +81,7 @@ func (r *Remote) Place(ctx context.Context) (*workspace.Place, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("connect: reading the place statement: %w", err)
+		return nil, err
 	}
 	return p, nil
 }

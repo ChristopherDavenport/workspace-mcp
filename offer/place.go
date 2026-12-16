@@ -13,10 +13,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/place"
 )
 
@@ -80,6 +83,47 @@ func addFunc(srv *sdk.Server, read func(ctx context.Context) (*workspace.Place, 
 			return nil, fmt.Errorf("the place statement: %w", err)
 		}
 		return placeResult(req, data), nil
+	})
+}
+
+// serverStatement is the statement of one server that runs apart from the
+// tools' place (ServeOptions.ServerStatements): its name and its JSON.
+type serverStatement struct {
+	name string
+	data []byte
+}
+
+// serverStatements checks the statements of m and writes each as JSON, in the
+// order of their names.
+func serverStatements(m map[string]workspace.Place) ([]serverStatement, error) {
+	out := make([]serverStatement, 0, len(m))
+	for _, name := range slices.Sorted(maps.Keys(m)) {
+		if !workspace.ValidServerName(name) {
+			return nil, fmt.Errorf("executor: the statement of a server: %q is not a server's name", name)
+		}
+		p := m[name]
+		if err := p.Validate(); err != nil {
+			return nil, fmt.Errorf("executor: the statement of server %q is refused: %w", name, err)
+		}
+		data, err := json.Marshal(p)
+		if err != nil {
+			return nil, fmt.Errorf("executor: the statement of server %q: %w", name, err)
+		}
+		out = append(out, serverStatement{name: name, data: data})
+	}
+	return out, nil
+}
+
+// add serves the statement's resource on srv.
+func (p serverStatement) add(srv *sdk.Server) {
+	srv.AddResource(&sdk.Resource{
+		URI:         handshake.ServerPlaceURI(p.name),
+		Name:        "server-" + p.name,
+		Title:       "The place the " + p.name + " server runs in",
+		Description: "The place statement of the MCP server " + p.name + ", which runs apart from the workspace's tools.",
+		MIMEType:    "application/json",
+	}, func(_ context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
+		return placeResult(req, p.data), nil
 	})
 }
 
