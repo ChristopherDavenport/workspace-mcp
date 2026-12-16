@@ -1,6 +1,6 @@
 ---
 name: workspace-mcp-box
-description: Work in an isolated container place over a directory through the workspace-mcp box MCP server: make the place, work with its tools, fetch dependencies, then return the work as git branches.
+description: Work in an isolated container place over a directory through the workspace-mcp box MCP server. Make the place, work with its tools, fetch dependencies, then return the work as git branches.
 ---
 
 # workspace-mcp box
