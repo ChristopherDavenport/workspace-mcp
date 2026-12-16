@@ -29,7 +29,9 @@ input and output, for programs other than dax, and runs them one call at a
 time from a shell, for a host that gives a model a shell but no MCP.
 
 ```
-workspace-mcp serve [--dir D] [--processes] [--max-read N] [--place F] [--observe]
+workspace-mcp serve [--dir D] [--processes] [--max-read N] [--place F | --place-json J] [--observe]
+                    [--kind K] [--ref R] [--host H] [--instance I] [--project P]
+                    [--pass-env NAME]... [--servers F]
 workspace-mcp box --config F [--dir D] [--max-read N] [--allow-rw] [--allow-persistent]
 workspace-mcp <tool> [flags]        read, write, edit, glob, grep, ls or bash
 workspace-mcp export-skill <dir>    write <dir>/workspace-mcp/SKILL.md
@@ -48,14 +50,53 @@ bash can still read files such as `~/.ssh` and `~/.aws`. `--place F` serves
 the made part of the place statement that the JSON file F holds. The file must
 validate, and it may carry only made items: an observed or declared item is
 the place's own word, which `--observe` finds. `--observe` adds the declared
-ecosystems of a local directory and the toolchains on its path. The server
-serves the statement as the resource `workspace:///place` and its rendering as
+ecosystems of a local directory and the toolchains on its path. `--place-json J`
+is the made part given inline, checked as the file is; give one of the two. The
+server serves the statement as the resource `workspace:///place` and its rendering as
 its instructions, and serves neither when the statement says nothing. The
 server stops when the client hangs up or on a stop signal (SIGINT, SIGTERM,
 SIGHUP or SIGQUIT); a stop signal ends a tool call the server is running, and
 the processes that call started with it. `version` prints the version the
 binary was built at, or `(devel)` for a build from a working tree. Running
 `workspace-mcp` with no arguments prints the usage and exits with status 2.
+
+These flags say what a client's session records of the workspace. `--kind` is
+`local` (the default), `container` or `remote`. `--ref` is what the workspace
+was made from: for `container` the image's digest (`sha256:<64 hex>`), which is
+required, and for `remote`, when it is not given, this machine's host name.
+`--host` is the machine, a host name or ssh alias and never `user@host`, since
+it lands in session files a program may publish; a value holding `@`, white
+space or a control character is refused. A `local` workspace with no `--host`
+records this machine's host name. `--instance` is the file system's instance,
+such as a container's ID, and `--project` the project's identity where `--ref`
+is not it.
+
+`--pass-env NAME`, repeated, passes a variable to the tools' processes although
+it looks like a credential. A passed variable reaches every command the model
+runs, so pass only what is not secret.
+
+### Declared MCP servers
+
+`--servers F` declares MCP servers that a client may start in the workspace and
+speak to over the connection. It needs `--processes`. The file is one JSON
+object, with no unknown field and nothing after it:
+
+```json
+{"servers": [
+  {"name": "db", "description": "The project's database, read only.",
+   "command": "/usr/bin/db-mcp", "args": ["--ro"], "env": {"MODE": "ro"}}
+]}
+```
+
+A name is 1 to 32 lowercase letters, digits and inner hyphens, given once, and
+`command` is required. Each server runs in `--dir`, with the environment the
+tools' processes have and `env` over it. It may hold no secret: a client of
+this server can run commands in the same workspace and read them, so an entry
+with `secrets` is refused. The file says which programs run, so it must lie
+outside `--dir`, be a regular file and not a link, be owned by the user running
+`serve`, and be writable by no group or other. The server's offering carries a
+digest of the whole declaration (commands, arguments and variables included),
+so that a client can tell when what it trusted has changed.
 
 The one-call form is a toolbundle program (package `bundle`). It acts in the
 current directory, and each call is its own process, so `background` is left
@@ -72,6 +113,11 @@ its context does: the command it runs is ended, and so are the processes it
 started. SIGKILL cannot be handled, so a host that sends SIGKILL leaves those
 processes running. A process that starts its own session (`setsid`) is outside
 the call's process group and survives the call's end.
+
+The command is package `command`, for a program that offers it under a name of
+its own: `command.Main`, with the program's name, version, tool sets and the
+words that reach it (`command.Options`). Linking it brings in the box and the
+docker code.
 
 ## The box
 
@@ -199,6 +245,7 @@ Three things a host must know about the offering:
 - `place`: the place statement: `Render`, the one fixed text a model reads,
   `Declared`, the ecosystems a local project declares, and `Observe`, the
   toolchains on the place's path.
+- `command`: `serve` and `box` as a library.
 - `bundle`: the standard tools as a toolbundle program.
 
 Changes are listed in [CHANGELOG.md](CHANGELOG.md). Development is in

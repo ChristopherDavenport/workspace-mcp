@@ -56,7 +56,8 @@ until it is switched to this one.
   `tools` never imports it.
 - `handshake`: the capability a server offers at initialize and a client
   asks (`Key`, `Version`, `OldKey`, `Offering`, `Asked`, and their
-  helpers). It imports the standard library and agentworkspace's
+  helpers), and the digest of the servers a workspace declares
+  (`DeclaredServer`, `ServersDigest`). It imports the standard library and agentworkspace's
   `mcpworkspace/wire` only, and its test pins that, so a relay can name
   it without a server or a client.
 - `connect`: the client of an offering, and its in-process form: `Connect`,
@@ -95,7 +96,8 @@ until it is switched to this one.
 - `command`: the command as a package, for a program that offers it under
   a name of its own (`Main`, `Serve`, `Box`, with its name, version, tool
   sets and the words that reach it, in `Options`): `serve`, which serves a
-  directory's sets over MCP on standard input and output, and `box`, which
+  directory's sets over MCP on standard input and output, with the MCP
+  servers `--servers` declares, and `box`, which
   serves package `box` the same way from a JSON config, with its hidden
   `box egress`, the place's egress proxy, and `box export-skill`. Linking
   it brings in `box` and agentworkspace's `checkout` and `container`, the
