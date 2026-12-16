@@ -28,3 +28,14 @@ The user cuts releases: `make release VERSION=vX.Y.Z`, with the changelog's
 tag, writes it with the section as its message, and pushes the branch and
 the tag in one atomic push. A pushed tag is permanent, so
 `make release-guard TAG=vX.Y.Z` is worth running first.
+The same release can run on GitHub instead of here, from the Actions tab's
+*Cut release* or with
+
+```sh
+gh workflow run cut-release.yml -f version=v0.1.0 -f dry_run=true
+```
+
+`dry_run` does everything, `make check` included, but publish; leave it
+out to release. An optional `trailer` ends the release commit. The job
+runs `make release` on `main` and publishes the GitHub release itself,
+since a push made by a workflow does not start the release workflow.
