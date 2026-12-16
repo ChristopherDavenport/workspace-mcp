@@ -5,6 +5,10 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Dependencies: agentworkspace v0.0.17, with mcpworkspace and tunnel v0.0.17.
+
 ## v0.0.5 - 2026-12-15
 
 - Added: the box's `make` answers `found`, true when it took the location's running persistent place rather than making one.
