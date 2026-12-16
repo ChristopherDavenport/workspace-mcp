@@ -183,7 +183,9 @@ resource `workspace:///place`.
 A session ends by returning its place, unless the place is persistent; a
 persistent place keeps running and is released. The box does not sweep places
 when it starts: a client calls `sweep`, before `make`, to recover or remove
-what a crashed run left. `workspace-mcp box
+what a crashed run left. It settles every dead run's place in the box's state
+directory, which other programs of yours share unless the config gives the box
+its own. `workspace-mcp box
 export-skill DIR` writes `DIR/workspace-mcp-box/SKILL.md`, the Agent Skill
 that teaches a client with no harness support to make, work and return.
 

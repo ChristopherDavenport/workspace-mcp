@@ -4,8 +4,8 @@ package command
 
 // Real-docker runs of the box's units: workspace-mcp box with units over a
 // place made from a git repository. They run the image named by
-// AGENTWORKSPACE_CHECKOUT_IMAGE, which must have sh, git and busybox's nc and
-// wget (an alpine image with git does), under the runtime
+// AGENTWORKSPACE_CHECKOUT_IMAGE, which must have bash, git and busybox's nc and
+// wget (an alpine image with bash and git does), under the runtime
 // AGENTWORKSPACE_CHECKOUT_RUNTIME (the default, runsc, when unset). The tests
 // are skipped when the image is unset.
 
@@ -250,13 +250,6 @@ func (b *boxProcess) start(name string) *shell {
 	return &shell{t: b.t, name: name, p: p, out: bufio.NewReader(p.Stdout())}
 }
 
-// holdsNothing reports whether the process pid has closed its files, so that
-// its locks are free: it is gone, or a zombie not yet waited for.
-func holdsNothing(pid int) bool {
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	return err != nil || strings.Contains(string(stat), ") Z ")
-}
-
 // TestDockerUnits: from inside a unit neither the place's files, another unit
 // nor any address is reachable without an allow-list; a unit's secret is in it
 // and filtered from what it writes; and nothing is left after the end.
@@ -427,7 +420,7 @@ func TestDockerUnitsSweep(t *testing.T) {
 	// The place, on an allow network of its own, does not reach the unit, which
 	// listens: the unit itself reaches the listener.
 	live.call("make", map[string]any{})
-	got := live.call("bash", map[string]string{"command": "echo tried; (sleep 1) | nc -w 3 " + address[0] + " 9999; true"})
+	got := live.call("bash", map[string]string{"command": "command -v nc && echo tried; (sleep 1) | nc -w 3 " + address[0] + " 9999; true"})
 	if !strings.Contains(got, "tried") || strings.Contains(got, "pong") {
 		t.Errorf("the place reaches the unit at %s: %q", address[0], got)
 	}
@@ -449,7 +442,9 @@ func TestDockerUnitsSweep(t *testing.T) {
 	}
 	// The client's close fails, its server killed.
 	_ = doomed.close()
-	waitFor(t, "end of the killed box", func() bool { return holdsNothing(doomed.cmd.Process.Pid) })
+	if doomed.cmd.ProcessState == nil {
+		t.Fatal("the killed box has not ended")
+	}
 	now := containers(ctx, t)
 	for _, c := range deadContainers {
 		if !slices.Contains(now, c) {
