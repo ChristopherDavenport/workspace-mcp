@@ -21,6 +21,7 @@ import (
 	"slices"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+	"github.com/ChristopherDavenport/agentworkspace/container"
 
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
@@ -58,6 +59,10 @@ type Options struct {
 	// (<binary> Self... serve) and as its egress sidecar (<binary> Self...
 	// box egress).
 	Self []string
+
+	// docker runs the box's docker commands, the maker's, the units' and the
+	// sweep's. nil is the CLI; a test gives a fake.
+	docker container.Docker
 }
 
 // defaultName is the program's name when Options names none, and the name

@@ -18,6 +18,7 @@ versions may break the API.
 - Added: `workspace-mcp box` takes `servers` in its config: units with an image, command, env, secret names, allowed hosts, runtime, user and limits. A unit with secrets names its image by digest or content id; its secrets are read from the box's environment and removed from it; a config with units must be your own and outside `--dir`.
 - Added: `offer.ServeOptions.ServerStatements` and `connect.Remote.ServerPlace`, the place statement of a server that runs apart from the tools' place (`handshake.ServerPlaceURI`).
 - Dependencies: agentworkspace v0.0.17, with mcpworkspace and tunnel v0.0.17. agentredact's `secrets` module v0.0.8.
+- Fixed: `workspace-mcp box` sweeps at start, as its docs said: what a box that died left behind, its places and its units' containers, egress proxies and networks, is settled within two minutes, with a line on standard error for each place recovered or failed. A running box's are left. Initialize does not wait for the sweep, and `make` does.
 
 ## v0.0.5 - 2026-12-15
 

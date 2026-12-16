@@ -116,8 +116,8 @@ func TestBoxConfigWithServersIsOneOfYourOwn(t *testing.T) {
 
 // TestBoxReadsSecretsAndTakesThemOut: the box command reads each named secret
 // and removes it from its environment; an unset one exits 1 naming the server
-// and the variable; a config with servers inside --dir exits 2. Nothing runs
-// docker, since no session makes a place or starts a unit.
+// and the variable; a config with servers inside --dir exits 2. The docker is
+// a fake, which the sweep at start asks.
 func TestBoxReadsSecretsAndTakesThemOut(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root, which a unit refuses")
@@ -131,7 +131,7 @@ func TestBoxReadsSecretsAndTakesThemOut(t *testing.T) {
 	}
 	run := func(args ...string) (int, string) {
 		var stderr bytes.Buffer
-		code := Box(context.Background(), args, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{})
+		code := Box(context.Background(), args, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{docker: &fakeDocker{}})
 		return code, stderr.String()
 	}
 	dir := t.TempDir()

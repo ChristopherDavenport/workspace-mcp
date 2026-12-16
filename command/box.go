@@ -3,7 +3,8 @@ package command
 // The box command: <name> box serves a box (package box) over MCP on
 // standard input and output. Each session the box serves makes one place over
 // the location, through agentworkspace's docker maker, and the place's own
-// serve is run in it, so the session's tools act in the place.
+// serve is run in it, so the session's tools act in the place. At start it
+// sweeps what a box that died left behind (sweep.go).
 //
 // The place's network is the config's network: off (the default, no route
 // out), allow (the hosts it names) or on (any host). An allow or on network
@@ -442,6 +443,8 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		units, err = unit.New(list, unit.Options{
 			Proxy:   &container.ProxySidecar{Binary: self, Args: o.words("box", "egress")},
 			LockDir: cfg.LockDir,
+			Labels:  o.unitLabels(),
+			Docker:  o.docker,
 		})
 		if err != nil {
 			fmt.Fprintf(stderr, "%s: %v\n", name, err)
@@ -455,6 +458,7 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 2
 	}
+	plan.Docker = o.docker
 	m, err := checkout.NewDocker(plan)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
@@ -489,16 +493,35 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	if units != nil {
 		opts.Units = units
 	}
+	// The sweep runs while the box serves, so that initialize does not wait for
+	// it; a make does.
+	swept := make(chan struct{})
+	sweepCtx, stopSweep := context.WithCancel(ctx)
+	defer stopSweep()
+	gate := afterSweep{Maker: m, swept: swept, ending: sweepCtx.Done(), persistent: m.Persistent}
+	opts.Maker, opts.Persistent = gate, gate.Persistent
 	srv, err := box.NewServer(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}
+	// The box's end cuts the sweep short, and waits for it to have stopped.
+	go func() {
+		defer close(swept)
+		o.sweepStart(sweepCtx, m, cfg.LockDir, stderr)
+	}()
+	defer func() {
+		stopSweep()
+		<-swept
+	}()
 	// The same framing as sdk.StdioTransport, over the streams given, as serve
 	// uses. Its writer is not closed with the connection.
 	t := &sdk.IOTransport{Reader: io.NopCloser(std.In), Writer: nopCloser{std.Out}}
 	ss, err := srv.Connect(ctx, t)
 	if err != nil {
+		// The sweep writes to stderr too, so it has stopped before this does.
+		stopSweep()
+		<-swept
 		fmt.Fprintf(stderr, "%s: %v\n", name, errors.Join(err, srv.Close()))
 		return 1
 	}
@@ -513,11 +536,15 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	case <-ended:
 	case <-ctx.Done():
 	}
+	// A make that waits for the sweep is refused, so Close does not wait for
+	// the sweep's end.
+	stopSweep()
 	err = srv.Close()
 	if units != nil {
 		// After the server: its sessions' processes are of the units.
 		err = errors.Join(err, units.Close())
 	}
+	<-swept
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
