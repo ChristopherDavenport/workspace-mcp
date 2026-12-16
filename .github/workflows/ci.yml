@@ -122,12 +122,35 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/sshd/sshd.log"
 
+  # The box's units against the runner's docker, under runc, from an image of
+  # alpine with git, whose busybox has the programs the test runs in a unit.
+  units:
+    name: Units (docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: go.sum
+      - name: Build the test image
+        run: printf 'FROM alpine:3.21\nRUN apk add --no-cache git\n' | docker build -t wsmcp-units -
+      - name: Run the units
+        env:
+          AGENTWORKSPACE_CHECKOUT_IMAGE: wsmcp-units
+          AGENTWORKSPACE_CHECKOUT_RUNTIME: runc
+        run: |
+          set -euo pipefail
+          go test -tags docker -count=1 -v -timeout 10m -run '^TestDockerUnits$' ./command 2>&1 | tee "$RUNNER_TEMP/units.log"
+          # A skipped test passes go test, and must not pass here.
+          grep -q -e '^--- PASS: TestDockerUnits' "$RUNNER_TEMP/units.log"
+
   # Single required status check for branch protection; it fails if any job
   # above failed, was cancelled or was skipped.
   checks:
     name: Checks
     if: always()
-    needs: [test, lint, ssh]
+    needs: [test, lint, ssh, units]
     runs-on: ubuntu-latest
     steps:
       - name: Verify every job succeeded

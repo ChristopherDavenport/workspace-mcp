@@ -37,6 +37,7 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/box"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
+	"github.com/ChristopherDavenport/workspace-mcp/unit"
 )
 
 // offeringPath is the place's offering binary, which the maker mounts read-only
@@ -153,6 +154,10 @@ type boxConfig struct {
 		Internet string   `json:"internet,omitempty"`
 		Allow    []string `json:"allow,omitempty"`
 	} `json:"network,omitempty"`
+	// Servers are the MCP servers the box offers apart from the place, each a
+	// unit (package unit) in containers of its own. A config that declares any
+	// is held to openOwn's checks and may not be inside --dir.
+	Servers []boxServer `json:"servers,omitempty"`
 }
 
 // The values of the config's network.internet.
@@ -171,15 +176,32 @@ type boxFlags struct {
 }
 
 // loadBoxConfig reads the config at path: one JSON object, with no unknown
-// field and no data after it, and with the image named.
+// field and no data after it, and with the image named. A config that declares
+// servers says which programs get secrets, so what is used is read from a
+// file openOwn takes: not a link, owned by this user and not writable by
+// others.
 func loadBoxConfig(path string) (boxConfig, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return boxConfig{}, err
 	}
 	defer f.Close()
+	cfg, err := decodeBoxConfig(f)
+	if err != nil || len(cfg.Servers) == 0 {
+		return cfg, err
+	}
+	own, err := openOwn(path)
+	if err != nil {
+		return boxConfig{}, fmt.Errorf("it declares servers, so it must be a file of your own: %w", err)
+	}
+	defer own.Close()
+	return decodeBoxConfig(own)
+}
+
+// decodeBoxConfig is loadBoxConfig's reading of r.
+func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	var cfg boxConfig
-	dec := json.NewDecoder(f)
+	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
 		return boxConfig{}, fmt.Errorf("not a box config: %w", err)
@@ -194,6 +216,9 @@ func loadBoxConfig(path string) (boxConfig, error) {
 		return boxConfig{}, fmt.Errorf("limits cpus %v, memory_bytes %d and pids %d are negative", l.CPUs, l.MemoryBytes, l.PIDs)
 	}
 	if err := checkNetwork(cfg.Network.Internet, cfg.Network.Allow); err != nil {
+		return boxConfig{}, err
+	}
+	if err := checkServers(cfg.Servers); err != nil {
 		return boxConfig{}, err
 	}
 	return cfg, nil
@@ -361,7 +386,7 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", ".", "the location the box's places are made over; its ecosystems are detected from it")
-	config := fs.String("config", "", "a JSON file with the place's image (required), runtime, limits, state and lock directories, what a session may choose, and the network (network.internet off, on or allow, and network.allow hosts)")
+	config := fs.String("config", "", "a JSON file with the place's image (required), runtime, limits, state and lock directories, what a session may choose, the network (network.internet off, on or allow, and network.allow hosts) and the servers, units of their own images with their secrets' names, which make the file one that must be yours and outside --dir")
 	maxRead := fs.Int64("max-read", 0, "the most bytes of a file that read scans, edit rewrites and bash's analyzer reads in a place (0 is the tools' default)")
 	allowRW := fs.Bool("allow-rw", false, "let a session's make choose mode rw, which the maker may refuse")
 	allowPersistent := fs.Bool("allow-persistent", false, "let a session's make choose a persistent place")
@@ -398,6 +423,33 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}
+	// The units come first: their secrets are read and taken out of this
+	// process's environment before anything is started.
+	var units *unit.Set
+	if len(cfg.Servers) > 0 {
+		if in, err := within(*config, abs); err != nil || in {
+			if err == nil {
+				err = errors.New("it declares servers, so it must be outside --dir, where the tools could rewrite it")
+			}
+			fmt.Fprintf(stderr, "%s: --config %s: %v\n", name, *config, err)
+			return 2
+		}
+		list, err := boxUnits(cfg.Servers)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
+			return 1
+		}
+		units, err = unit.New(list, unit.Options{
+			Proxy:   &container.ProxySidecar{Binary: self, Args: o.words("box", "egress")},
+			LockDir: cfg.LockDir,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
+			return 2
+		}
+		// Closed below once the server is; this covers a failure on the way.
+		defer units.Close()
+	}
 	plan, nw, names, err := o.boxPlan(cfg, abs, self)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
@@ -433,6 +485,10 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 2
 	}
+	// A nil *unit.Set in the interface would not be nil.
+	if units != nil {
+		opts.Units = units
+	}
 	srv, err := box.NewServer(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
@@ -457,7 +513,12 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	case <-ended:
 	case <-ctx.Done():
 	}
-	if err := srv.Close(); err != nil {
+	err = srv.Close()
+	if units != nil {
+		// After the server: its sessions' processes are of the units.
+		err = errors.Join(err, units.Close())
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}
