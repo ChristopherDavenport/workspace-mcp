@@ -17,6 +17,7 @@ require (
 )
 
 require (
+	github.com/ChristopherDavenport/agentredact/secrets v0.0.8 // indirect
 	github.com/ChristopherDavenport/agentskill v0.0.14 // indirect
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect

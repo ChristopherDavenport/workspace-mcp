@@ -23,7 +23,11 @@ until it is switched to this one.
   agenttool tools, which `connect` and `offer` share, and comes in through
   `agentpolicy` too. `command` also imports agentworkspace's
   `checkout`, `container` and `ecosystem` (the box command's docker maker,
-  its egress proxy and the ecosystems it detects), and `box`. The SDK's own
+  its egress proxy and the ecosystems it detects), and `box`. `unit`
+  imports agentworkspace's root and `container`, and agentredact's `secrets`
+  module (`github.com/ChristopherDavenport/agentredact/secrets`, which
+  imports the standard library alone; no other part of agentredact is
+  allowed), which filters what a secret-holding unit writes. The SDK's own
   requirements (`google/jsonschema-go`, `segmentio/asm` and
   `segmentio/encoding`, `yosida95/uritemplate/v3`, and the
   `golang.org/x` modules `oauth2`, `sync`, `sys/cpu` and `time`) are
