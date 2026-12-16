@@ -41,6 +41,11 @@ import (
 // cannot be run there or, for a copy, has changed: a copy's SHA-256 is
 // checked before every run of it. If the remote has a servers declaration at
 // ~/.config/workspace-mcp/servers.json, serve is given it (--servers).
+//
+// A reconnection that has to copy the program again takes as long as the
+// copy does, which on a slow link is longer than a Remote gives one by
+// default: set ConnectOptions.RedialTimeout, to five minutes for one. A
+// connection that is dead ends sooner, by ssh's own ServerAlive bound.
 func SSH(t SSHTarget, p Provision, o SSHOptions) Dialer {
 	d := &sshDialer{t: t, p: p, o: o}
 	return d.dial

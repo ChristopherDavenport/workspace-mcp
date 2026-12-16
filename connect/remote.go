@@ -31,7 +31,8 @@ import (
 var factsTimeout = 30 * time.Second
 
 // redialTimeout bounds one reconnection to the executor: the start of
-// its transport, the initialize and the listing. A var for the tests.
+// its transport, the initialize and the listing. It is the default of
+// ConnectOptions.RedialTimeout. A var for the tests.
 var redialTimeout = 30 * time.Second
 
 // probeTimeout bounds the ping that asks, after a request failed with
@@ -68,6 +69,11 @@ type ConnectOptions struct {
 	// MaxReadBytes under handshake.Key: the profile and its
 	// tightenings. An executor that is not a box host ignores it.
 	Box json.RawMessage
+	// RedialTimeout bounds one reconnection a Remote that Dial made
+	// makes: the Dialer's transport, the initialize and the listing. Zero
+	// is 30 seconds. A Dialer that may have much to do, as SSH's has when
+	// it must copy its program again, needs longer.
+	RedialTimeout time.Duration
 }
 
 // Dialer makes a new transport to the executor, for each connection a
@@ -520,8 +526,8 @@ func (r *Remote) conn(ctx context.Context) (*conn, error) {
 	}
 }
 
-// redial makes a new connection for a, within redialTimeout or until
-// Close, while old, the lost one, closes.
+// redial makes a new connection for a, within ConnectOptions.RedialTimeout
+// or until Close, while old, the lost one, closes.
 func (r *Remote) redial(a *attempt, old *conn) {
 	defer r.bg.Done()
 	closed := make(chan struct{})
@@ -533,7 +539,11 @@ func (r *Remote) redial(a *attempt, old *conn) {
 	}()
 	defer func() { <-closed }()
 
-	ctx, cancel := context.WithTimeout(r.ctx, redialTimeout)
+	timeout := r.opts.RedialTimeout
+	if timeout <= 0 {
+		timeout = redialTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, timeout)
 	defer cancel()
 	var cn *conn
 	t, err := r.dial(ctx)

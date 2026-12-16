@@ -275,6 +275,11 @@ terminated and then killed. A network that drops ends ssh at this end within
 defaults), and the server on the remote ends, with the processes it started,
 when its sshd notices. A lost connection is made again at the next request.
 
+One reconnection is given 30 s. One that has to copy the program again takes as
+long as the copy does, so on a slow link set `ConnectOptions.RedialTimeout`
+longer; five minutes is a reasonable value. A dead connection ends sooner, by
+ssh's own `ServerAlive` bound.
+
 ## The maker offering
 
 `maker` serves an `agentworkspace.Maker` as seven MCP tools: `make`, `fetch`,
