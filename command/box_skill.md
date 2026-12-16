@@ -43,6 +43,17 @@ no network, so bring in dependencies with `fetch`. Its arguments are:
 past its start. `discards` lists the files changed outside the repositories,
 which a return drops.
 
+## Servers
+
+A box may also offer MCP servers beside the place, its units, which your
+client lists and starts over the server methods, before `make` as after it.
+A unit runs in containers of its own: it sees nothing of the place, no other
+unit and, unless its statement names hosts, no network. Its statement is the
+resource `workspace:///servers/<name>`: its isolation, network, files, limits
+and the names of the secrets it holds. It ends with the session. Its image
+must be on the docker host already (`docker pull` it before you start the
+box); a start that fails for want of it may be tried again once it is.
+
 ## Finish
 
 - `return` lands the work. For clone, it makes branches named
@@ -81,3 +92,11 @@ route out), `allow` (the hosts in `network.allow` only) or `on` (any public
 host, on ports 80 and 443). A host in `network.allow` is a host name, a
 `*.domain` or `*`, each with an optional `:port`. A session may choose `rw`
 or `persistent` only when the config or the command line allows it.
+
+`servers` declares units, one object each: `name`, `image` (on the docker
+host already), `command`, and optionally `description`, `env`, `secrets`
+(names of variables in the box's environment), `network` (`{"allow": [..]}`;
+none is no network), `runtime`, `user` and `limits`. A unit with secrets needs
+`network.allow` (not `*`) and names its image by digest or content id. A
+config with units must be a file of yours, not writable by others, outside
+`--dir`.

@@ -23,7 +23,7 @@ until it is switched to this one.
   agenttool tools, which `connect` and `offer` share, and comes in through
   `agentpolicy` too. `command` also imports agentworkspace's
   `checkout`, `container` and `ecosystem` (the box command's docker maker,
-  its egress proxy and the ecosystems it detects), and `box`. `unit`
+  its egress proxy and the ecosystems it detects), `box` and `unit`. `unit`
   imports agentworkspace's root and `container`, and agentredact's `secrets`
   module (`github.com/ChristopherDavenport/agentredact/secrets`, which
   imports the standard library alone; no other part of agentredact is
@@ -94,6 +94,14 @@ until it is switched to this one.
   `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool
   tools whose calls go through the executor (`executor.go`, `set.go`). Only
   this module may import it.
+- `box`: a made place as one MCP server (`docs/plans/box-offering.md`), with
+  the units it offers beside the place (`Options.Units`, an interface, so
+  that `box` imports no docker code and not `unit`).
+- `unit`: MCP servers in containers of their own (a box's units): a `Set` of
+  `Unit`s over `container.Starter`, offered with `workspace.Offer` and
+  agentredact's `secrets` filter, with each unit's place statement and the
+  digest of the declaration. It imports agentworkspace's root and
+  `container`, and nothing of `box`.
 - `maker`: the maker offering: a `workspace.Maker`'s methods as seven MCP
   tools (`Set`, `make`, `fetch`, `return`, `abandon`, `discards`, `status`,
   `sweep`), served outside the place. The harness calls all but `fetch`,
@@ -139,6 +147,9 @@ until it is switched to this one.
   ssh (`connect/sshfake_test.go`), never a real host; the test binary is
   the program they provision (`connect/main_test.go`). `TestSSHLive`, behind
   the `ssh` build tag and off without `WORKSPACE_MCP_SSH_TARGET`, dials a
-  real sshd, as the `SSH (sshd)` CI job does.
+  real sshd, as the `SSH (sshd)` CI job does. The `docker` build tag holds
+  the tests that need a docker daemon, skipped without
+  `AGENTWORKSPACE_CHECKOUT_IMAGE`; the `Units (docker)` CI job runs
+  `TestDockerUnits`.
 - Changes go under `## Unreleased` in `CHANGELOG.md`. The user merges and
   releases: `make release VERSION=vX.Y.Z` is the user's command.

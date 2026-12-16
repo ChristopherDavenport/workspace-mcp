@@ -167,7 +167,8 @@ that release.
 ## Stage 4: a remote over ssh, servers through a workspace, the old host gone
 
 Status: agreed, 2026-12-15, on workspace-mcp v0.0.5 and dax v0.0.79.
-Part 1 is in progress; the rest is not built.
+Part 1 is released (agentworkspace v0.0.17). Part 3 (workspace-mcp's A, B,
+D1 and D2) is built and not released.
 
 ### Decided
 
