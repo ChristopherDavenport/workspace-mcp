@@ -106,7 +106,8 @@ func TestSelfReachesMainInTheBoxesCommandLines(t *testing.T) {
 }
 
 // TestBoxExportSkillNamesTheProgram: the skill's client configuration runs the
-// program's box, its name's first word the command and the rest its arguments.
+// program's box, its name's first word the command and the rest its arguments,
+// and its text names the box as that program's.
 func TestBoxExportSkillNamesTheProgram(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -116,6 +117,7 @@ func TestBoxExportSkillNamesTheProgram(t *testing.T) {
 	}{
 		{"workspace-mcp", "", "workspace-mcp", []string{"box"}},
 		{"under a subcommand", "dax workspace-mcp", "dax", []string{"workspace-mcp", "box"}},
+		{"under another name", "wsm", "wsm", []string{"box"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -143,6 +145,18 @@ func TestBoxExportSkillNamesTheProgram(t *testing.T) {
 			want := append(slices.Clone(tc.args), "--config", "/path/box.json", "--dir", "/path/to/project")
 			if got.Command != tc.command || !slices.Equal(got.Args, want) {
 				t.Errorf("command %q args %q, want %q %q", got.Command, got.Args, tc.command, want)
+			}
+			said := tc.command + " " + strings.Join(tc.args, " ")
+			for _, want := range []string{"through the " + said + " MCP server", "\n# " + said + "\n", "`" + said + "` and dax"} {
+				if !strings.Contains(string(b), want) {
+					t.Errorf("the skill does not say %q", want)
+				}
+			}
+			if strings.Contains(strings.ReplaceAll(string(b), said, ""), "workspace-mcp box") {
+				t.Errorf("the skill still says workspace-mcp box under the name %q", tc.program)
+			}
+			if !strings.HasPrefix(string(b), "---\nname: workspace-mcp-box\n") {
+				t.Errorf("the skill's own name changed: it starts %q", string(b[:min(len(b), 60)]))
 			}
 		})
 	}

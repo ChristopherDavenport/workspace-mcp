@@ -28,10 +28,16 @@ type DeclaredServer struct {
 // when any member of any server does, or a server is added or removed, and
 // not with the order of the servers or of their variables.
 //
+// It is a digest of the declaration, not of what runs. It leaves out the
+// content of the programs and files that run, the files in the working
+// directory that an interpreter may load, and the environment the server
+// inherits, the variables --pass-env names included.
+//
 // The canonical form is the JSON array of the servers, sorted by name, as
 // encoding/json's Marshal writes it (no white space; <, > and & escaped as
-// \u003c, \u003e and \u0026). Each server is an object of exactly these
-// members, in this order, each always present:
+// \u003c, \u003e and \u0026, and U+2028 and U+2029 as \u2028 and \u2029). Each
+// server is an object of exactly these members, in this order, each always
+// present:
 //
 //	{"name":"","description":"","command":"","args":[],"env":[["NAME","value"]]}
 //

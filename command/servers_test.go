@@ -135,7 +135,7 @@ func TestDeclaredServersKeepTheWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer local.Close()
-	w, err := declare(local, []handshake.DeclaredServer{{Name: "a", Command: "a"}})
+	w, err := declare(local, []handshake.DeclaredServer{{Name: "a", Command: "a"}}, []string{"/usr/bin/a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,6 +250,114 @@ func TestServeRefusesAServersDeclaration(t *testing.T) {
 				t.Errorf("stderr %q, want it to hold %q", stderr.String(), tc.stderr)
 			}
 		})
+	}
+}
+
+// writeProgram writes a shell script that does nothing to name in dir, which
+// this user may run, and returns its path.
+func writeProgram(t *testing.T, dir, name string) string {
+	t.Helper()
+	path := writeFile(t, dir, name, "#!/bin/sh\n")
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestServeRefusesAServersCommand: a command that is a relative path, is not
+// found or could be rewritten by the served directory's tools is a usage error
+// naming the server.
+func TestServeRefusesAServersCommand(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	symlink := func(target, path string) string {
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	inside := writeProgram(t, dir, "srv")
+	elsewhere := writeProgram(t, outside, "elsewhere")
+	intoDir := symlink(inside, filepath.Join(outside, "into"))
+	outOfDir := symlink(elsewhere, filepath.Join(dir, "out"))
+	// The served directory by another name.
+	alias := symlink(dir, filepath.Join(outside, "alias"))
+	plain := writeFile(t, outside, "plain", "#!/bin/sh\n")
+	// What a server that declares no PATH of its own is looked up on.
+	t.Setenv("PATH", dir)
+
+	path := func(v string) map[string]string { return map[string]string{"PATH": v} }
+	for _, tc := range []struct {
+		name    string
+		command string
+		env     map[string]string
+		stderr  string
+	}{
+		{"a relative path", "bin/srv", nil, `command "bin/srv" is a relative path`},
+		{"a path from the directory", "./srv", nil, `command "./srv" is a relative path`},
+		{"in the served directory", inside, nil, "command " + inside + " is inside the served directory"},
+		{"a link into it", intoDir, nil, "inside the served directory"},
+		{"a link inside it", outOfDir, nil, "inside the served directory"},
+		{"a link inside it, by another name", filepath.Join(alias, "out"), nil, "inside the served directory"},
+		{"a name found in it", "srv", path(dir), "command " + inside + " is inside the served directory"},
+		{"a name found in it, on the served PATH", "srv", nil, "command " + inside + " is inside the served directory"},
+		{"a name not found", "absent", path(outside), `command "absent" is not found`},
+		{"a name with a relative PATH", "srv", path("."), `command "srv" is not found`},
+		{"a name with an empty PATH", "srv", path(""), `command "srv" is not found`},
+		{"a missing file", filepath.Join(outside, "absent"), nil, "is not an executable file"},
+		{"a file that may not run", plain, nil, "is not an executable file"},
+		{"a directory", outside, nil, "is not an executable file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"servers": []map[string]any{{"name": "db", "command": tc.command, "env": tc.env}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			args := []string{"--dir", dir, "--processes", "--servers", writeServers(t, string(body))}
+			code := Serve(context.Background(), args, Stdio{In: strings.NewReader(""), Out: &bytes.Buffer{}, Err: &stderr}, Options{})
+			if code != 2 {
+				t.Errorf("exit %d, want 2 (stderr %q)", code, stderr.String())
+			}
+			for _, want := range []string{`server "db": `, tc.stderr} {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr %q, want it to hold %q", stderr.String(), want)
+				}
+			}
+		})
+	}
+}
+
+// TestADeclaredCommandIsResolvedOnce: a bare name is the program found when
+// serve starts, so one of that name written later into an earlier PATH entry is
+// not the one run.
+func TestADeclaredCommandIsResolvedOnce(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier, later := t.TempDir(), t.TempDir()
+	if err := os.Symlink(self, filepath.Join(later, "where-mcp")); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{"servers": []map[string]any{{
+		"name": "db", "command": "where-mcp",
+		"env": map[string]string{"PATH": earlier + string(os.PathListSeparator) + later, asServerEnv: "1"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := startServer(t, "--dir", t.TempDir(), "--processes", "--servers", writeServers(t, string(body)))
+	// The client is connected, so serve has read the declaration.
+	writeProgram(t, earlier, "where-mcp") // it exits without speaking MCP
+
+	c := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
+	cs, err := c.Connect(s.ctx, mcpworkspace.ServerTransport(s.r, "db", nil), nil)
+	if err != nil {
+		t.Fatalf("connecting to the declared server: %v", err)
+	}
+	defer cs.Close()
+	if _, err := cs.CallTool(s.ctx, &sdk.CallToolParams{Name: "where"}); err != nil {
+		t.Fatal(err)
 	}
 }
 

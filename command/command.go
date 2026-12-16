@@ -49,6 +49,8 @@ type Options struct {
 	// the places' offering serves: there the tools are only read for their
 	// definitions and never run, and the offering, which is this program's
 	// serve in the place, calls Sets again over the place's directory.
+	// With serve --servers the workspace given is not a *workspace.Local but a
+	// wrapper of one, whose Unwrap() workspace.Workspace gives the Local.
 	Sets func(ws workspace.Workspace, files *tools.Files) ([]toolset.Builder, error)
 	// Self are the words that reach Main in this program's binary, such as
 	// {"workspace-mcp"} for "dax workspace-mcp"; none for workspace-mcp

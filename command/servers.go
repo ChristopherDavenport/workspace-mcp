@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -88,6 +89,103 @@ func loadServers(path, dir string) ([]handshake.DeclaredServer, error) {
 	return out, nil
 }
 
+// resolveCommands is the program each server's command names, in the servers'
+// order: an absolute path, found once, before the tools can write anything, so
+// that a program written later into an earlier PATH entry is not picked up.
+// env is the environment the served workspace's processes start with. A
+// relative path is refused, a bare name must be found, and neither the program's
+// path nor the file it links to may lie inside dir.
+func resolveCommands(servers []handshake.DeclaredServer, env []string, dir string) ([]string, error) {
+	out := make([]string, len(servers))
+	for i, s := range servers {
+		path, err := resolveCommand(s, env, dir)
+		if err != nil {
+			return nil, fmt.Errorf("server %q: %w", s.Name, err)
+		}
+		out[i] = path
+	}
+	return out, nil
+}
+
+// resolveCommand is resolveCommands for one server. The path is made clean, so
+// that the file checked is the file run, and its links are not followed, so
+// that a program that goes by the name it is run as still sees its own.
+func resolveCommand(s handshake.DeclaredServer, env []string, dir string) (string, error) {
+	var path string
+	switch {
+	case filepath.IsAbs(s.Command):
+		path = filepath.Clean(s.Command)
+		if !executable(path) {
+			return "", fmt.Errorf("command %s is not an executable file", path)
+		}
+	case strings.Contains(s.Command, "/"):
+		return "", fmt.Errorf("command %q is a relative path, which would be looked up in the served directory, where the tools can write: give an absolute path or a bare name", s.Command)
+	default:
+		if value, ok := s.Env["PATH"]; ok {
+			env = []string{"PATH=" + value}
+		}
+		found, ok := lookPath(s.Command, env)
+		if !ok {
+			return "", fmt.Errorf("command %q is not found in an absolute entry of its PATH", s.Command)
+		}
+		path = found
+	}
+	in, err := servedProgram(path, dir)
+	if err != nil {
+		return "", fmt.Errorf("command %s: %w", path, err)
+	}
+	if in {
+		return "", fmt.Errorf("command %s is inside the served directory, or links into it, where the tools can rewrite it", path)
+	}
+	return path, nil
+}
+
+// lookPath finds a bare name as the workspace's processes would
+// (agentworkspace's Local): the first executable file of that name in an
+// absolute entry of the PATH of env, the last one env gives.
+func lookPath(name string, env []string) (string, bool) {
+	var list string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			list = v
+		}
+	}
+	for _, d := range filepath.SplitList(list) {
+		if !filepath.IsAbs(d) {
+			continue
+		}
+		if path := filepath.Join(d, name); executable(path) {
+			return path, true
+		}
+	}
+	return "", false
+}
+
+// executable reports whether path is a regular file this process may execute.
+func executable(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && syscall.Access(path, 1 /* X_OK */) == nil
+}
+
+// servedProgram reports whether the program at path is one dir's tools could
+// rewrite: within, and also where path's own directory, with its links
+// resolved, puts it in dir, as a link in dir to a file outside it does when
+// dir is reached by another name.
+func servedProgram(path, dir string) (bool, error) {
+	if in, err := within(path, dir); err != nil || in {
+		return in, err
+	}
+	parent, err := resolve(filepath.Dir(path))
+	if err != nil {
+		return false, err
+	}
+	d, err := resolve(dir)
+	if err != nil {
+		return false, err
+	}
+	return lies(filepath.Join(parent, filepath.Base(path)), d), nil
+}
+
 // openOwn opens the file at path to read it, refusing a link, a file that is
 // not regular, one this user does not own and one that a group or others may
 // write. The checks are made on the file that was opened, so what is read is
@@ -143,8 +241,9 @@ var (
 )
 
 // declare is local offering servers, each run in its directory with its
-// environment and the server's variables over it.
-func declare(local *workspace.Local, servers []handshake.DeclaredServer) (withServers, error) {
+// environment and the server's variables over it. programs are what their
+// commands name, in the servers' order (resolveCommands).
+func declare(local *workspace.Local, servers []handshake.DeclaredServer, programs []string) (withServers, error) {
 	offered := make([]workspace.OfferedServer, len(servers))
 	for i, s := range servers {
 		var env []string
@@ -153,7 +252,7 @@ func declare(local *workspace.Local, servers []handshake.DeclaredServer) (withSe
 		}
 		offered[i] = workspace.OfferedServer{
 			Server:  workspace.Server{Name: s.Name, Description: s.Description},
-			Command: workspace.Command{Args: append([]string{s.Command}, s.Args...), Env: env},
+			Command: workspace.Command{Args: append([]string{programs[i]}, s.Args...), Env: env},
 		}
 	}
 	offering, err := workspace.Offer(local, offered)
