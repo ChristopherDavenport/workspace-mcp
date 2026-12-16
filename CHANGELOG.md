@@ -7,6 +7,7 @@ versions may break the API.
 
 ## Unreleased
 
+- Added: package `command`, the command as a library: `Main`, `Serve` and `Box` run `serve`, `box`, `box egress` and `box export-skill` under a program's own name and version, with its own tool sets (`Options.Sets`) and the words that reach `Main` in its binary (`Options.Self`), which a box puts before `serve` in the place and `box egress` in the sidecar. The exported box skill names the program's command. It links the box and docker code.
 - Dependencies: agentworkspace v0.0.17, with mcpworkspace and tunnel v0.0.17.
 
 ## v0.0.5 - 2026-12-15
