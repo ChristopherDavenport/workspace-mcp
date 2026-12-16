@@ -166,8 +166,8 @@ that release.
 
 ## Stage 4: a remote over ssh, servers through a workspace, the old host gone
 
-Status: proposal, 2026-12-15, on workspace-mcp v0.0.5 and dax v0.0.79.
-Nothing here is built.
+Status: agreed, 2026-12-15, on workspace-mcp v0.0.5 and dax v0.0.79.
+Part 1 is in progress; the rest is not built.
 
 ### Decided
 
@@ -229,15 +229,20 @@ What is missing:
 
 **1. agentworkspace: a unit runs in a container.**
 
-- A `Starter` over `container`'s lifecycle (already in its Planned list).
-- A secret-names set. `Offer` hands the starter a `Command.Env` holding
-  `NAME=value` for each secret (servers.go:158-185). For any entry whose
-  name is in the set, the starter emits `-e NAME` and puts the value in
-  the docker process's own environment. The same goes for
-  `container.Config.Env` at `docker run`.
+- A `Starter` over `container`'s lifecycle (already in its Planned list):
+  `container.NewStarter(ctx, cfg, opts...)`.
+- One container per started process. Ending the process ends everything
+  it started, and the image needs no shell.
+- `Config.SecretEnv` names the secret variables. `Offer` hands the starter
+  a `Command.Env` holding `NAME=value` for each secret
+  (servers.go:158-185). An entry so named is passed as `-e NAME`, with its
+  value in the docker process's own environment, through an optional
+  `EnvDocker` interface.
+- The exported argv builders refuse a secret entry, so a value cannot get
+  into argv through them.
 - A value is never in argv. The container's environment is still visible
   to `docker inspect`, as any container's is.
-- A test pins that neither the `docker run` nor the `docker exec` argv
+- A test pins that no argv the starter builds (`docker run` included)
   holds a secret value.
 - Conformance with `workspacetest.RunStarter`.
 
@@ -283,6 +288,12 @@ What is missing:
   - `--pass-env NAME` (repeated). The help and README say that a passed
     variable reaches every command the model runs, so it is for
     non-secrets.
+  - `--place-json`, the place statement inline. `serve` takes it as a file
+    (`--place`) where `dax execute` takes it inline, and the box place's
+    command passes it inline.
+- `serve` still has no `--listen`. dax's `executor.url` relies on
+  `dax execute --listen`. It comes with the later HTTP work, so
+  `dax execute` stays (part C).
 
 *B. `connect`: an ssh dialer with provisioning.*
 
@@ -416,8 +427,16 @@ What is missing:
   `agent.ServedSets`.
 - The box place's offering becomes `dax workspace-mcp serve …`. The egress
   sidecar becomes `dax workspace-mcp box egress` (`boxplace.go:72`).
-  `dax execute` stays one release as a hidden alias.
-- `--workspace ssh://user@host/path`:
+  `dax execute` stays as a hidden alias until `workspace-mcp serve` has
+  HTTP, which may be more than one release. Two gaps keep it:
+  - `serve` has no `--listen`, which dax's `executor.url` relies on
+    (`dax execute --listen`). It comes with the later HTTP work.
+  - `serve` takes the place statement as a file (`--place`) where
+    `dax execute` takes it inline (`--place-json`). `serve` gains
+    `--place-json` in v0.0.6, since the box place's command passes it
+    inline.
+- `--workspace ssh://user@host/path` is the spelling, `/~/` for the
+  remote's home and other ssh settings in `~/.ssh/config`:
   - The `workspace` config field is user config only. A project's
     `.dax/config.json` may not set it.
   - It dials through `connect.SSH`, with dax's own binary as the
@@ -483,20 +502,33 @@ What is missing:
     unit's envelope from part D2's statement resource.
   - On the place path, `--box-confine` gets its box statement from there.
     Today it is inert (`Box` stays nil), which fails safe.
+  - `box.confine: workspace` claims the workspace's tools on the place path
+    from the mode's own protection (a clone or rw place made by the
+    maker). Today it needs the old host's `Guard` to be `GuardOn` (dax
+    `agent/confine.go:292`).
   - A test pins a user server and a unit of one name: the user's tools are
     not claimed as the unit's, and the unit's stay confined.
 - `boxplace.Plan` stops refusing units (`boxplace.go:65`) and maps them to
   the box's `servers`.
 
-*E. The old host deleted* (after D2 and D3 are released, since E removes
-the only other unit path):
+*E. The old host deleted* (a PR after C and D3 are merged, in the same dax
+release or the next; D2 is already released by then, as workspace-mcp
+v0.0.6, since E removes the only other unit path):
 
 - The config and image types that `internal/config` and
   `internal/boxplace` take from `internal/box` move into
   `internal/boxplace`. These are the host config, `Request`, `Resolve`,
   `PrepareImage`, `CheckMounts`, `HasUnits`, `Tighten` and the
   validation.
-- `box.GuardOn` goes with the answer to open question 1.
+- The old guard goes (`internal/box` `guard.go`, `box.guard`, `GuardOn`).
+  The place path keeps no separate guard. agentworkspace's rw mode has its
+  own protection (`docs/checkout.md`, "rw mode"): the place gets its own
+  git directory mounted over `.git`, with hooks and fsmonitor off;
+  configured hook and include paths are mounted read-only; the return
+  checks each git directory's identity before host git runs, and disables
+  any git entry the plan did not record.
+- `dax box up` is dropped. It only makes an old-host box and prints an
+  `--executor` command for it.
 - `dax box status`, `ls` and `down` are rebuilt on the maker.
 - Deleted: `internal/box`'s host, relay, launcher, units, unit process,
   proxy, serve and ssh, plus `boxPath` in root `box.go`, and their tests.
@@ -506,22 +538,31 @@ the only other unit path):
 1. agentworkspace: the container starter and secret names (part 1).
 2. agentkit: the deferred server source (part 2).
 3. workspace-mcp v0.0.6: A, B, D1 and D2.
-4. dax: C, then D3, then E. These are PRs on one release, or C first as
-   its own release.
+4. dax: C, D3 and E, as PRs on one release, or C first as its own
+   release. E is merged after C and D3, in the same release or the next;
+   D2 is released by then (item 3).
 
 Size: more than three times this session's batch. Parts 2, D2 and D3 are
 the large ones.
 
-### Open questions
+### Settled
 
-1. rw mode: keep a guard on the place path? boxplace has none, and clone
-   is the isolated mode.
-2. `dax box up`: drop or keep?
-3. The spelling `--workspace ssh://user@host/path`.
-4. A server's lifetime after first use: the session's, or stopped when
-   idle?
-5. Should `dax execute` go now, rather than after one release as an
-   alias?
+Answered 2026-12-15:
+
+1. rw mode keeps no separate guard. Its own protection covers the place
+   path (part E), and `box.confine: workspace` claims from it (D3).
+2. `dax box up` is dropped (part E).
+3. The spelling is `--workspace ssh://user@host/path`, `/~/` for the
+   remote's home, other ssh settings in `~/.ssh/config`.
+4. A started server runs until the session ends. Stopping an idle one
+   would lose its state; an idle limit is left for later.
+5. `dax execute` stays as a hidden alias until `workspace-mcp serve` has
+   HTTP, which may be more than one release (part C).
+6. Both behaviour changes are accepted. The servers workspace's servers
+   need trust, keyed by a hash of the listing, so an unattended `-p` run
+   drops them unless trusted, and the warning names `--trust-mcp`. Loading
+   a server through `tool_search` asks nothing beyond admission, a unit
+   with secrets included.
 
 Settled in review: a server the workspace says has no network and no
 files does not skip trust. The declaration is the workspace's own word.
@@ -534,3 +575,5 @@ files does not skip trust. The declaration is the workspace's own word.
 - Servers the place's own offering declares, relayed by the box beside its
   units.
 - A remote with no program for its platform (building one there).
+- An idle limit for a started server (stopping it when idle loses its
+  state).
