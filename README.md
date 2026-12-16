@@ -231,11 +231,11 @@ over it: `-T`, `BatchMode=yes` (it asks for nothing), `ServerAliveInterval=15`,
 `RequestTTY=no`, `RemoteCommand=none`, `PermitLocalCommand=no` and
 `ControlMaster=no` (it may use a connection master that is there, but never
 becomes one, since a terminal sharing its connection would be ended with it).
-Host keys and authentication are ssh's: a host whose key is not known fails, so ssh to
-it once first. ssh is given `HOME`, `PATH`, `SSH_AUTH_SOCK`, `USER`, the
-locale and `SSHOptions.Env`, and nothing else of this process's environment.
-The `SendEnv` and `SetEnv` of your own configuration still apply, so what
-they name reaches the remote.
+Host keys and authentication are ssh's: a host whose key is not known fails, so
+ssh to it once first. ssh is given `HOME`, `PATH`, `SSH_AUTH_SOCK`, `USER`,
+the locale and `SSHOptions.Env`, and nothing else of this process's
+environment. The `SendEnv` and `SetEnv` of your own configuration still apply,
+so what they name reaches the remote.
 
 **What is copied, and where.** The first connection probes the remote (its
 platform, home, checksum program, cache and `PATH`) and then, in this order:
