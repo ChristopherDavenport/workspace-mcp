@@ -1,0 +1,421 @@
+package connect
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/ChristopherDavenport/agenttool"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/workspace-mcp/tools"
+)
+
+// selfProvision provisions this test binary, which main_test.go makes a
+// workspace-mcp.
+func selfProvision(t *testing.T) Provision {
+	t.Helper()
+	self, err := os.Executable()
+	must(t, err)
+	return Provision{File: self, Name: "workspace-mcp", Version: "v1.2.3"}
+}
+
+func target(t *testing.T, url string) SSHTarget {
+	t.Helper()
+	got, err := ParseSSH(url)
+	must(t, err)
+	return got
+}
+
+// dialSSH dials url on f, and closes what it gets at the test's end.
+func dialSSH(t *testing.T, f *fakeRemote, url string, p Provision, o SSHOptions) (*Remote, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	r, err := Dial(ctx, SSH(target(t, url), p, o), ConnectOptions{Name: "test", Version: "v0"})
+	if err == nil {
+		t.Cleanup(func() { r.Close() })
+	}
+	return r, err
+}
+
+func callTool(t *testing.T, r *Remote, name, args string) string {
+	t.Helper()
+	res, err := r.Call(context.Background(), Call{Tool: name, Call: agenttool.Call{ID: name, Args: json.RawMessage(args)}})
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return tools.Text(res)
+}
+
+// servePID is the process ID of the server, the parent of a process it
+// started.
+func servePID(t *testing.T, r *Remote) int {
+	t.Helper()
+	p := start(t, r, workspace.Command{Args: []string{"sh", "-c", "echo $PPID; exec sleep 1000"}})
+	defer p.Close()
+	return pidOf(t, p)
+}
+
+// A dial provisions the remote and serves its directory: a tool reads it, a
+// process runs in it, and the end of the connection ends both ends.
+func TestSSHServes(t *testing.T) {
+	f := newFakeRemote(t)
+	project := filepath.Join(f.home, "my project")
+	must(t, os.Mkdir(project, 0o755))
+	must(t, os.WriteFile(filepath.Join(project, "note.txt"), []byte("over ssh\n"), 0o644))
+	o := f.options()
+	o.Project, o.PassEnv = "my/project", []string{"WS_PASSED_TOKEN"}
+	p := selfProvision(t)
+
+	r, err := dialSSH(t, f, "ssh://box/~/my project", p, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc := r.Descriptor()
+	if desc.Kind != workspace.KindLocal || desc.Host != "box" || desc.Root != project {
+		t.Errorf("descriptor %+v", desc)
+	}
+	if r.Project() != "my/project" {
+		t.Errorf("project %q", r.Project())
+	}
+	if got := callTool(t, r, "read", `{"path":"note.txt"}`); !strings.Contains(got, "over ssh") {
+		t.Errorf("read: %q", got)
+	}
+	if got := callTool(t, r, "bash", `{"command":"pwd"}`); !strings.Contains(got, project) {
+		t.Errorf("bash: %q", got)
+	}
+	pr := start(t, r, sleeper)
+	pid := pidOf(t, pr)
+	serve := servePID(t, r)
+	calls := f.calls()
+	if len(calls) != 3 {
+		t.Errorf("%d ssh calls, want a probe, a copy and the server", len(calls))
+	}
+	checkCalls(t, calls)
+	if last := calls[len(calls)-1]; !strings.Contains(last, "--host=box") || !strings.Contains(last, "--pass-env=WS_PASSED_TOKEN") {
+		t.Errorf("the server's command: %s", last)
+	}
+
+	began := time.Now()
+	if err := r.Close(); err != nil {
+		t.Errorf("close: %v", err)
+	}
+	if took := time.Since(began); took > sshCloseGrace {
+		t.Errorf("close took %v: the server did not end at the end of its input", took)
+	}
+	gone(t, pid)
+	gone(t, serve)
+
+	// A second dial copies nothing.
+	f.reset()
+	r2, err := dialSSH(t, f, "ssh://box/~/my project", p, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := f.calls(); len(calls) != 2 {
+		t.Errorf("%d ssh calls, want a probe and the server:\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+	r2.Close()
+}
+
+// A redial runs the chosen program at once, and probes and copies again only
+// when it is gone.
+func TestSSHRedial(t *testing.T) {
+	f := newFakeRemote(t)
+	r, err := dialSSH(t, f, "ssh://box/~/", selfProvision(t), f.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drop := func() {
+		pid := servePID(t, r)
+		f.reset()
+		must(t, syscall.Kill(pid, syscall.SIGKILL))
+		waitLost(t, r)
+	}
+
+	drop()
+	callTool(t, r, "ls", `{}`)
+	if calls := f.calls(); len(calls) != 1 || !strings.Contains(calls[0], "serve") {
+		t.Errorf("a redial ran %d ssh calls, want the server alone:\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+
+	drop()
+	must(t, os.RemoveAll(filepath.Join(f.home, ".cache")))
+	callTool(t, r, "ls", `{}`)
+	calls := f.calls()
+	if len(calls) != 4 {
+		t.Fatalf("%d ssh calls, want the server, a probe, a copy and the server:\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+	if names := f.cached(); len(names) != 1 {
+		t.Errorf("the cache holds %v", names)
+	}
+
+	// A remote that now has a servers declaration is another executor.
+	drop()
+	must(t, os.MkdirAll(filepath.Join(f.home, ".config", "workspace-mcp"), 0o700))
+	declare(t, f, `{"servers":[{"name":"db","description":"d","command":"cat"}]}`)
+	_, err = r.Facts(context.Background(), Call{Tool: "ls", Call: agenttool.Call{ID: "l", Args: json.RawMessage(`{}`)}})
+	if !errors.Is(err, ErrChanged) {
+		// The served directory holds the declaration, which serve refuses.
+		if err == nil || !strings.Contains(err.Error(), "outside the served directory") {
+			t.Errorf("a declaration in the served directory: %v", err)
+		}
+	}
+}
+
+func declare(t *testing.T, f *fakeRemote, content string) {
+	t.Helper()
+	dir := filepath.Join(f.home, ".config", "workspace-mcp")
+	must(t, os.MkdirAll(dir, 0o700))
+	must(t, os.WriteFile(filepath.Join(dir, "servers.json"), []byte(content), 0o600))
+}
+
+// The remote's servers declaration is given to serve.
+func TestSSHServersDeclaration(t *testing.T) {
+	f := newFakeRemote(t)
+	must(t, os.Mkdir(filepath.Join(f.home, "project"), 0o755))
+	p := selfProvision(t)
+	declare(t, f, `{"servers":[{"name":"db","description":"d","command":"cat"}]}`)
+	r, err := dialSSH(t, f, "ssh://box/~/project", p, f.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ServersDigest() == "" {
+		t.Error("no servers digest: the declaration was not given to serve")
+	}
+	servers, err := r.Servers(context.Background())
+	if err != nil || len(servers) != 1 || servers[0].Name != "db" {
+		t.Errorf("servers %v, %v", servers, err)
+	}
+
+	// serve refuses one it does not trust, and the dial says why.
+	_, err = dialSSH(t, f, "ssh://box/~/", p, f.options())
+	if err == nil || !strings.Contains(err.Error(), "outside the served directory") || !strings.Contains(err.Error(), "exit status 2") {
+		t.Errorf("%v", err)
+	}
+}
+
+// The login shell's noise before the server's first message is passed over.
+func TestSSHNoise(t *testing.T) {
+	f := newFakeRemote(t)
+	f.set("banner", "Welcome\n{not json\n{\"a\":1}\n\nand no newline: ")
+	r, err := dialSSH(t, f, "ssh://box/~/", selfProvision(t), f.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	callTool(t, r, "ls", `{}`)
+}
+
+// dialProgram dials a remote whose PATH holds a workspace-mcp that is the
+// shell script body.
+func dialProgram(t *testing.T, f *fakeRemote, url, body string) error {
+	t.Helper()
+	f.program("workspace-mcp", `[ "$1" = version ] && { echo workspace-mcp v1.2.3; exit 0; }`+"\n"+body)
+	_, err := dialSSH(t, f, url, Provision{Name: "workspace-mcp", Version: "v1.2.3"}, f.options())
+	return err
+}
+
+func TestSSHErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, refuse string
+		want         []string
+	}{
+		{"unknown host key", "No ED25519 host key is known for box and you have requested strict checking.\nHost key verification failed.\n",
+			[]string{"host key is not known", "ssh to it once (ssh -p 2222 me@box)", "Host key verification failed."}},
+		{"changed host key", "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.\n",
+			[]string{"is not the one ssh knows", "ssh-keygen -R"}},
+		{"permission", "me@box: Permission denied (publickey,password).\n",
+			[]string{"permission denied", "batch mode", "ssh agent", "Permission denied (publickey,password)."}},
+		{"no host", "ssh: Could not resolve hostname box: Name or service not known\n",
+			[]string{"host not found", "Name or service not known"}},
+		{"refused", "ssh: connect to host box port 2222: Connection refused\n",
+			[]string{"ssh failed", "Connection refused"}},
+		{"control characters", "\x1b]0;owned\x07\x1b[31mboom\u202e\r\n",
+			[]string{"standard error: ]0;owned[31mboom"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeRemote(t)
+			f.set("refuse", tc.refuse)
+			_, err := dialSSH(t, f, "ssh://me@box:2222/srv", selfProvision(t), f.options())
+			if err == nil {
+				t.Fatal("dialed")
+			}
+			for _, want := range append(tc.want, "ssh://me@box:2222/srv: ") {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%v\nwant it to hold %q", err, want)
+				}
+			}
+			if strings.ContainsAny(err.Error(), "\x1b\x07\r\u202e") {
+				t.Errorf("control characters in %q", err)
+			}
+		})
+	}
+
+	// The same failures once the program is chosen, at a redial's serve.
+	t.Run("after the probe", func(t *testing.T) {
+		f := newFakeRemote(t)
+		must(t, os.Mkdir(filepath.Join(f.home, "gone"), 0o755))
+		dial := SSH(target(t, "ssh://box/~/gone"), selfProvision(t), f.options())
+		r, err := Dial(context.Background(), dial, ConnectOptions{Name: "test", Version: "v0"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Close()
+		check := func(want string) {
+			t.Helper()
+			_, err := Dial(context.Background(), dial, ConnectOptions{Name: "test", Version: "v0"})
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%v\nwant it to hold %q", err, want)
+			}
+		}
+		f.set("refuse", "me@box: Permission denied (publickey).\n")
+		check("permission denied")
+		f.unset("refuse")
+		f.set("banner", strings.Repeat("noise\n", sshNoiseBound/6+1))
+		check("more than 65536 bytes before answering")
+		f.unset("banner")
+		must(t, os.RemoveAll(filepath.Join(f.home, "gone")))
+		check("there is no directory to serve")
+	})
+
+	for _, tc := range []struct{ name, body, want string }{
+		{"the server fails", "echo 'workspace-mcp: it broke' >&2; exit 1", "the server ended before it answered: exit status 1; standard error: workspace-mcp: it broke"},
+		{"the server says nothing", "exit 0", "the server ended before it answered: exit status 0"},
+		{"too much before a message", "i=0; while [ $i -lt 7000 ]; do echo 0123456789; i=$((i+1)); done; sleep 30", "more than 65536 bytes before answering"},
+		// A line that starts as a message does is read whole before it is
+		// known to be none.
+		{"a long line before a message", "printf '{%070000d' 0; exit 0", "more than 65536 bytes before answering"},
+		{"cannot run", "exit 126", "the server's program could not be run: exit status 126"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeRemote(t)
+			defer func(d time.Duration) { sshCloseGrace = d }(sshCloseGrace)
+			sshCloseGrace = 200 * time.Millisecond
+			err := dialProgram(t, f, "ssh://box/~/", tc.body)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%v\nwant it to hold %q", err, tc.want)
+			}
+		})
+	}
+
+	t.Run("no local ssh", func(t *testing.T) {
+		f := newFakeRemote(t)
+		o := f.options()
+		o.Program = filepath.Join(f.dir, "nothing")
+		_, err := dialSSH(t, f, "ssh://box/srv", selfProvision(t), o)
+		if err == nil || !strings.Contains(err.Error(), "nothing") {
+			t.Errorf("%v", err)
+		}
+	})
+}
+
+// The ssh on PATH is the one run when none is named.
+func TestSSHFromThePath(t *testing.T) {
+	f := newFakeRemote(t)
+	t.Setenv("PATH", f.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	o := f.options()
+	o.Program = ""
+	r, err := dialSSH(t, f, "ssh://box/~/", selfProvision(t), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls()) != 3 {
+		t.Errorf("calls %q", f.calls())
+	}
+	r.Close()
+}
+
+// A dial whose context ends stops, and ends its ssh.
+func TestSSHDialCanceled(t *testing.T) {
+	for _, chosen := range []bool{false, true} {
+		f := newFakeRemote(t)
+		dial := SSH(target(t, "ssh://box/~/"), selfProvision(t), f.options())
+		if chosen {
+			tr, err := dial(context.Background())
+			must(t, err)
+			r, err := Connect(context.Background(), tr, ConnectOptions{Name: "test", Version: "v0"})
+			must(t, err)
+			r.Close()
+		}
+		// A login shell that hangs, saying where it is.
+		hang := filepath.Join(f.dir, "hang")
+		must(t, os.WriteFile(hang, []byte("#!/bin/sh\necho $$ > "+f.dir+"/pid\nexec sleep 100\n"), 0o700))
+		f.set("shell", hang)
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		began := time.Now()
+		_, err := dial(ctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("chosen %v: %v", chosen, err)
+		}
+		if took := time.Since(began); took > 10*time.Second {
+			t.Errorf("chosen %v: the dial took %v", chosen, took)
+		}
+		b, err := os.ReadFile(filepath.Join(f.dir, "pid"))
+		must(t, err)
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		must(t, err)
+		gone(t, pid)
+	}
+}
+
+// An ssh that does not exit at the end of its input is terminated, and one
+// that ignores that is killed, with what it started.
+func TestSSHCloseLadder(t *testing.T) {
+	defer func(d time.Duration) { sshCloseGrace = d }(sshCloseGrace)
+	sshCloseGrace = 200 * time.Millisecond
+	f := newFakeRemote(t)
+	d := &sshDialer{t: target(t, "ssh://box/srv"), o: f.options()}
+	for _, script := range []string{
+		"sleep 100 & echo $!; wait",
+		`trap "" TERM; sleep 100 & echo $!; wait`,
+	} {
+		p, err := d.start(script)
+		must(t, err)
+		var line [32]byte
+		n, err := p.stdout.Read(line[:])
+		must(t, err)
+		pid, err := strconv.Atoi(strings.TrimSpace(string(line[:n])))
+		must(t, err)
+		if err := p.close(); err != nil {
+			t.Error(err)
+		}
+		gone(t, p.cmd.Process.Pid)
+		gone(t, pid)
+	}
+}
+
+func TestSSHRefusesItsOptions(t *testing.T) {
+	ok := SSHTarget{Host: "box", Path: "/srv"}
+	p := Provision{Name: "workspace-mcp"}
+	for _, tc := range []struct {
+		t    SSHTarget
+		p    Provision
+		o    SSHOptions
+		want string
+	}{
+		{t: SSHTarget{Host: "-box", Path: "/srv"}, p: p, want: "starts with -"},
+		{t: ok, p: Provision{}, want: "the name"},
+		{t: ok, p: p, o: SSHOptions{Project: "a'b"}, want: "project"},
+		{t: ok, p: p, o: SSHOptions{PassEnv: []string{"A=b"}}, want: "not a variable name"},
+		{t: ok, p: p, o: SSHOptions{PassEnv: []string{""}}, want: "not a variable name"},
+		{t: ok, p: p, o: SSHOptions{Env: []string{"sekrit"}}, want: "not NAME=value"},
+	} {
+		tc.o.Program = "/nonexistent/ssh"
+		_, err := SSH(tc.t, tc.p, tc.o)(context.Background())
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v, want %q", err, tc.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "sekrit") {
+			t.Errorf("an environment entry is repeated: %v", err)
+		}
+	}
+}

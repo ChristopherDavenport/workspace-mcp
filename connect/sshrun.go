@@ -123,11 +123,11 @@ func (d *sshDialer) failure(what string, err error, stderr string) error {
 }
 
 // errorf is an error of the dial, naming the target, with the last lines of
-// ssh's standard error.
+// standard error: ssh's, and what it relays of the remote's.
 func (d *sshDialer) errorf(stderr, format string, args ...any) error {
 	err := fmt.Errorf("%s: "+format, append([]any{d.t.String()}, args...)...)
 	if said := lastLines(stderr); said != "" {
-		return fmt.Errorf("%w; ssh said: %s", err, said)
+		return fmt.Errorf("%w; standard error: %s", err, said)
 	}
 	return err
 }

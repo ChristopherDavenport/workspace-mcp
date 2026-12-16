@@ -56,6 +56,7 @@ func newFakeRemote(t *testing.T) *fakeRemote {
 	script := strings.ReplaceAll(`#!/bin/sh
 d='@DIR@'
 env > "$d/env"
+# One line for each call: a script is one line.
 printf '%s\n' "$*" >> "$d/calls"
 if [ -f "$d/refuse" ]; then cat "$d/refuse" >&2; exit 255; fi
 while [ $# -gt 0 ]; do
