@@ -35,6 +35,11 @@ type Stdio struct {
 
 // Options say which program the command is part of. The zero value is
 // workspace-mcp itself.
+//
+// A program that calls Box (or Main with box) in its own process loses the
+// units' secrets from its environment: Box removes each variable a config's
+// servers name as a secret with os.Unsetenv, which is process-wide, and does
+// not put it back.
 type Options struct {
 	// Name is the program as a person runs it, such as "workspace-mcp" or
 	// "dax workspace-mcp", which usage and errors name. Empty is

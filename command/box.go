@@ -390,7 +390,9 @@ func (e *endingReader) Read(p []byte) (int, error) {
 // and serves the box over standard input and output until the client hangs up
 // or ctx ends. It returns the exit status: 0 for success, 1 for a failure to
 // serve and 2 for a usage error. The argument egress runs the egress proxy a
-// place's sidecar runs instead, and export-skill writes the box skill.
+// place's sidecar runs instead, and export-skill writes the box skill. A
+// config with units takes their secrets out of this process's environment (see
+// Options).
 func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	stderr := std.Err
 	name := o.name() + " box"
