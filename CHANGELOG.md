@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.7 - 2026-12-16
 
 - Dependencies: agentworkspace v0.0.18, with mcpworkspace and tunnel v0.0.18. A place in mode `rw` holds `.husky` read-only, has `HUSKY=0`, and holds a repository it cannot clone whole, not its `.git` alone; `make`'s notes say what that does not do: husky runs a hook with the tree's `node_modules/.bin` first on the `PATH`, which the place writes, so the person's next git command is not made safe. Mode `clone` is for that. A persistent place keeps the mounts it was made with.
 
