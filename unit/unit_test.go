@@ -281,10 +281,53 @@ func TestAFailedFirstStartIsTriedAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The starter is made once: the image's environment is read by the failed
-	// start and the one that made it.
-	if n := len(f.callsOf("image", "inspect", "--format", "{{json .Config.Env}}")); n != 2 {
-		t.Errorf("the image's environment was read %d times, want 2", n)
+	// The starter is made once: the image's environment is read by the start
+	// that made it alone.
+	if n := len(f.callsOf("image", "inspect", "--format", "{{json .Config.Env}}")); n != 1 {
+		t.Errorf("the image's environment was read %d times, want 1", n)
+	}
+}
+
+// TestTheImageIsResolvedOnce: the tag is looked up once, and the environment
+// and the containers are taken from the content id it named then.
+func TestTheImageIsResolvedOnce(t *testing.T) {
+	f := newFake(t)
+	s := newSet(t, options(t, f), plain("echo"))
+	p, err := s.StartServer(ctxT(t), "echo", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var named []string
+	for _, c := range f.callsOf("image", "inspect") {
+		named = append(named, c.args[len(c.args)-1])
+	}
+	if len(named) < 2 || named[0] != "example/serve:1" {
+		t.Fatalf("images inspected %q, want the tag first and then the id", named)
+	}
+	for _, ref := range named[1:] {
+		if ref != testImageID {
+			t.Errorf("images inspected %q, want the tag once", named)
+		}
+	}
+	for _, c := range f.callsOf("create") {
+		if !slices.Contains(c.args, testImageID) || slices.Contains(c.args, "example/serve:1") {
+			t.Errorf("create is not from the id: %q", c.args)
+		}
+	}
+}
+
+// TestAnImageInspectsOwnErrorIsKept: a failure that is not a missing image says
+// what docker said, and nothing about pulling.
+func TestAnImageInspectsOwnErrorIsKept(t *testing.T) {
+	f := newFake(t)
+	f.failImage = "permission denied while trying to connect to the Docker daemon socket"
+	s := newSet(t, options(t, f), plain("echo"))
+	_, err := s.StartServer(ctxT(t), "echo", nil)
+	if err == nil || !strings.Contains(err.Error(), f.failImage) || strings.Contains(err.Error(), "pulled") {
+		t.Errorf("start: %v", err)
 	}
 }
 

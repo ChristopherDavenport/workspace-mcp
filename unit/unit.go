@@ -327,10 +327,21 @@ func (s *Set) offering(ctx context.Context, u *unit) (*workspace.Offering, error
 	defer cancel()
 	defer context.AfterFunc(s.base, cancel)()
 
+	// The image is resolved to its content id once, and both the environment and
+	// the containers are taken from that id: a tag moved in between would
+	// otherwise give one image's environment to another's container.
 	docker := s.o.Docker
-	image, err := container.ImageEnv(mctx, docker, u.config.Image)
+	id, err := container.ImageDigest(mctx, docker, u.config.Image)
 	if err != nil {
-		return nil, fmt.Errorf("its image, which must be on the docker host already, as nothing is pulled: %w", err)
+		// What docker says of an image it does not hold, as the starter reads it.
+		if msg := err.Error(); strings.Contains(msg, "No such image") || strings.Contains(msg, "No such object") {
+			return nil, fmt.Errorf("its image, which must be on the docker host already, as nothing is pulled: %w", err)
+		}
+		return nil, err
+	}
+	image, err := container.ImageEnv(mctx, docker, id)
+	if err != nil {
+		return nil, err
 	}
 	// What a command started in a container starter is given, as
 	// agentworkspace v0.0.17's starter.go has it: not its whole environment.
@@ -340,6 +351,7 @@ func (s *Set) offering(ctx context.Context, u *unit) (*workspace.Offering, error
 	// the image's, so the image's environment is read and put in Config.Env,
 	// the unit's own over it.
 	cfg := u.config
+	cfg.Image = id
 	cfg.Env = environment(image, u.env, cfg.Network.Mode == container.NetworkAllow)
 	var opts []container.Option
 	if docker != nil {

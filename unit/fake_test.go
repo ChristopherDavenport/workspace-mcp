@@ -24,6 +24,8 @@ type fakeDocker struct {
 	imageEnv []string
 	// noImage fails that many image inspects, as for an image not pulled.
 	noImage int
+	// failImage fails every image inspect with this on standard error.
+	failImage string
 	// failCreate fails every create with this on standard error.
 	failCreate string
 	// program runs as the container's first process.
@@ -138,6 +140,9 @@ func (f *fakeDocker) RunEnv(ctx context.Context, env, args []string, stdin io.Re
 			f.noImage--
 		}
 		f.mu.Unlock()
+		if f.failImage != "" {
+			return fail(f.failImage)
+		}
 		if missing {
 			return fail("Error response from daemon: No such image: " + args[len(args)-1])
 		}
