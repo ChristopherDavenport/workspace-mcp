@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.8 - 2026-12-16
 
 - Dependencies: agentworkspace v0.0.19, with mcpworkspace and tunnel v0.0.19. The `sweep` tool could mistake a place another process was still making for a dead one, and that `make` then failed; it now waits for the `make` and reports the place busy. agentworkspace's `remote` server answers `no_process` to a cancel sent just after an exec's reply, not success.
 
