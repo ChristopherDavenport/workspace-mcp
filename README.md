@@ -63,13 +63,14 @@ binary was built at, or `(devel)` for a build from a working tree. Running
 These flags say what a client's session records of the workspace. `--kind` is
 `local` (the default), `container` or `remote`. `--ref` is what the workspace
 was made from: for `container` the image's digest (`sha256:<64 hex>`), which is
-required, and for `remote`, when it is not given, this machine's host name.
-`--host` is the machine, a host name or ssh alias and never `user@host`, since
-it lands in session files a program may publish; a value holding `@`, white
-space or a control character is refused. A `local` workspace with no `--host`
-records this machine's host name. `--instance` is the file system's instance,
-such as a container's ID, and `--project` the project's identity where `--ref`
-is not it.
+required, and for `remote`, when it is not given, this machine's host name; a
+`local` workspace has none, and `--ref` is refused with it. `--host` is the
+machine, a host name or ssh alias and never `user@host`, since it lands in
+session files a program may publish; a value holding `@`, white space or a
+control character is refused. A `local` workspace with no `--host` records this
+machine's host name. `--instance` is the file system's instance, such as a
+container's ID, and `--project` the project's identity where `--ref` is not it.
+A control character in `--ref`, `--instance` or `--project` is refused.
 
 `--pass-env NAME`, repeated, passes a variable to the tools' processes although
 it looks like a credential. A passed variable reaches every command the model
@@ -90,13 +91,26 @@ object, with no unknown field and nothing after it:
 
 A name is 1 to 32 lowercase letters, digits and inner hyphens, given once, and
 `command` is required. Each server runs in `--dir`, with the environment the
-tools' processes have and `env` over it. It may hold no secret: a client of
-this server can run commands in the same workspace and read them, so an entry
+tools' processes have and `env` over it. `env` holds no secret: a client of
+this server can run commands in the same workspace and read it, so an entry
 with `secrets` is refused. The file says which programs run, so it must lie
 outside `--dir`, be a regular file and not a link, be owned by the user running
 `serve`, and be writable by no group or other. The server's offering carries a
 digest of the whole declaration (commands, arguments and variables included),
 so that a client can tell when what it trusted has changed.
+
+`command` is an absolute path, or a bare name looked up in the absolute entries
+of the `PATH` the server runs with (`env`'s when it gives one, else the tools'
+processes'). A relative path is refused, as is a name that is not found, and a
+program that is inside `--dir` or links into it. The command is resolved once,
+when `serve` starts, so a program written later into an earlier `PATH` entry is
+not picked up.
+
+A server runs in `--dir`, which the tools write, so a program that loads code
+from its working directory (`python -m`, a config file there) runs what the
+tools may have written: declare only programs that do not. A program that looks
+up another by name, as a `#!/usr/bin/env` script does, searches the whole
+`PATH`, so keep relative entries and entries inside `--dir` out of it.
 
 The one-call form is a toolbundle program (package `bundle`). It acts in the
 current directory, and each call is its own process, so `background` is left

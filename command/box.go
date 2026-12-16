@@ -95,7 +95,9 @@ func exportBoxSkill(args []string, stderr io.Writer, o Options) int {
 const skillCommand = `{"command": "workspace-mcp", "args": ["box",`
 
 // skill is the box skill with the command that runs this program's box: the
-// words of its name, the first the command and the rest before box.
+// words of its name, the first the command and the rest before box. Where the
+// skill says "workspace-mcp box" in its text it says the program's name and
+// box; the skill's own name stays.
 func (o Options) skill() (string, error) {
 	words := strings.Fields(o.name())
 	if len(words) == 0 {
@@ -114,7 +116,8 @@ func (o Options) skill() (string, error) {
 		return "", err
 	}
 	line := fmt.Sprintf(`{"command": %s, "args": [%s,`, command, strings.Join(quoted, ", "))
-	return strings.Replace(boxSkill, skillCommand, line, 1), nil
+	skill := strings.ReplaceAll(boxSkill, defaultName+" box", strings.Join(words, " ")+" box")
+	return strings.Replace(skill, skillCommand, line, 1), nil
 }
 
 // boxConfig is the JSON file the box command reads with --config. Its fields
