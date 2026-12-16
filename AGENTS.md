@@ -67,7 +67,13 @@ until it is switched to this one.
   (`process.go`, `tasks.go`, `files.go`), and `Maker`, the client of the
   maker offering (`maker.go`), which calls the tools by name through the
   executor and does not import `maker`. Its `set.go` and `executor.go`
-  re-export the binding in `internal/bind`.
+  re-export the binding in `internal/bind`. `SSH` is a `Dialer` over ssh
+  that provisions the remote: the URL (`sshurl.go`), the command line and
+  its quoting (`sshcmd.go`), running ssh and its errors (`sshrun.go`), the
+  probe, cache and copy (`provision.go`) and the connection (`ssh.go`).
+  Every script it sends is one line of POSIX sh inside `sh -c '...'`, with
+  no `!` or backslash, so fish and csh read it too, and every value in it
+  goes through `shellQuote`.
 - `offer`: the server of an offering. `NewServer` serves each session its
   own tool sets, built over an `Env` at the read limit the session asked
   for, and `Handler` serves the same over streamable HTTP (`serve.go`,
@@ -125,6 +131,10 @@ until it is switched to this one.
 - A new file tool gets a claim (`WithFacts`) that names only its own
   tool's subjects, and a case in the cross-workspace tests
   (`tools/helpers_test.go`'s `served` and `tunneled`).
-- Tests are table-driven and offline.
+- Tests are table-driven and offline. The ssh dialer's run against a fake
+  ssh (`connect/sshfake_test.go`), never a real host; the test binary is
+  the program they provision (`connect/main_test.go`). `TestSSHLive`, behind
+  the `ssh` build tag and off without `WORKSPACE_MCP_SSH_TARGET`, dials a
+  real sshd, as the `SSH (sshd)` CI job does.
 - Changes go under `## Unreleased` in `CHANGELOG.md`. The user merges and
   releases: `make release VERSION=vX.Y.Z` is the user's command.

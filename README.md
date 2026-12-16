@@ -186,6 +186,78 @@ binary inside linux containers, so it must be a static linux build
 
 Not yet: serving over HTTP.
 
+## A remote over ssh
+
+`connect.SSH` is a `Dialer` to the standard tools acting in a directory on
+another machine: it runs `workspace-mcp serve` there over ssh, copying the
+program there first when it needs to.
+
+```go
+target, err := connect.ParseSSH("ssh://me@host:2222/~/src/project")
+self, err := os.Executable()
+dial := connect.SSH(target, connect.Provision{
+	File: self, Name: "dax", Version: version, Prefix: []string{"workspace-mcp"},
+}, connect.SSHOptions{Log: log})
+remote, err := connect.Dial(ctx, dial, connect.ConnectOptions{Name: "dax", Version: version})
+```
+
+The URL is `ssh://[user@]host[:port]/path`. `/~/` is the remote's home. The
+path is taken as written, with no percent-decoding, and may not hold a
+single quote, `!`, a backslash or a control character. A user or host may not
+start with `-` or hold white space, a control character or a character a
+shell reads. The host is what the session records, so an alias of your ssh
+configuration keeps an address out of it. The URL carries no other ssh
+setting: put `IdentityFile`, `ProxyJump` and the like in `~/.ssh/config`
+under an alias.
+
+**What ssh does.** It is your `ssh` with your configuration, and these options
+over it: `-T`, `BatchMode=yes` (it asks for nothing), `ServerAliveInterval=15`,
+`ForwardAgent=no`, `ForwardX11=no`, `ClearAllForwardings=yes`,
+`RequestTTY=no`, `RemoteCommand=none` and `PermitLocalCommand=no`. Host keys
+and authentication are ssh's: a host whose key is not known fails, so ssh to
+it once first. ssh is given `HOME`, `PATH`, `SSH_AUTH_SOCK`, `USER`, the
+locale and `SSHOptions.Env`, and nothing else of this process's environment.
+The `SendEnv` and `SetEnv` of your own configuration still apply, so what
+they name reaches the remote.
+
+**What is copied, and where.** The first connection probes the remote (its
+platform, home, checksum program, cache and `PATH`) and then, in this order:
+
+1. uses `~/.cache/workspace-mcp/<name>-<version>-<checksum>` when its SHA-256
+   is that of `Provision.File` (a development build's name has no version);
+2. copies `File` there, when the file is for the remote's platform: into a
+   temporary file, whose SHA-256 is checked before it is made executable and
+   moved into place;
+3. uses the program of the same version on the remote's `PATH` (a development
+   build takes none);
+4. refuses, saying the platform and what to install.
+
+The cache must be a directory of yours that no one else can write, and is made
+with mode 0700. After a copy, copies of the same program unused for 30 days
+are removed. Later connections run the program chosen at once, and probe again
+only when it is gone.
+
+**What the remote needs.** A POSIX `sh`; `uname`; `bash` for the bash tool;
+for a copy, a Linux or macOS machine on amd64 or arm64, `sha256sum` or
+`shasum`, and `ls`, `id`, `mktemp` and `find`. Its login shell may be a POSIX
+shell, fish or csh, and what its startup files print is passed over, up to
+64 KiB. A program found on the `PATH` must be on the `PATH` of a command that
+is not interactive (`ssh host command -v workspace-mcp` shows it).
+
+**What runs there.** `<program> [prefix] serve --dir=<path> --processes
+--kind=local --host=<host>`, with `--project` and `--pass-env` when
+`SSHOptions` gives them, and `--servers` when the remote has
+`~/.config/workspace-mcp/servers.json` (see [Declared MCP
+servers](#declared-mcp-servers); it must lie outside the served directory, so
+serving a home that holds it is refused).
+
+**How it ends.** Closing the connection closes the server's standard input,
+which ends it and the processes it started; an ssh that does not then exit is
+terminated and then killed. A network that drops ends ssh at this end within
+`ServerAliveInterval` times `ServerAliveCountMax` (about 45 seconds with the
+defaults), and the server on the remote ends, with the processes it started,
+when its sshd notices. A lost connection is made again at the next request.
+
 ## The maker offering
 
 `maker` serves an `agentworkspace.Maker` as seven MCP tools: `make`, `fetch`,
@@ -241,7 +313,8 @@ Three things a host must know about the offering:
   capability.
 - `offer`: the server of an offering, over stdio MCP or streamable HTTP.
 - `connect`: its client, and the same sets in process with no wire.
-  `Remote.Place` reads the place statement a server serves.
+  `Remote.Place` reads the place statement a server serves, and `SSH` dials
+  a directory on another machine.
 - `place`: the place statement: `Render`, the one fixed text a model reads,
   `Declared`, the ecosystems a local project declares, and `Observe`, the
   toolchains on the place's path.
