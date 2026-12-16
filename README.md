@@ -219,7 +219,8 @@ The URL is `ssh://[user@]host[:port]/path`. `/~/` is the remote's home. The
 path is taken as written, with no percent-decoding, and may not hold a
 single quote, `!`, a backslash or a control character. A user or host may not
 start with `-` or hold white space, a control character or a character a
-shell reads. The host is what the session records, so an alias of your ssh
+shell reads. A URL with a password is refused, without repeating it: ssh takes
+none from a URL. The host is what the session records, so an alias of your ssh
 configuration keeps an address out of it. The URL carries no other ssh
 setting: put `IdentityFile`, `ProxyJump` and the like in `~/.ssh/config`
 under an alias.
