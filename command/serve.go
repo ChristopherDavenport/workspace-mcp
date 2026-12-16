@@ -9,7 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -19,6 +22,13 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
+
+// imageDigest is an image's digest as a container workspace's ref names it
+// (agentworkspace RFC 0001 §12).
+var imageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// kinds are the workspace kinds --kind takes.
+var kinds = []string{workspace.KindLocal, workspace.KindContainer, workspace.KindRemote}
 
 // Serve is the serve command: it parses its flags and serves the directory
 // over standard input and output until the client hangs up or ctx ends. It
@@ -32,7 +42,21 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 	processes := fs.Bool("processes", false, "serve the process methods, so that a client may start a process")
 	maxRead := fs.Int64("max-read", 0, "the most bytes of a file that read scans, edit rewrites and bash's analyzer reads (0 is the tools' default); a call's output is bounded separately")
 	placeFile := fs.String("place", "", "a JSON file of the made part of the place statement (the place's isolation, network, files, secrets, limits and made notes or ecosystems); the server serves it, and a made part that is not valid is refused")
+	placeJSON := fs.String("place-json", "", "the made part of the place statement, as inline JSON, checked as --place's file is; not with --place")
 	observe := fs.Bool("observe", false, "add the place's declared ecosystems (for a local directory) and the toolchains on its path to the statement the server serves")
+	kind := fs.String("kind", workspace.KindLocal, "the workspace's kind as the session records it: "+strings.Join(kinds, ", "))
+	ref := fs.String("ref", "", "the workspace's ref as the session records it: with --kind container the digest of the container's image (sha256:<64 hex>), required; with --kind remote the default is this machine's host name")
+	host := fs.String("host", "", "the machine the workspace is on, as the session records it: a host name or ssh alias, never user@, since it lands in session files a program may publish; the default for --kind local is this machine's host name, and for another kind none")
+	instance := fs.String("instance", "", "the file system's instance as the session records it: a container's ID, set when a restart gives a new file system")
+	project := fs.String("project", "", "the project's identity where --ref is not it, such as a box's name beside its image's digest; the default is the ref")
+	var passEnv []string
+	fs.Func("pass-env", "a variable to pass to the tools' processes although it looks like a credential (repeat for each); it reaches every command the model runs, so it is for what is not secret", func(v string) error {
+		if v == "" || strings.ContainsFunc(v, func(r rune) bool { return r == '=' || r == ',' || unicode.IsSpace(r) }) {
+			return errors.New("not a variable name")
+		}
+		passEnv = append(passEnv, v)
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -47,7 +71,42 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 		fmt.Fprintf(std.Err, "%s: --max-read %d is negative\n", name, *maxRead)
 		return 2
 	}
+	if !slices.Contains(kinds, *kind) {
+		fmt.Fprintf(std.Err, "%s: --kind %q: want one of %s\n", name, *kind, strings.Join(kinds, ", "))
+		return 2
+	}
+	if *kind == workspace.KindContainer && !imageDigest.MatchString(*ref) {
+		// A container's ref is its image's digest, and the container and
+		// the machine are never in it.
+		got := "none"
+		if *ref != "" {
+			got = fmt.Sprintf("%q", *ref)
+		}
+		fmt.Fprintf(std.Err, "%s: --kind container needs --ref, the digest of the container's image (sha256:<64 hex>, as docker inspect -f '{{.Image}}' <container> prints it), not %s; the container's ID goes in --instance, and a name that outlives the container in --project\n", name, got)
+		return 2
+	}
+	if strings.ContainsFunc(*host, func(r rune) bool { return r == '@' || unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		fmt.Fprintf(std.Err, "%s: --host %q: want a host name or ssh alias, with no @, white space or control character, since it lands in session files a program may publish\n", name, *host)
+		return 2
+	}
+	if *kind == workspace.KindRemote && *ref == "" {
+		if h, err := os.Hostname(); err == nil {
+			*ref = h
+		}
+	}
+	if *placeFile != "" && *placeJSON != "" {
+		fmt.Fprintf(std.Err, "%s: --place and --place-json both give the made part; give one\n", name)
+		return 2
+	}
 	var made *workspace.Place
+	if *placeJSON != "" {
+		p, err := parsePlace([]byte(*placeJSON))
+		if err != nil {
+			fmt.Fprintf(std.Err, "%s: --place-json: %v\n", name, err)
+			return 2
+		}
+		made = p
+	}
 	if *placeFile != "" {
 		if in, err := within(*placeFile, *dir); err != nil || in {
 			if err == nil {
@@ -67,7 +126,10 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 	// writer is not closed with the connection, so standard output stays
 	// open for the process's end.
 	t := &sdk.IOTransport{Reader: io.NopCloser(std.In), Writer: nopCloser{std.Out}}
-	if err := serveDir(ctx, t, *dir, o, serveOptions{processes: *processes, maxRead: *maxRead, place: made, observe: *observe}); err != nil {
+	if err := serveDir(ctx, t, *dir, o, serveOptions{
+		processes: *processes, maxRead: *maxRead, place: made, observe: *observe, passEnv: passEnv,
+		kind: *kind, ref: *ref, host: *host, instance: *instance, project: *project,
+	}); err != nil {
 		fmt.Fprintf(std.Err, "%s: %v\n", o.name(), err)
 		return 1
 	}
@@ -80,6 +142,20 @@ type serveOptions struct {
 	maxRead   int64
 	place     *workspace.Place // the made part of the place statement; nil is none
 	observe   bool
+	passEnv   []string // the credential-looking variables the tools' processes are given
+	// What the session records of the workspace.
+	kind, ref, host, instance, project string
+}
+
+// descriptor is what the session records of the served workspace, whose own
+// descriptor is local. A local one keeps the machine's host name where --host
+// names none; another kind has only what the flags say.
+func (so serveOptions) descriptor(local workspace.Descriptor) workspace.Descriptor {
+	d := workspace.Descriptor{Kind: so.kind, Ref: so.ref, Host: so.host, Instance: so.instance, Root: local.Root}
+	if d.Kind == workspace.KindLocal && d.Host == "" {
+		d.Host = local.Host
+	}
+	return d
 }
 
 // within reports whether the file at path lies in dir, either as the path is
@@ -159,7 +235,7 @@ func parsePlace(b []byte) (*workspace.Place, error) {
 // are cancelled, and the processes the server started are ended first, as
 // offer.ServeOptions.Done asks.
 func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so serveOptions) error {
-	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
+	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(so.passEnv))
 	if err != nil {
 		return err
 	}
@@ -172,7 +248,8 @@ func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so se
 	srv, err := offer.NewServer(offer.ServeOptions{
 		Name:         defaultName,
 		Version:      o.version(),
-		Descriptor:   ws.Descriptor(),
+		Descriptor:   so.descriptor(ws.Descriptor()),
+		Project:      so.project,
 		Done:         ctx.Done(),
 		MaxReadBytes: so.maxRead,
 		Processes:    so.processes,
