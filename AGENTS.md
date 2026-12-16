@@ -150,6 +150,6 @@ until it is switched to this one.
   real sshd, as the `SSH (sshd)` CI job does. The `docker` build tag holds
   the tests that need a docker daemon, skipped without
   `AGENTWORKSPACE_CHECKOUT_IMAGE`; the `Units (docker)` CI job runs
-  `TestDockerUnits`.
+  `TestDockerUnits` and `TestDockerUnitsSweep`.
 - Changes go under `## Unreleased` in `CHANGELOG.md`. The user merges and
   releases: `make release VERSION=vX.Y.Z` is the user's command.

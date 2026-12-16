@@ -123,7 +123,13 @@ jobs:
         run: cat "$RUNNER_TEMP/sshd/sshd.log"
 
   # The box's units against the runner's docker, under runc, from an image of
-  # alpine with git, whose busybox has the programs the test runs in a unit.
+  # alpine with git, whose busybox has the programs the tests run in a unit.
+  # A unit reaches example.com through its egress proxy, so the job needs the
+  # runner's internet.
+  #
+  # Not covered: the runsc runtime, which is the default, and kata; a secret
+  # sent to the host its unit names; HTTPS through the proxy; a place whose
+  # network is on; and the sweep of places, which the box does not run at start.
   units:
     name: Units (docker)
     runs-on: ubuntu-latest
@@ -141,9 +147,10 @@ jobs:
           AGENTWORKSPACE_CHECKOUT_RUNTIME: runc
         run: |
           set -euo pipefail
-          go test -tags docker -count=1 -v -timeout 10m -run '^TestDockerUnits$' ./command 2>&1 | tee "$RUNNER_TEMP/units.log"
+          go test -tags docker -count=1 -v -timeout 20m -run '^TestDockerUnits' ./command 2>&1 | tee "$RUNNER_TEMP/units.log"
           # A skipped test passes go test, and must not pass here.
-          grep -q -e '^--- PASS: TestDockerUnits' "$RUNNER_TEMP/units.log"
+          grep -q -e '^--- PASS: TestDockerUnits ' "$RUNNER_TEMP/units.log"
+          grep -q -e '^--- PASS: TestDockerUnitsSweep ' "$RUNNER_TEMP/units.log"
 
   # Single required status check for branch protection; it fails if any job
   # above failed, was cancelled or was skipped.
