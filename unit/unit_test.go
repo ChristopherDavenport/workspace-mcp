@@ -261,6 +261,35 @@ func TestCloseEndsTheProcessesAndRefusesAStart(t *testing.T) {
 	}
 }
 
+// TestAProcessTheSetClosedClosesAgain: a box closes its units and then ends its
+// sessions, which close the same processes: neither close is an error, so the
+// box exits 0 with a unit left running.
+func TestAProcessTheSetClosedClosesAgain(t *testing.T) {
+	f := newFake(t)
+	s := newSet(t, options(t, f), plain("echo"), secretive("api", "api.example.com"))
+	var procs []workspace.Process
+	for _, name := range []string{"echo", "api"} {
+		p, err := s.StartServer(ctxT(t), name, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		procs = append(procs, p)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("the set's close: %v", err)
+	}
+	for _, p := range procs {
+		for range 2 {
+			if err := p.Close(); err != nil {
+				t.Errorf("a close after the set's: %v", err)
+			}
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Errorf("the set's second close: %v", err)
+	}
+}
+
 func TestAFailedFirstStartIsTriedAgain(t *testing.T) {
 	f := newFake(t)
 	f.noImage = 1
