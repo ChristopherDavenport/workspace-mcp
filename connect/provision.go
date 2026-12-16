@@ -208,6 +208,11 @@ type sshDialer struct {
 type sshChosen struct {
 	program string // absolute, on the remote
 	dir     string // absolute, on the remote
+	// sum is the SHA-256 of a program that is a copy in the cache, and
+	// hasher the remote's program that computes it: serve checks the copy
+	// against it before running it. Both are empty for a program from the
+	// remote's PATH.
+	sum, hasher string
 }
 
 func (d *sshDialer) remembered() *sshChosen {
@@ -453,6 +458,7 @@ func (d *sshDialer) resolve(ctx context.Context) (*sshChosen, error) {
 		}
 		name := d.p.remoteName(local.sum)
 		chosen.program = dir + "/" + name
+		chosen.sum, chosen.hasher = local.sum, hasher
 		if cached := probe["cached"]; cached == local.sum && sha256Hex.MatchString(cached) {
 			d.log("running %s on %s: the cached copy %s", d.p.described(), d.t.Host, chosen.program)
 			return chosen, nil

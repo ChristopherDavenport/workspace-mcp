@@ -249,7 +249,9 @@ platform, home, checksum program, cache and `PATH`) and then, in this order:
 The cache must be a directory of yours that no one else can write, and is made
 with mode 0700. After a copy, copies of the same program unused for 30 days
 are removed. Later connections run the program chosen at once, and probe again
-only when it is gone.
+only when it is gone, cannot be run there or, for a copy, has changed: a copy's
+SHA-256 is checked before every run of it, so a changed one is not run but
+copied again.
 
 **What the remote needs.** A POSIX `sh`; `uname`; `bash` for the bash tool;
 for a copy, a Linux or macOS machine on amd64 or arm64, `sha256sum` or

@@ -37,8 +37,9 @@ import (
 //
 // The first connection probes the remote and chooses the program p says it
 // runs, copying p.File there when the remote's cache does not hold it. Later
-// ones run the program chosen at once, and probe again only when it is gone.
-// If the remote has a servers declaration at
+// ones run the program chosen at once, and probe again only when it is gone,
+// cannot be run there or, for a copy, has changed: a copy's SHA-256 is
+// checked before every run of it. If the remote has a servers declaration at
 // ~/.config/workspace-mcp/servers.json, serve is given it (--servers).
 func SSH(t SSHTarget, p Provision, o SSHOptions) Dialer {
 	d := &sshDialer{t: t, p: p, o: o}
@@ -73,8 +74,9 @@ func (d *sshDialer) check() error {
 	return nil
 }
 
-// errProgramGone is a serve's when the shell found no program to run.
-var errProgramGone = errors.New("the program is gone from the remote")
+// errProgramGone is a serve's when the shell found no program it could run:
+// none, one that cannot be run, or a copy that has changed.
+var errProgramGone = errors.New("the program is gone from the remote, or cannot be run there")
 
 func (d *sshDialer) dial(ctx context.Context) (sdk.Transport, error) {
 	if err := d.check(); err != nil {
@@ -122,18 +124,25 @@ func (d *sshDialer) serveScript(c *sshChosen) (string, error) {
 		"d=" + q.quote("directory", c.dir),
 		`[ -f "$p" ] && [ -x "$p" ] || { echo "$p: there is no program to run" >&2; exit 127; }`,
 		fmt.Sprintf(`[ -d "$d" ] || { echo "$d is not a directory" >&2; exit %d; }`, notADirectory),
+	}
+	if c.sum != "" {
+		// A copy is run only while it is still the local file: the exit is
+		// that of a program that is gone, so the next probe copies it again.
+		s = append(s, "s=$("+c.hasher+` < "$p")`,
+			`[ "${s%% *}" = `+q.quote("checksum", c.sum)+` ] || { echo "$p: the cached copy has changed" >&2; exit 127; }`)
+	}
+	s = append(s,
 		"set --",
 		// The remote's declared servers, which serve checks as it reads
 		// them: a link is given to it to refuse.
 		`case $HOME in /*) s="$HOME/.config/workspace-mcp/servers.json"; if [ -e "$s" ] || [ -L "$s" ]; then set -- "--servers=$s"; fi;; esac`,
-		"echo " + readyLine,
-		words + ` "$@"`,
-	}
+		"echo "+readyLine,
+		words+` "$@"`)
 	return strings.Join(s, "; "), q.err
 }
 
 // serve runs the chosen program's serve and waits for the script to say it
-// is about to. errProgramGone when there is no program.
+// is about to. errProgramGone when there is no program it can run.
 func (d *sshDialer) serve(ctx context.Context, c *sshChosen) (sdk.Transport, error) {
 	script, err := d.serveScript(c)
 	if err != nil {

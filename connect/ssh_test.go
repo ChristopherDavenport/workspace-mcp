@@ -170,6 +170,51 @@ func TestSSHRedial(t *testing.T) {
 	}
 }
 
+// A copy is checked before every run of it: one that changed after it was
+// chosen is not run, and the next probe copies the file again.
+func TestSSHChecksTheCopyAtEveryServe(t *testing.T) {
+	f := newFakeRemote(t)
+	ran := filepath.Join(f.dir, "ran")
+	changed := []byte("#!/bin/sh\n: > '" + ran + "'\n")
+	replace := func(path string) {
+		// The server still running is the old file, which is not written over.
+		must(t, os.Remove(path))
+		must(t, os.WriteFile(path, changed, 0o700))
+	}
+
+	r, err := dialSSH(t, f, "ssh://box/~/", selfProvision(t), f.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := f.cached()
+	if len(names) != 1 {
+		t.Fatalf("the cache holds %v", names)
+	}
+	pid := servePID(t, r)
+	replace(filepath.Join(f.cache(), names[0]))
+	f.reset()
+	must(t, syscall.Kill(pid, syscall.SIGKILL))
+	waitLost(t, r)
+	callTool(t, r, "ls", `{}`)
+	if calls := f.calls(); len(calls) != 4 {
+		t.Errorf("%d ssh calls, want the server, a probe, a copy and the server:\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+
+	// What the serve that finds it says.
+	d := dialer(f, "/~/", programFile(t, testProgram))
+	c, err := d.resolve(context.Background())
+	must(t, err)
+	replace(c.program)
+	_, err = d.serve(context.Background(), c)
+	if !errors.Is(err, errProgramGone) || !strings.Contains(err.Error(), "the cached copy has changed") || !strings.Contains(err.Error(), "exit status 127") {
+		t.Errorf("a serve of a changed copy: %v", err)
+	}
+
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("a changed copy was run")
+	}
+}
+
 func declare(t *testing.T, f *fakeRemote, content string) {
 	t.Helper()
 	dir := filepath.Join(f.home, ".config", "workspace-mcp")
@@ -292,7 +337,7 @@ func TestSSHErrors(t *testing.T) {
 		// A line that starts as a message does is read whole before it is
 		// known to be none.
 		{"a long line before a message", "printf '{%070000d' 0; exit 0", "more than 65536 bytes before answering"},
-		{"cannot run", "exit 126", "the server's program could not be run: exit status 126"},
+		{"cannot run", "exit 126", "the program is gone from the remote, or cannot be run there: ssh://box/~/: the server's program could not be run: exit status 126"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeRemote(t)
