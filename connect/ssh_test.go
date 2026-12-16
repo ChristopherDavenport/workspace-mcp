@@ -130,7 +130,10 @@ func TestSSHServes(t *testing.T) {
 // when it is gone.
 func TestSSHRedial(t *testing.T) {
 	f := newFakeRemote(t)
-	r, err := dialSSH(t, f, "ssh://box/~/", selfProvision(t), f.options())
+	// A directory beside the home's configuration, which serve takes a
+	// servers declaration for.
+	must(t, os.Mkdir(filepath.Join(f.home, "project"), 0o755))
+	r, err := dialSSH(t, f, "ssh://box/~/project", selfProvision(t), f.options())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,14 +163,10 @@ func TestSSHRedial(t *testing.T) {
 
 	// A remote that now has a servers declaration is another executor.
 	drop()
-	must(t, os.MkdirAll(filepath.Join(f.home, ".config", "workspace-mcp"), 0o700))
 	declare(t, f, `{"servers":[{"name":"db","description":"d","command":"cat"}]}`)
 	_, err = r.Facts(context.Background(), Call{Tool: "ls", Call: agenttool.Call{ID: "l", Args: json.RawMessage(`{}`)}})
-	if !errors.Is(err, ErrChanged) {
-		// The served directory holds the declaration, which serve refuses.
-		if err == nil || !strings.Contains(err.Error(), "outside the served directory") {
-			t.Errorf("a declaration in the served directory: %v", err)
-		}
+	if !errors.Is(err, ErrChanged) || !strings.Contains(err.Error(), "declaration of its MCP servers changed") {
+		t.Errorf("a redial that finds a servers declaration: %v", err)
 	}
 }
 
