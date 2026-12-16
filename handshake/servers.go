@@ -1,0 +1,65 @@
+package handshake
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
+	"slices"
+)
+
+// DeclaredServer is the whole declaration of one MCP server a server's
+// workspace offers: what a client is told of it, and the command that starts
+// it. It holds no secret.
+type DeclaredServer struct {
+	Name        string
+	Description string
+	// Command is the program and Args the words after it.
+	Command string
+	Args    []string
+	// Env is the variables the program is given over the workspace's.
+	Env map[string]string
+}
+
+// ServersDigest is "sha256:" and the SHA-256, in lower-case hex, of the
+// canonical form of the declaration servers, for Offering.ServersDigest. A
+// client that trusted one declaration compares it with the next: it changes
+// when any member of any server does, or a server is added or removed, and
+// not with the order of the servers or of their variables.
+//
+// The canonical form is the JSON array of the servers, sorted by name, as
+// encoding/json's Marshal writes it (no white space; <, > and & escaped as
+// \u003c, \u003e and \u0026). Each server is an object of exactly these
+// members, in this order, each always present:
+//
+//	{"name":"","description":"","command":"","args":[],"env":[["NAME","value"]]}
+//
+// args is the words in their order, [] when there are none, and env is a
+// [name, value] pair for each variable, sorted by name, [] when there are
+// none. Names are compared as byte strings. Names of servers are distinct.
+func ServersDigest(servers []DeclaredServer) string {
+	type canonical struct {
+		Name        string      `json:"name"`
+		Description string      `json:"description"`
+		Command     string      `json:"command"`
+		Args        []string    `json:"args"`
+		Env         [][2]string `json:"env"`
+	}
+	list := make([]canonical, 0, len(servers))
+	for _, s := range servers {
+		c := canonical{Name: s.Name, Description: s.Description, Command: s.Command, Args: append([]string{}, s.Args...), Env: [][2]string{}}
+		for _, name := range slices.Sorted(maps.Keys(s.Env)) {
+			c.Env = append(c.Env, [2]string{name, s.Env[name]})
+		}
+		list = append(list, c)
+	}
+	slices.SortStableFunc(list, func(a, b canonical) int { return cmp.Compare(a.Name, b.Name) })
+	// Strings and slices of them: Marshal cannot fail.
+	b, err := json.Marshal(list)
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}

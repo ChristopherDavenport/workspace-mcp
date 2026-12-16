@@ -77,6 +77,14 @@ type Offering struct {
 	// Servers says the server's workspace offers MCP servers of its own,
 	// which the server methods list and start.
 	Servers bool `json:"servers,omitempty"`
+	// ServersDigest is the digest of the whole declaration of those
+	// servers, commands and variables included, which the listing does not
+	// say (ServersDigest, the function, says its form). It is empty when the
+	// server gives none: a server that declares none, an older one, or one
+	// whose workspace does not say how its servers are declared. It tells a
+	// client that an honest server's declaration changed; a server can say
+	// anything.
+	ServersDigest string `json:"serversDigest,omitempty"`
 	// MaxReadBytes is the most bytes of a file the session's tools read;
 	// zero means the server's own default.
 	MaxReadBytes int64 `json:"maxReadBytes,omitempty"`

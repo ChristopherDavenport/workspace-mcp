@@ -1,0 +1,176 @@
+package command
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"syscall"
+
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+)
+
+// The MCP servers serve --servers declares: programs the served workspace
+// starts for a client, which speaks MCP to each over the process methods.
+
+// serverEntry is one server of the declaration file.
+type serverEntry struct {
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Command     string            `json:"command"`
+	Args        []string          `json:"args"`
+	Env         map[string]string `json:"env"`
+	// Secrets is read so that it can be refused with its reason.
+	Secrets json.RawMessage `json:"secrets"`
+}
+
+// loadServers reads the declaration at path for a server of dir: one JSON
+// object, {"servers":[...]}, with no unknown field and nothing after it. The
+// file says which programs run, so it must be outside dir, where the tools
+// could rewrite it, and be a regular file, not a link, that this user owns
+// and that no group or other may write. A name is one
+// workspace.ValidServerName takes, given once, and a command is not empty. A
+// server with secrets is refused.
+func loadServers(path, dir string) ([]handshake.DeclaredServer, error) {
+	if in, err := within(path, dir); err != nil {
+		return nil, err
+	} else if in {
+		return nil, errors.New("the declaration must be outside the served directory, where the tools cannot rewrite it")
+	}
+	f, err := openOwn(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var file *struct {
+		Servers []serverEntry `json:"servers"`
+	}
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&file); err != nil {
+		return nil, fmt.Errorf("not a servers declaration: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, errors.New("not a servers declaration: data after the object")
+	}
+	if file == nil {
+		return nil, errors.New("not a servers declaration: want an object")
+	}
+	seen := map[string]bool{}
+	out := make([]handshake.DeclaredServer, 0, len(file.Servers))
+	for _, s := range file.Servers {
+		switch {
+		case !workspace.ValidServerName(s.Name):
+			return nil, fmt.Errorf("server name %q: want 1 to 32 lowercase letters, digits and inner hyphens", s.Name)
+		case seen[s.Name]:
+			return nil, fmt.Errorf("server %q is declared twice", s.Name)
+		case s.Secrets != nil:
+			return nil, fmt.Errorf("server %q has secrets, which a server declared here may not: its client can run commands in the same workspace, and read them there; run it as a box unit instead", s.Name)
+		case s.Command == "":
+			return nil, fmt.Errorf("server %q has no command", s.Name)
+		}
+		for name := range s.Env {
+			if name == "" || strings.ContainsAny(name, "=\x00") {
+				return nil, fmt.Errorf("server %q: env %q is not a variable name", s.Name, name)
+			}
+		}
+		seen[s.Name] = true
+		out = append(out, handshake.DeclaredServer{Name: s.Name, Description: s.Description, Command: s.Command, Args: s.Args, Env: s.Env})
+	}
+	return out, nil
+}
+
+// openOwn opens the file at path to read it, refusing a link, a file that is
+// not regular, one this user does not own and one that a group or others may
+// write. The checks are made on the file that was opened, so what is read is
+// what was checked.
+func openOwn(path string) (*os.File, error) {
+	// O_NONBLOCK so that opening a FIFO does not wait for a writer.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, errors.New("it is a link")
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil {
+		err = checkOwn(info)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// checkOwn refuses a file that openOwn does not take.
+func checkOwn(info fs.FileInfo) error {
+	if !info.Mode().IsRegular() {
+		return errors.New("it is not a regular file")
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("its owner cannot be read on this system")
+	}
+	if int64(st.Uid) != int64(os.Geteuid()) {
+		return fmt.Errorf("it is owned by user %d, not by this user", st.Uid)
+	}
+	if perm := info.Mode().Perm(); perm&0o022 != 0 {
+		return fmt.Errorf("it is writable by group or others (mode %#o)", perm)
+	}
+	return nil
+}
+
+// withServers is the served directory with the declared servers: the Local,
+// whose methods it keeps, and a workspace.ServerProvider of them.
+type withServers struct {
+	*workspace.Local
+	offering *workspace.Offering
+}
+
+var (
+	_ workspace.Starter        = withServers{}
+	_ workspace.ServerProvider = withServers{}
+)
+
+// declare is local offering servers, each run in its directory with its
+// environment and the server's variables over it.
+func declare(local *workspace.Local, servers []handshake.DeclaredServer) (withServers, error) {
+	offered := make([]workspace.OfferedServer, len(servers))
+	for i, s := range servers {
+		var env []string
+		for _, name := range slices.Sorted(maps.Keys(s.Env)) {
+			env = append(env, name+"="+s.Env[name])
+		}
+		offered[i] = workspace.OfferedServer{
+			Server:  workspace.Server{Name: s.Name, Description: s.Description},
+			Command: workspace.Command{Args: append([]string{s.Command}, s.Args...), Env: env},
+		}
+	}
+	offering, err := workspace.Offer(local, offered)
+	if err != nil {
+		return withServers{}, err
+	}
+	return withServers{Local: local, offering: offering}, nil
+}
+
+func (w withServers) Servers(ctx context.Context) ([]workspace.Server, error) {
+	return w.offering.Servers(ctx)
+}
+
+func (w withServers) StartServer(ctx context.Context, name string, stderr io.Writer) (workspace.Process, error) {
+	return w.offering.StartServer(ctx, name, stderr)
+}
+
+// Unwrap is the local directory, which place.Statement reads the declared
+// ecosystems of.
+func (w withServers) Unwrap() workspace.Workspace { return w.Local }

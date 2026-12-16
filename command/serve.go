@@ -17,6 +17,7 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/place"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
@@ -49,6 +50,7 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 	host := fs.String("host", "", "the machine the workspace is on, as the session records it: a host name or ssh alias, never user@, since it lands in session files a program may publish; the default for --kind local is this machine's host name, and for another kind none")
 	instance := fs.String("instance", "", "the file system's instance as the session records it: a container's ID, set when a restart gives a new file system")
 	project := fs.String("project", "", "the project's identity where --ref is not it, such as a box's name beside its image's digest; the default is the ref")
+	serversFile := fs.String("servers", "", "a JSON file declaring MCP servers a client may start, each run in --dir ({\"servers\":[{\"name\",\"description\",\"command\",\"args\",\"env\"}]}); needs --processes; outside --dir, owned by this user and writable by no other; no secrets, since the client can run commands here")
 	var passEnv []string
 	fs.Func("pass-env", "a variable to pass to the tools' processes although it looks like a credential (repeat for each); it reaches every command the model runs, so it is for what is not secret", func(v string) error {
 		if v == "" || strings.ContainsFunc(v, func(r rune) bool { return r == '=' || r == ',' || unicode.IsSpace(r) }) {
@@ -122,6 +124,19 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 		}
 		made = p
 	}
+	var servers []handshake.DeclaredServer
+	if *serversFile != "" {
+		if !*processes {
+			fmt.Fprintf(std.Err, "%s: --servers needs --processes, through which a client starts a server\n", name)
+			return 2
+		}
+		s, err := loadServers(*serversFile, *dir)
+		if err != nil {
+			fmt.Fprintf(std.Err, "%s: --servers %s: %v\n", name, *serversFile, err)
+			return 2
+		}
+		servers = s
+	}
 	// The same framing as sdk.StdioTransport, over the streams given. Its
 	// writer is not closed with the connection, so standard output stays
 	// open for the process's end.
@@ -129,6 +144,7 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 	if err := serveDir(ctx, t, *dir, o, serveOptions{
 		processes: *processes, maxRead: *maxRead, place: made, observe: *observe, passEnv: passEnv,
 		kind: *kind, ref: *ref, host: *host, instance: *instance, project: *project,
+		servers: servers,
 	}); err != nil {
 		fmt.Fprintf(std.Err, "%s: %v\n", o.name(), err)
 		return 1
@@ -145,6 +161,7 @@ type serveOptions struct {
 	passEnv   []string // the credential-looking variables the tools' processes are given
 	// What the session records of the workspace.
 	kind, ref, host, instance, project string
+	servers                            []handshake.DeclaredServer // nil is no declaration
 }
 
 // descriptor is what the session records of the served workspace, whose own
@@ -235,9 +252,20 @@ func parsePlace(b []byte) (*workspace.Place, error) {
 // are cancelled, and the processes the server started are ended first, as
 // offer.ServeOptions.Done asks.
 func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so serveOptions) error {
-	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(so.passEnv))
+	local, err := workspace.NewLocal(dir, tools.DefaultEnv(so.passEnv))
 	if err != nil {
 		return err
+	}
+	var (
+		ws     workspace.Workspace = local
+		digest string
+	)
+	if so.servers != nil {
+		declared, err := declare(local, so.servers)
+		if err != nil {
+			return errors.Join(err, local.Close())
+		}
+		ws, digest = declared, handshake.ServersDigest(so.servers)
 	}
 	files := tools.NewFiles(ws)
 	sets, err := o.sets(ws, files)
@@ -255,6 +283,8 @@ func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so se
 		Processes:    so.processes,
 		Place:        so.place,
 		Observe:      so.observe,
+
+		ServersDigest: digest,
 	}, env, sets...)
 	if err != nil {
 		return errors.Join(err, ws.Close())
