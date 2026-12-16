@@ -405,9 +405,9 @@ func (s *session) end() error {
 // running, and any other is returned; a return that fails is an error, and the
 // place stays as it is. The next sweep settles a left place only from a process
 // that does not hold it: a maker holds its place while its process lives, so a
-// long-lived server's own sweep does not, and `workspace-mcp box` and dax sweep
-// at start. The caller holds endMu, and settle does nothing when the place was
-// ended in the meantime.
+// long-lived server's own sweep does not, and a later run's does. The caller
+// holds endMu, and settle does nothing when the place was ended in the
+// meantime.
 func (s *session) settle(m workspace.Made, persist bool) error {
 	s.mu.Lock()
 	ended, endName, endErr := s.ended, s.endName, s.endErr

@@ -3,7 +3,8 @@ package command
 // The box command: <name> box serves a box (package box) over MCP on
 // standard input and output. Each session the box serves makes one place over
 // the location, through agentworkspace's docker maker, and the place's own
-// serve is run in it, so the session's tools act in the place.
+// serve is run in it, so the session's tools act in the place. At start it
+// removes what the units of a box that died left behind (sweep.go).
 //
 // The place's network is the config's network: off (the default, no route
 // out), allow (the hosts it names) or on (any host). An allow or on network
@@ -27,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
@@ -37,6 +39,7 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/box"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
+	"github.com/ChristopherDavenport/workspace-mcp/unit"
 )
 
 // offeringPath is the place's offering binary, which the maker mounts read-only
@@ -153,6 +156,10 @@ type boxConfig struct {
 		Internet string   `json:"internet,omitempty"`
 		Allow    []string `json:"allow,omitempty"`
 	} `json:"network,omitempty"`
+	// Servers are the MCP servers the box offers apart from the place, each a
+	// unit (package unit) in containers of its own. A config that declares any
+	// is held to openOwn's checks and may not be inside --dir.
+	Servers []boxServer `json:"servers,omitempty"`
 }
 
 // The values of the config's network.internet.
@@ -171,15 +178,32 @@ type boxFlags struct {
 }
 
 // loadBoxConfig reads the config at path: one JSON object, with no unknown
-// field and no data after it, and with the image named.
+// field and no data after it, and with the image named. A config that declares
+// servers says which programs get secrets, so what is used is read from a
+// file openOwn takes: not a link, owned by this user and not writable by
+// others.
 func loadBoxConfig(path string) (boxConfig, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return boxConfig{}, err
 	}
 	defer f.Close()
+	cfg, err := decodeBoxConfig(f)
+	if err != nil || len(cfg.Servers) == 0 {
+		return cfg, err
+	}
+	own, err := openOwn(path)
+	if err != nil {
+		return boxConfig{}, fmt.Errorf("it declares servers, so it must be a file of your own: %w", err)
+	}
+	defer own.Close()
+	return decodeBoxConfig(own)
+}
+
+// decodeBoxConfig is loadBoxConfig's reading of r.
+func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	var cfg boxConfig
-	dec := json.NewDecoder(f)
+	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
 		return boxConfig{}, fmt.Errorf("not a box config: %w", err)
@@ -194,6 +218,9 @@ func loadBoxConfig(path string) (boxConfig, error) {
 		return boxConfig{}, fmt.Errorf("limits cpus %v, memory_bytes %d and pids %d are negative", l.CPUs, l.MemoryBytes, l.PIDs)
 	}
 	if err := checkNetwork(cfg.Network.Internet, cfg.Network.Allow); err != nil {
+		return boxConfig{}, err
+	}
+	if err := checkServers(cfg.Servers); err != nil {
 		return boxConfig{}, err
 	}
 	return cfg, nil
@@ -344,11 +371,28 @@ func boxEgress(ctx context.Context, args []string, stderr io.Writer, o Options) 
 	return 0
 }
 
+// endingReader is r, and closes ended at r's first error, its end among them.
+type endingReader struct {
+	r     io.Reader
+	once  sync.Once
+	ended chan struct{}
+}
+
+func (e *endingReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil {
+		e.once.Do(func() { close(e.ended) })
+	}
+	return n, err
+}
+
 // Box is the box command: it parses its flags, makes the docker maker
 // and serves the box over standard input and output until the client hangs up
 // or ctx ends. It returns the exit status: 0 for success, 1 for a failure to
 // serve and 2 for a usage error. The argument egress runs the egress proxy a
-// place's sidecar runs instead, and export-skill writes the box skill.
+// place's sidecar runs instead, and export-skill writes the box skill. A
+// config with units takes their secrets out of this process's environment (see
+// Options).
 func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	stderr := std.Err
 	name := o.name() + " box"
@@ -361,7 +405,7 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", ".", "the location the box's places are made over; its ecosystems are detected from it")
-	config := fs.String("config", "", "a JSON file with the place's image (required), runtime, limits, state and lock directories, what a session may choose, and the network (network.internet off, on or allow, and network.allow hosts)")
+	config := fs.String("config", "", "a JSON file with the place's image (required), runtime, limits, state and lock directories, what a session may choose, the network (network.internet off, on or allow, and network.allow hosts) and the servers, units of their own images with their secrets' names, which make the file one that must be yours and outside --dir")
 	maxRead := fs.Int64("max-read", 0, "the most bytes of a file that read scans, edit rewrites and bash's analyzer reads in a place (0 is the tools' default)")
 	allowRW := fs.Bool("allow-rw", false, "let a session's make choose mode rw, which the maker may refuse")
 	allowPersistent := fs.Bool("allow-persistent", false, "let a session's make choose a persistent place")
@@ -398,11 +442,41 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}
+	// The units come first: their secrets are read and taken out of this
+	// process's environment before anything is started.
+	var units *unit.Set
+	if len(cfg.Servers) > 0 {
+		if in, err := within(*config, abs); err != nil || in {
+			if err == nil {
+				err = errors.New("it declares servers, so it must be outside --dir, where the tools could rewrite it")
+			}
+			fmt.Fprintf(stderr, "%s: --config %s: %v\n", name, *config, err)
+			return 2
+		}
+		list, err := boxUnits(cfg.Servers)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
+			return 1
+		}
+		units, err = unit.New(list, unit.Options{
+			Proxy:   &container.ProxySidecar{Binary: self, Args: o.words("box", "egress")},
+			LockDir: cfg.LockDir,
+			Labels:  o.unitLabels(),
+			Docker:  o.docker,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
+			return 2
+		}
+		// Closed below before the server is; this covers a failure on the way.
+		defer units.Close()
+	}
 	plan, nw, names, err := o.boxPlan(cfg, abs, self)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 2
 	}
+	plan.Docker = o.docker
 	m, err := checkout.NewDocker(plan)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
@@ -433,31 +507,69 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 2
 	}
+	// A nil *unit.Set in the interface would not be nil.
+	if units != nil {
+		opts.Units = units
+	}
 	srv, err := box.NewServer(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}
+	// The units' sweep runs while the box serves, so that neither initialize
+	// nor a make waits for it. The box's end cuts it short, and waits for it to
+	// have stopped.
+	swept := make(chan struct{})
+	sweepCtx, stopSweep := context.WithCancel(ctx)
+	go func() {
+		defer close(swept)
+		o.sweepStart(sweepCtx, cfg.LockDir, stderr)
+	}()
+	defer func() {
+		stopSweep()
+		<-swept
+	}()
 	// The same framing as sdk.StdioTransport, over the streams given, as serve
 	// uses. Its writer is not closed with the connection.
-	t := &sdk.IOTransport{Reader: io.NopCloser(std.In), Writer: nopCloser{std.Out}}
+	input := &endingReader{r: std.In, ended: make(chan struct{})}
+	t := &sdk.IOTransport{Reader: io.NopCloser(input), Writer: nopCloser{std.Out}}
 	ss, err := srv.Connect(ctx, t)
 	if err != nil {
+		// The sweep writes to stderr too, so it has stopped before this does.
+		stopSweep()
+		<-swept
 		fmt.Fprintf(stderr, "%s: %v\n", name, errors.Join(err, srv.Close()))
 		return 1
 	}
-	// The session's end, or the context's: either way Close ends the session
-	// that is still open, and waits until its place is settled.
+	// The input's end, the session's or the context's. A session does not end
+	// while a request is in flight, and nothing cancels the request until it
+	// has, so what a request may wait in is ended here first: the units, whose
+	// Close cancels their starters' docker commands.
 	ended := make(chan struct{})
 	go func() {
 		_ = ss.Wait()
 		close(ended)
 	}()
 	select {
+	case <-input.ended:
 	case <-ended:
 	case <-ctx.Done():
 	}
-	if err := srv.Close(); err != nil {
+	stopSweep()
+	var unitsErr error
+	if units != nil {
+		unitsErr = units.Close()
+	}
+	// The other requests are answered before Close, unless the context ended.
+	select {
+	case <-ended:
+	case <-ctx.Done():
+	}
+	// Close ends the session that is still open, and waits until its place is
+	// settled.
+	err = errors.Join(unitsErr, srv.Close())
+	<-swept
+	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}

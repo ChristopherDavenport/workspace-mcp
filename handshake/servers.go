@@ -22,6 +22,12 @@ type DeclaredServer struct {
 	Env map[string]string
 }
 
+// ServerPlaceURI is the URI of the resource that says what place the MCP server
+// called name runs in (agentworkspace's place statement, as JSON): for a
+// server that runs apart from the workspace's tools, such as a box's unit.
+// A server name is a workspace.ValidServerName, which needs no escaping.
+func ServerPlaceURI(name string) string { return "workspace:///servers/" + name }
+
 // ServersDigest is "sha256:" and the SHA-256, in lower-case hex, of the
 // canonical form of the declaration servers, for Offering.ServersDigest. A
 // client that trusted one declaration compares it with the next: it changes
@@ -31,7 +37,9 @@ type DeclaredServer struct {
 // It is a digest of the declaration, not of what runs. It leaves out the
 // content of the programs and files that run, the files in the working
 // directory that an interpreter may load, and the environment the server
-// inherits, the variables --pass-env names included.
+// inherits, the variables --pass-env names included. The path a bare command
+// name resolves to is left out too, so a restart may run another program of
+// that name.
 //
 // The canonical form is the JSON array of the servers, sorted by name, as
 // encoding/json's Marshal writes it (no white space; <, > and & escaped as

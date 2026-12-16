@@ -4,6 +4,7 @@ go 1.26
 
 require (
 	github.com/ChristopherDavenport/agentpolicy v0.0.22
+	github.com/ChristopherDavenport/agentredact/secrets v0.0.8
 	github.com/ChristopherDavenport/agenttool v0.0.38
 	github.com/ChristopherDavenport/agenttool/mcpclient v0.0.38
 	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.38

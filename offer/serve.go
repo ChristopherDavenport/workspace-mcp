@@ -95,6 +95,13 @@ type ServeOptions struct {
 	// refuses either beside it. A session served with it has no instructions
 	// from the statement, since they are fixed at initialize.
 	Statement func(ctx context.Context) (*workspace.Place, error)
+	// ServerStatements are the place statements of MCP servers that run
+	// apart from the tools' place (a box's units), by the server's name,
+	// each served as the resource handshake.ServerPlaceURI(name) as JSON.
+	// Each name is a workspace.ValidServerName and each statement passes
+	// Validate, both checked when the server is built. A client believes a
+	// statement only as far as it trusts the server.
+	ServerStatements map[string]workspace.Place
 }
 
 // Server is an executor's MCP server, NewServer's: each session it
@@ -114,6 +121,9 @@ type Server struct {
 	// statement is the place statement the server serves, computed once,
 	// when it is built (ServeOptions.Place and Observe).
 	statement placeStatement
+	// servers are the statements of the servers that run apart from the
+	// tools' place (ServeOptions.ServerStatements), by name.
+	servers []serverStatement
 
 	mu       sync.Mutex
 	middle   []sdk.Middleware
@@ -210,6 +220,9 @@ func NewServer(o ServeOptions, env toolset.Env, sets ...toolset.Builder) (*Serve
 		return nil, err
 	}
 	s.statement = st
+	if s.servers, err = serverStatements(o.ServerStatements); err != nil {
+		return nil, err
+	}
 	_, starter := env.Workspace.(workspace.Starter)
 	s.starts = o.Processes && starter
 	x, _, err := s.build(s.ceiling, false)
@@ -512,6 +525,9 @@ func (s *Server) session() (*sdk.Server, error) {
 		addFunc(srv, s.o.Statement)
 	} else {
 		s.statement.add(srv)
+	}
+	for _, st := range s.servers {
+		st.add(srv)
 	}
 	if s.procs != nil {
 		if err := s.procs.Register(srv); err != nil {

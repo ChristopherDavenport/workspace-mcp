@@ -95,7 +95,11 @@ the arguments as they are, and the place's offering checks the stamp.
   left to the next `sweep`, and `Close` names it (a persistent place too). That
   sweep must come from a process that does not hold the place: a maker holds
   its place while its process lives, so a long-lived server's own sweep does
-  not settle it; `workspace-mcp box` and dax sweep at start.
+  not settle it; a later run's does. The box sweeps no place at start: the
+  places' state directory is shared by every program of the user that makes
+  checkouts, and recovering a dead run's place can take as long as a return,
+  so it is the harness's to ask for. At start the box removes only what a
+  dead box's units left (D2).
 
 **One holder for a persistent place.** Across processes the maker's lock
 already refuses a second holder (`ErrLocked`). Within one process the
@@ -167,7 +171,8 @@ that release.
 ## Stage 4: a remote over ssh, servers through a workspace, the old host gone
 
 Status: agreed, 2026-12-15, on workspace-mcp v0.0.5 and dax v0.0.79.
-Part 1 is in progress; the rest is not built.
+Part 1 is released (agentworkspace v0.0.17). Part 3 (workspace-mcp's A, B,
+D1 and D2) is built and not released.
 
 ### Decided
 
@@ -401,7 +406,8 @@ What is missing:
   names. A secret needs an allow-list.
 - Each unit runs in its own container through part 1's starter. It has no
   mount of the place and no route to another unit or to the place, and it
-  starts at `servers.start` and ends with the session.
+  starts at `servers.start` and ends with the session. What a box that died
+  left of its units is removed by the next box at its start.
 - Secret values are given by the caller (`Options`), not read by the
   library from its environment. `workspace-mcp box` reads the named
   variables, and dax passes them under its own rules (the model's key is

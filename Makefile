@@ -25,6 +25,10 @@ build:
 # with, comes in with agentskill, which it writes the skill with, and
 # agentskill's YAML parser. Those three are allowed here and nothing
 # they bring in beyond that.
+#
+# agentredact's secrets module, which unit filters a unit's output with,
+# is allowed as that one module and not the rest of agentredact: it
+# imports the standard library alone.
 deps:
 	@deps=$$($(GO) list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./... \
 	  | grep -v '^github.com/ChristopherDavenport/workspace-mcp' \
@@ -36,6 +40,7 @@ deps:
 	  | grep -v '^github.com/ChristopherDavenport/agentpolicy' \
 	  | grep -v '^github.com/ChristopherDavenport/openresponses' \
 	  | grep -v '^github.com/ChristopherDavenport/agentturn$$' \
+	  | grep -v '^github.com/ChristopherDavenport/agentredact/secrets$$' \
 	  | grep -v '^github.com/modelcontextprotocol/go-sdk' \
 	  | grep -v '^github.com/google/jsonschema-go' \
 	  | grep -v '^github.com/segmentio/asm' \

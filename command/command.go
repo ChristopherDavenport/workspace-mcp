@@ -21,6 +21,7 @@ import (
 	"slices"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+	"github.com/ChristopherDavenport/agentworkspace/container"
 
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
@@ -34,6 +35,11 @@ type Stdio struct {
 
 // Options say which program the command is part of. The zero value is
 // workspace-mcp itself.
+//
+// A program that calls Box (or Main with box) in its own process loses the
+// units' secrets from its environment: Box removes each variable a config's
+// servers name as a secret with os.Unsetenv, which is process-wide, and does
+// not put it back.
 type Options struct {
 	// Name is the program as a person runs it, such as "workspace-mcp" or
 	// "dax workspace-mcp", which usage and errors name. Empty is
@@ -58,6 +64,10 @@ type Options struct {
 	// (<binary> Self... serve) and as its egress sidecar (<binary> Self...
 	// box egress).
 	Self []string
+
+	// docker runs the box's docker commands, the maker's, the units' and the
+	// sweep's. nil is the CLI; a test gives a fake.
+	docker container.Docker
 }
 
 // defaultName is the program's name when Options names none, and the name

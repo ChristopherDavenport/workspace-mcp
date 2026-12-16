@@ -166,6 +166,7 @@ The config is one JSON object, and an unknown field is refused:
 | `allow.persistent` | a session's `make` may choose a persistent place |
 | `network.internet` | `off` (the default: no route out), `allow` (the hosts in `network.allow`) or `on` (any public host, on ports 80 and 443 only: the proxy's `*` names no port); `allow` and `on` go through an egress proxy |
 | `network.allow` | the hosts an `allow` network reaches, as the proxy's allow list takes them: a host, `*.domain`, or `*`, each with an optional `:port`; required with `allow`, refused with any other `internet` |
+| `servers` | the box's units, the MCP servers a client may start beside the place (see [Units](#units)) |
 
 A place's ecosystems are the shipped ones, and those the `--dir` project is
 (its `go.mod`, for one), detected when the server starts and named in each
@@ -180,7 +181,11 @@ the standard tools, relayed into the place. The place's statement is the
 resource `workspace:///place`.
 
 A session ends by returning its place, unless the place is persistent; a
-persistent place keeps running and is released. `workspace-mcp box
+persistent place keeps running and is released. The box does not sweep places
+when it starts: a client calls `sweep`, before `make`, to recover or remove
+what a crashed run left. It settles every dead run's place in the box's state
+directory, which other programs of yours share unless the config gives the box
+its own. `workspace-mcp box
 export-skill DIR` writes `DIR/workspace-mcp-box/SKILL.md`, the Agent Skill
 that teaches a client with no harness support to make, work and return.
 
@@ -198,6 +203,76 @@ to run by hand. The sidecar and the place's offering both run this same
 binary inside linux containers, so it must be a static linux build
 (`CGO_ENABLED=0`).
 
+### Units
+
+`servers` in the config declares units: MCP servers a client may start through
+the box, each in containers of its own, apart from the place. A unit has
+nothing of the place (no mount of any kind: its work directory and `HOME` are
+tmpfs) and no route to another unit or to the place, and it has no network
+unless it names hosts. It is listed and started over the offering's server
+methods (`connect.Remote.Servers` and `StartServer`), before `make` as after
+it, and what it started ends with the session.
+
+```json
+{"image": "example/toolchains:latest",
+ "servers": [
+   {"name": "tracker", "description": "the issue tracker",
+    "image": "example/tracker-mcp@sha256:…",
+    "command": ["tracker-mcp", "--stdio"],
+    "env": {"TRACKER_URL": "https://tracker.example.com"},
+    "secrets": ["TRACKER_TOKEN"],
+    "network": {"allow": ["tracker.example.com"]}}]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | 1 to 32 lowercase letters, digits and inner hyphens (required) |
+| `description` | what the server is for |
+| `image` | the unit's image, on the docker host already: nothing is pulled (required) |
+| `command` | the program and its arguments; a bare name is looked up on the image's `PATH` (required) |
+| `env` | variables that are not secret, over the image's |
+| `secrets` | names of variables of the box's environment whose values the unit is given |
+| `network.allow` | the hosts the unit may reach, through the egress proxy; none is no network |
+| `runtime` | `runsc` (the default), `kata` or `runc` |
+| `user` | the `uid:gid` it runs as; empty is this process's, which may not be root |
+| `limits` | `cpus`, `memory_bytes`, `pids`; a zero field takes 1, 1 GiB and 256 |
+
+Pull each unit's image before the box starts (`docker pull`): the box never
+does, and a unit whose image is missing fails at its start and may be started
+again once it is pulled.
+
+A box that is killed leaves its units' containers, egress proxies and networks.
+The next box of the same program and lock directory removes them when it
+starts, within two minutes and while it serves, so nothing waits for it; a
+running box's are left.
+
+A unit with `secrets`:
+
+- needs `network.allow`, and not the host `*`, since the secret could be sent
+  anywhere;
+- names its image by digest (`name@sha256:…`) or by content id (`sha256:…`),
+  since a tag could be moved to another program after you chose it;
+- is given each value from the box's environment at its start: a variable that
+  is not set, or is empty, ends the box. The box then removes the variables
+  from its own environment, so the docker commands it runs do not inherit them.
+  The value is in the environment of the one `docker create` that makes the
+  unit's container, never in a command line, and `docker inspect` shows it to
+  anyone who can use the docker socket.
+- has its standard output and standard error filtered, each value replaced by
+  `[REDACTED NAME]`. This is a backstop: a value the server encodes otherwise
+  passes.
+
+A config that declares units says which programs get secrets, so it must be a
+file of yours, not a link and not writable by others, outside `--dir`.
+
+Each unit's statement, its isolation, network, files, limits and secret
+names, is the resource `workspace:///servers/<name>`, and the offering says a
+digest of the units' declaration (`serversDigest`), which holds no secret's
+value. A client believes the statement as far as it trusts the server: on an
+in-process connection, or of a program it started itself. The secrets' values
+stay in the box process, whose `/proc/<pid>/environ` still shows the
+environment it began with to your user.
+
 Not yet: serving over HTTP.
 
 ## A remote over ssh
@@ -212,7 +287,10 @@ self, err := os.Executable()
 dial := connect.SSH(target, connect.Provision{
 	File: self, Name: "dax", Version: version, Prefix: []string{"workspace-mcp"},
 }, connect.SSHOptions{Log: log})
-remote, err := connect.Dial(ctx, dial, connect.ConnectOptions{Name: "dax", Version: version})
+remote, err := connect.Dial(ctx, dial, connect.ConnectOptions{
+	Name: "dax", Version: version,
+	RedialTimeout: 5 * time.Minute, // a reconnection may copy the program again
+})
 ```
 
 The URL is `ssh://[user@]host[:port]/path`. `/~/` is the remote's home. The
@@ -343,6 +421,8 @@ Three things a host must know about the offering:
 - `place`: the place statement: `Render`, the one fixed text a model reads,
   `Declared`, the ecosystems a local project declares, and `Observe`, the
   toolchains on the place's path.
+- `unit`: MCP servers in containers of their own, a box's units. `box` takes
+  them through an interface and imports no docker code.
 - `command`: `serve` and `box` as a library.
 - `bundle`: the standard tools as a toolbundle program.
 

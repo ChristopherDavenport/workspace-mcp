@@ -55,6 +55,19 @@ type Options struct {
 	// that ExecArgv gave. nil runs it as a command over its standard input
 	// and output. A test gives an in-process one.
 	Dial func(ctx context.Context, argv []string) (sdk.Transport, error)
+	// Units are the MCP servers the box offers apart from its place, listed
+	// and started before a place is made as after it, and ending with the
+	// session that started them. Their statements are served as resources and
+	// their declaration's digest is said in the offering. nil offers no
+	// servers, and the server methods are not registered. NewServer lists
+	// them once. The caller closes Units, before Server.Close or beside it, not
+	// after: a session's close waits for its requests, a unit's start among
+	// them, and a start whose docker command does not answer returns only when
+	// Units' Close cancels it. For the same reason a session does not end when
+	// its client hangs up while such a start is in flight, so a caller that
+	// sees the hang-up closes Units then. The box itself closes only the
+	// processes a session started, at the session's end.
+	Units Units
 	// ReturnTimeout bounds the return of a session's place at the session's
 	// end. Zero is ten minutes.
 	ReturnTimeout time.Duration
@@ -77,10 +90,12 @@ var errClosing = errors.New("the server is closing")
 // of it failed: then the session's end does not try again, and the next sweep
 // settles the place, from a process that does not hold it (a maker holds its
 // place while its process lives, so a long-lived server's own sweep does not;
-// `workspace-mcp box` and dax sweep at start).
+// the harness asks for one, with the sweep tool, from a later run).
 type Server struct {
 	o   Options
 	rel *relay
+	// statements are the units' statements, by name; nil without Units.
+	statements map[string]workspace.Place
 
 	mu     sync.Mutex
 	closed bool
@@ -107,7 +122,13 @@ func NewServer(o Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's sets: %w", err)
 	}
-	return &Server{o: o, rel: rel, holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}, nil
+	s := &Server{o: o, rel: rel, holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
+	if o.Units != nil {
+		if s.statements, err = unitStatements(o.Units); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 // Connect serves one session over t, on an offering of its own: the
@@ -117,7 +138,7 @@ func NewServer(o Options) (*Server, error) {
 func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSession, error) {
 	sess := s.newSession()
 	sets := append([]toolset.Builder{sess.lifecycle(), sess.fetchSet()}, s.rel.builders(sess.l)...)
-	srv, err := offer.NewServer(offer.ServeOptions{
+	o := offer.ServeOptions{
 		Name: s.o.Name, Version: s.o.Version, Processes: true,
 		// Before a make the view has no workspace, and a client refuses an
 		// offering that names none, so the box names itself: its kind and the
@@ -125,7 +146,16 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 		Descriptor:   workspace.Descriptor{Kind: boxKind, Root: s.o.Request.Location},
 		Statement:    sess.statement,
 		MaxReadBytes: s.o.MaxReadBytes,
-	}, toolset.Env{Workspace: sess.v}, sets...)
+	}
+	// The view offers no servers, so a box without units registers no server
+	// method.
+	var ws workspace.Workspace = sess.v
+	if s.o.Units != nil {
+		ws = unitsView{view: sess.v, units: s.o.Units}
+		o.ServersDigest = s.o.Units.Digest()
+		o.ServerStatements = s.statements
+	}
+	srv, err := offer.NewServer(o, toolset.Env{Workspace: ws}, sets...)
 	if err != nil {
 		return nil, err
 	}
@@ -171,9 +201,9 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 // session's place that is neither returned, abandoned nor persistent is
 // returned then, unless a return or abandon of it failed, when it is left for
 // the next sweep, which settles it only from a process that does not hold the
-// place (a long-lived server's own sweep does not; `workspace-mcp box` and dax
-// sweep at start). It returns the errors of those settlements, and so names
-// each place left. A client need not be closed first.
+// place (a long-lived server's own sweep does not; a later run's does). It
+// returns the errors of those settlements, and so names each place left. A
+// client need not be closed first.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
