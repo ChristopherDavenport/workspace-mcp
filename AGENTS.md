@@ -21,8 +21,11 @@ until it is switched to this one.
   (`github.com/modelcontextprotocol/go-sdk`) and the standard library.
   `agentturn` is required directly, by `internal/bind`'s binding of sets to
   agenttool tools, which `connect` and `offer` share, and comes in through
-  `agentpolicy` too. The SDK's own requirements (`google/jsonschema-go`, `segmentio/asm`
-  and `segmentio/encoding`, `yosida95/uritemplate/v3`, and the
+  `agentpolicy` too. `cmd/workspace-mcp` also imports agentworkspace's
+  `checkout`, `container` and `ecosystem` (the box command's docker maker,
+  its egress proxy and the ecosystems it detects). The SDK's own
+  requirements (`google/jsonschema-go`, `segmentio/asm` and
+  `segmentio/encoding`, `yosida95/uritemplate/v3`, and the
   `golang.org/x` modules `oauth2`, `sync`, `sys/cpu` and `time`) are
   allowed as the SDK's dependencies and no further. `make deps` enforces
   it for the packages a build uses. The tests also import
@@ -92,7 +95,9 @@ until it is switched to this one.
 - `cmd/workspace-mcp`: the command, through `toolbundle.Main` over `bundle`:
   each tool as a subcommand, `export-skill`, `facts`, `schema`, `help`,
   `version`, and `serve`, which serves a directory's standard set over MCP
-  on standard input and output.
+  on standard input and output; and `box`, which serves package `box` over
+  standard input and output from a JSON config, with its hidden
+  `box egress`, the place's egress proxy.
 
 ## Conventions
 

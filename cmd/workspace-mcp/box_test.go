@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -61,9 +62,35 @@ func TestLoadBoxConfigReadsEveryField(t *testing.T) {
 	}
 }
 
+// TestLoadBoxConfigReadsTheNetwork: each internet value with its hosts reads
+// back; off, and no internet, names no hosts.
+func TestLoadBoxConfigReadsTheNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		body     string
+		internet string
+		hosts    []string
+	}{
+		{"no network", `{"image": "i"}`, "", nil},
+		{"off", `{"image": "i", "network": {"internet": "off"}}`, "off", nil},
+		{"on", `{"image": "i", "network": {"internet": "on"}}`, "on", nil},
+		{"allow", `{"image": "i", "network": {"internet": "allow", "allow": ["a.example", "*.b.example:443"]}}`, "allow", []string{"a.example", "*.b.example:443"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Network.Internet != tc.internet || !slices.Equal(cfg.Network.Allow, tc.hosts) {
+				t.Errorf("network %+v, want internet %q hosts %q", cfg.Network, tc.internet, tc.hosts)
+			}
+		})
+	}
+}
+
 // TestLoadBoxConfigRefusesABadConfig: an unknown field, a missing image, data
-// after the object, a negative limit and a file that is not JSON are refused,
-// each with its reason.
+// after the object, a negative limit, a file that is not JSON and a network
+// that is not one the place can have are refused, each with its reason.
 func TestLoadBoxConfigRefusesABadConfig(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -75,6 +102,13 @@ func TestLoadBoxConfigRefusesABadConfig(t *testing.T) {
 		{"data after the object", `{"image": "i"} {}`, "data after the object"},
 		{"a negative limit", `{"image": "i", "limits": {"cpus": -1}}`, "are negative"},
 		{"not JSON", `{`, "not a box config"},
+		{"an unknown network field", `{"image": "i", "network": {"mode": "allow"}}`, `unknown field "mode"`},
+		{"an internet that is not one", `{"image": "i", "network": {"internet": "some"}}`, `network.internet "some": want off, on or allow`},
+		{"allow with no hosts", `{"image": "i", "network": {"internet": "allow"}}`, "names no host"},
+		{"hosts with no internet", `{"image": "i", "network": {"allow": ["a.example"]}}`, `need network.internet "allow"`},
+		{"hosts with off", `{"image": "i", "network": {"internet": "off", "allow": ["a.example"]}}`, `need network.internet "allow"`},
+		{"hosts with on", `{"image": "i", "network": {"internet": "on", "allow": ["a.example"]}}`, `need network.internet "allow"`},
+		{"an empty host", `{"image": "i", "network": {"internet": "allow", "allow": ["a.example", ""]}}`, "empty host"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeFile(t, t.TempDir(), "box.json", tc.body)
@@ -106,7 +140,7 @@ func TestBoxOptionsRequestAndAllow(t *testing.T) {
 			cfg := boxConfig{Image: "example/img:1"}
 			cfg.Limits.CPUs, cfg.Limits.MemoryBytes, cfg.Limits.PIDs = 2, 2048, 32
 			cfg.Allow.RW, cfg.Allow.Persistent = tc.cfgRW, tc.cfgPers
-			opts, err := boxOptions(cfg, boxFlags{dir: dir, allowRW: tc.flagRW, allowPersistent: tc.flagPer}, m)
+			opts, err := boxOptions(cfg, boxFlags{dir: dir, allowRW: tc.flagRW, allowPersistent: tc.flagPer}, m, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +176,7 @@ func TestBoxOfferArgv(t *testing.T) {
 		{"with max-read", 4096, []string{offeringPath, "serve", "--dir", "/work/repo", "--processes", "--observe", "--max-read", "4096"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts, err := boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir(), maxRead: tc.maxRead}, testMaker(t))
+			opts, err := boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir(), maxRead: tc.maxRead}, testMaker(t), nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -162,12 +196,18 @@ func TestBoxOfferArgv(t *testing.T) {
 func TestBoxCommandArgumentsAndExitStatus(t *testing.T) {
 	dir := t.TempDir()
 	bad := writeFile(t, dir, "bad.json", `{"image": "i", "nope": 1}`)
+	good := writeFile(t, dir, "good.json", `{"image": "i"}`)
+	badNet := writeFile(t, dir, "badnet.json", `{"image": "i", "network": {"internet": "some"}}`)
+	badHost := writeFile(t, dir, "badhost.json", fmt.Sprintf(`{"image": "i", "state_dir": %q, "lock_dir": %q, "network": {"internet": "allow", "allow": ["http://a.com"]}}`, dir, dir))
 	for _, tc := range []struct {
 		name   string
 		args   []string
 		code   int
 		stderr string // must be in the standard error, when not ""
 	}{
+		{"a location that is not there", []string{"--config", good, "--dir", filepath.Join(dir, "missing")}, 2, "--dir"},
+		{"a network that is refused", []string{"--config", badNet}, 2, `network.internet "some"`},
+		{"a host the place cannot name", []string{"--config", badHost, "--dir", dir}, 2, `workspace-mcp box: agentworkspace: network host "http://a.com"`},
 		{"help", []string{"--help"}, 0, "-config"},
 		{"a bad flag", []string{"--nope"}, 2, "flag provided but not defined"},
 		{"a stray argument", []string{"--config", bad, "extra"}, 2, `unexpected argument "extra"`},
@@ -236,6 +276,178 @@ func TestBoxExportSkill(t *testing.T) {
 			var stderr bytes.Buffer
 			if code := serveBox(context.Background(), tc.args, strings.NewReader(""), io.Discard, &stderr); code != 2 {
 				t.Errorf("exit %d, want 2 (stderr %q)", code, stderr.String())
+			}
+		})
+	}
+}
+
+// TestBoxPlan: the maker's options for each network. Off has no place proxy;
+// allow and on go through the egress sidecar. The fetch proxy is always the
+// sidecar, the ecosystems are the shipped ones, and the names are those the
+// location is: go for a go.mod, none for an empty directory. A network that is
+// not one, and a location that is not there, are refused.
+func TestBoxPlan(t *testing.T) {
+	goDir := t.TempDir()
+	writeFile(t, goDir, "go.mod", "module example.com/x\n\ngo 1.26\n")
+	const self = "/usr/local/bin/workspace-mcp"
+	for _, tc := range []struct {
+		name         string
+		internet     string
+		hosts        []string
+		dir          string // "go", "empty" or "missing"
+		wantErr      bool
+		wantMode     string
+		wantHosts    []string
+		wantNetworks []string
+		wantProxy    bool
+		wantNames    []string
+	}{
+		{"off", "off", nil, "go", false, "none", nil, []string{"none"}, false, []string{"go"}},
+		{"no internet is off", "", nil, "empty", false, "none", nil, []string{"none"}, false, nil},
+		{"allow", "allow", []string{"a.example", "*.b.example:443"}, "go", false, "allow", []string{"a.example", "*.b.example:443"}, []string{"none", "allow"}, true, []string{"go"}},
+		{"on", "on", nil, "empty", false, "allow", []string{"*"}, []string{"none", "allow"}, true, nil},
+		{"an internet that is not one", "some", nil, "go", true, "", nil, nil, false, nil},
+		{"a location that is not there", "off", nil, "missing", true, "", nil, nil, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := boxConfig{Image: "i"}
+			cfg.Network.Internet, cfg.Network.Allow = tc.internet, tc.hosts
+			dir := map[string]string{"go": goDir, "empty": t.TempDir(), "missing": filepath.Join(t.TempDir(), "missing")}[tc.dir]
+			opts, nw, names, err := boxPlan(cfg, dir, self)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("no error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if nw == nil || nw.Mode != tc.wantMode || !slices.Equal(nw.Hosts, tc.wantHosts) {
+				t.Errorf("network %+v, want mode %q hosts %q", nw, tc.wantMode, tc.wantHosts)
+			}
+			if !slices.Equal(opts.Networks, tc.wantNetworks) {
+				t.Errorf("networks %q, want %q", opts.Networks, tc.wantNetworks)
+			}
+			if (opts.PlaceProxy != nil) != tc.wantProxy {
+				t.Errorf("place proxy %+v, want set %v", opts.PlaceProxy, tc.wantProxy)
+			}
+			if tc.wantProxy && (opts.PlaceProxy.Binary != self || !slices.Equal(opts.PlaceProxy.Args, []string{"box", "egress"})) {
+				t.Errorf("place proxy %+v, want this binary's box egress", opts.PlaceProxy)
+			}
+			if opts.FetchProxy == nil || opts.FetchProxy.Binary != self || !slices.Equal(opts.FetchProxy.Args, []string{"box", "egress"}) {
+				t.Errorf("fetch proxy %+v, want this binary's box egress", opts.FetchProxy)
+			}
+			if opts.Offering != self {
+				t.Errorf("offering %q, want %q", opts.Offering, self)
+			}
+			if len(opts.Ecosystems) == 0 {
+				t.Errorf("no ecosystems: the shipped ones are the maker's")
+			}
+			if !slices.Equal(names, tc.wantNames) {
+				t.Errorf("ecosystem names %q, want %q", names, tc.wantNames)
+			}
+		})
+	}
+}
+
+// TestBoxRequestNamesTheNetworkAndEcosystems: the box's request carries the
+// place's network and the ecosystem names boxPlan gave.
+func TestBoxRequestNamesTheNetworkAndEcosystems(t *testing.T) {
+	nw := &workspace.PlaceNetwork{Mode: "allow", Hosts: []string{"a.example"}}
+	opts, err := boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, testMaker(t), nw, []string{"go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.Request.Network != nw || !slices.Equal(opts.Request.Ecosystems, []string{"go"}) {
+		t.Errorf("request network %+v ecosystems %q", opts.Request.Network, opts.Request.Ecosystems)
+	}
+}
+
+// TestBoxRequestIsCheckedAtStart: the box's request, built as serveBox builds
+// it, is checked once with the clone mode every make sets. A host the place
+// cannot name, a port out of range, a duplicate host and more hosts than a place
+// may name are refused, each naming its fault; a good allow config with limits
+// over a Go project (its ecosystem name), an on network and no network pass.
+func TestBoxRequestIsCheckedAtStart(t *testing.T) {
+	goDir := t.TempDir()
+	writeFile(t, goDir, "go.mod", "module example.com/x\n\ngo 1.26\n")
+	many := make([]string, workspace.MaxPlaceHosts+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("h%d.example", i)
+	}
+	allow := func(hosts ...string) boxConfig {
+		cfg := boxConfig{Image: "i"}
+		cfg.Network.Internet, cfg.Network.Allow = "allow", hosts
+		return cfg
+	}
+	limited := allow("a.example", "*.b.example:443")
+	limited.Limits.CPUs, limited.Limits.MemoryBytes, limited.Limits.PIDs = 1.5, 1<<30, 64
+	on := boxConfig{Image: "i"}
+	on.Network.Internet = "on"
+	for _, tc := range []struct {
+		name      string
+		cfg       boxConfig
+		goProject bool   // the location is goDir, with a go.mod; else an empty directory
+		want      string // in the error; "" means the request passes
+	}{
+		{"a good allow config with limits over a Go project", limited, true, ""},
+		{"an on network", on, false, ""},
+		{"no network", boxConfig{Image: "i"}, false, ""},
+		{"a host with a scheme", allow("http://a.example"), false, `network host "http://a.example"`},
+		{"a port of zero", allow("a.example:0"), false, `port "0" is not 1 to 65535`},
+		{"a port over 65535", allow("*.example:99999"), false, `port "99999" is not 1 to 65535`},
+		{"a host listed twice", allow("a.example", "a.example"), false, `network host "a.example" is listed twice`},
+		{"more hosts than a place may name", allow(many...), false, "over the 256 a place may name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.goProject {
+				dir = goDir
+			}
+			const self = "/usr/local/bin/workspace-mcp"
+			_, nw, names, err := boxPlan(tc.cfg, dir, self)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts, err := boxOptions(tc.cfg, boxFlags{dir: dir}, testMaker(t), nw, names)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = checkRequest(opts.Request)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("the request is refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %v, want it to hold %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestBoxEgressArgumentsAndExitStatus: box egress runs the egress proxy on its
+// arguments. An argument the proxy refuses exits 1 with its reason, and nothing
+// listens.
+func TestBoxEgressArgumentsAndExitStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		stderr string
+	}{
+		{"a bad flag", []string{"egress", "--nope"}, "flag provided but not defined"},
+		{"no rules file", []string{"egress", "--listen", "127.0.0.1:0"}, "--rules is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			code := serveBox(context.Background(), tc.args, strings.NewReader(""), io.Discard, &stderr)
+			if code != 1 {
+				t.Errorf("exit %d, want 1 (stderr %q)", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "workspace-mcp box egress: ") || !strings.Contains(stderr.String(), tc.stderr) {
+				t.Errorf("stderr %q, want the egress error holding %q", stderr.String(), tc.stderr)
 			}
 		})
 	}

@@ -71,12 +71,17 @@ the arguments as they are, and the place's offering checks the stamp.
 - `make {mode?, persistent?}`: `mode` is `clone` (the default) or `rw`.
   `persistent` keeps the place after the session. Location, image,
   runtime, limits, network and ecosystems are the server's
-  (`Options.Request`); a client can choose only what `Options.Allow`
-  permits (`rw`, `persistent`). With `persistent` it first looks for the
-  location's running place (`Options.Persistent`) and takes it if it is
-  free. Then it starts the place's offering (`Options.ExecArgv` of
-  `Options.Offer`), connects, checks the tools, and answers the place
-  statement and the `Made`. A second `make` in a session is refused.
+  (`Options.Request`; the network is the `workspace-mcp box` config's
+  `network` field, and the ecosystems are detected from `--dir`); a client
+  can choose only what `Options.Allow` permits (`rw`, `persistent`). With
+  `persistent` it first looks for the location's running place
+  (`Options.Persistent`) and takes it if it is free. Then it starts the
+  place's offering (`Options.ExecArgv` of `Options.Offer`), connects,
+  checks the tools, and answers the place statement, the `Made` and
+  `found`. `found` is true when make took the
+  location's running persistent place (which keeps the image, mode and
+  network it was made with) rather than making one. A second `make` in a
+  session is refused.
 - `return`: lands the work (clone: `workspace/<id>/<branch>` branches; rw:
   a fast-forward of the start branch where it can). It runs as a task and
   answers `Returned`. The place's offering is closed first.
@@ -85,7 +90,12 @@ the arguments as they are, and the place's offering checks the stamp.
   harness calls it before `make`.
 - When a session ends with a place that is neither returned, abandoned nor
   persistent, the server **returns** it, so work is never lost. A
-  persistent place is left running and its hold is released.
+  persistent place is left running and its hold is released. A return or
+  abandon that failed is not tried again at the session's end: the place is
+  left to the next `sweep`, and `Close` names it (a persistent place too). That
+  sweep must come from a process that does not hold the place: a maker holds
+  its place while its process lives, so a long-lived server's own sweep does
+  not settle it; `workspace-mcp box` and dax sweep at start.
 
 **One holder for a persistent place.** Across processes the maker's lock
 already refuses a second holder (`ErrLocked`). Within one process the
@@ -133,7 +143,10 @@ The functions keep `box` free of `checkout` and docker. The command
    over stdio, with a box config file (image, runtime, limits, network,
    allow) and the place's offering as `workspace-mcp serve` in the place.
    `export-skill` writes the box skill. README and CHANGELOG. A real-docker
-   test behind the `docker` tag.
+   test behind the `docker` tag. Done: the network (`network.internet`,
+   `network.allow`) and the ecosystems detected from `--dir`, with the
+   fetch proxy always set and the hidden `box egress` as the sidecar's
+   program.
 5. **dax**: the local box path runs `box.Server` in process over
    in-memory transports, with the place's offering as `dax execute` and
    `agent.ServedSets` as its sets. dax calls `sweep` and `make` at start

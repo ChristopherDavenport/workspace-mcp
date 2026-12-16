@@ -36,6 +36,7 @@ type fakeMaker struct {
 	returned   []string
 	abandoned  []string
 	abandonErr error // what Abandon answers, when set
+	returnErr  error // what Return answers once its hold ends, when set
 	makeErr    error // what Make answers beside the place it made, when set
 
 	// makeHook and returnHook hold a call of Make and of Return once it has
@@ -89,6 +90,13 @@ func (m *fakeMaker) failAbandons(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.abandonErr = err
+}
+
+// failReturns makes the fake maker's Return answer err from now on.
+func (m *fakeMaker) failReturns(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.returnErr = err
 }
 
 // failMakes makes the fake maker's Make answer err beside the place it made,
@@ -183,7 +191,9 @@ func (m *fakeMaker) Return(ctx context.Context, id string) (workspace.Returned, 
 	if err := m.returnHook.wait(ctx); err != nil {
 		return workspace.Returned{}, err
 	}
-	return workspace.Returned{}, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return workspace.Returned{}, m.returnErr
 }
 
 func (m *fakeMaker) Abandon(_ context.Context, id string) (workspace.Returned, error) {
@@ -435,6 +445,102 @@ func TestASessionsEndReturnsItsPlace(t *testing.T) {
 	}
 	if _, returned, abandoned := m.recorded(); len(returned) != 1 || returned[0] != ans.Made.ID || len(abandoned) != 0 {
 		t.Errorf("the maker returned %v and abandoned %v; want the place returned once", returned, abandoned)
+	}
+}
+
+// TestMakeAnswersWhetherItFoundThePlace checks that make always answers found:
+// true only when the location's running persistent place was taken, and that
+// a make which found one makes nothing.
+func TestMakeAnswersWhetherItFoundThePlace(t *testing.T) {
+	running := func(context.Context, string) (workspace.Made, bool, error) {
+		return workspace.Made{ID: "running-place", Workdir: "/work/repo", Place: fakePlace(), Persistent: true}, true, nil
+	}
+	none := func(context.Context, string) (workspace.Made, bool, error) { return workspace.Made{}, false, nil }
+	for _, tc := range []struct {
+		name       string
+		args       string
+		persistent func(context.Context, string) (workspace.Made, bool, error)
+		wantFound  bool
+		wantMakes  int
+	}{
+		{name: "a plain make makes its place", args: `{}`, persistent: nil, wantFound: false, wantMakes: 1},
+		{name: "a persistent make with none running makes one", args: `{"persistent":true}`, persistent: none, wantFound: false, wantMakes: 1},
+		{name: "a persistent make with a running place finds it", args: `{"persistent":true}`, persistent: running, wantFound: true, wantMakes: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newFakeMaker(t)
+			o := testOptions(m)
+			o.Allow.Persistent = true
+			o.Persistent = tc.persistent
+			r := client(t, newBox(t, o))
+			res, err := run(t, r, toolMake, tc.args)
+			if err != nil {
+				t.Fatalf("make: %v", err)
+			}
+			var ans map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(tools.Text(res)), &ans); err != nil {
+				t.Fatalf("make answered %q: %v", tools.Text(res), err)
+			}
+			raw, ok := ans["found"]
+			if !ok {
+				t.Fatalf("make answered %q with no found member", tools.Text(res))
+			}
+			var found bool
+			if err := json.Unmarshal(raw, &found); err != nil {
+				t.Fatalf("found = %s: %v", raw, err)
+			}
+			if found != tc.wantFound {
+				t.Errorf("found = %v; want %v", found, tc.wantFound)
+			}
+			if made, _, _ := m.recorded(); len(made) != tc.wantMakes {
+				t.Errorf("the maker made %v; want %d makes", made, tc.wantMakes)
+			}
+		})
+	}
+}
+
+// TestAFoundPlaceThatFailsToStartIsLeftAndFoundAgain: a persistent make finds
+// the running place and then its offering fails to start. The make is refused
+// without the found place being abandoned (only let go), and a second make
+// finds it again and answers found true, with the maker making nothing.
+func TestAFoundPlaceThatFailsToStartIsLeftAndFoundAgain(t *testing.T) {
+	m := newFakeMaker(t)
+	o := testOptions(m)
+	o.Allow.Persistent = true
+	o.Persistent = func(context.Context, string) (workspace.Made, bool, error) {
+		return workspace.Made{ID: "running-place", Workdir: "/work/repo", Place: fakePlace(), Persistent: true}, true, nil
+	}
+	// The first dial fails, so the place's offering does not start; later dials
+	// reach the fake place's offering.
+	var dials atomic.Int32
+	o.Dial = func(ctx context.Context, argv []string) (sdk.Transport, error) {
+		if dials.Add(1) == 1 {
+			return nil, fmt.Errorf("the offering did not start")
+		}
+		return m.dial(ctx, argv)
+	}
+	r := client(t, newBox(t, o))
+	if _, err := mk(t, r, `{"persistent":true}`); err == nil || !strings.Contains(err.Error(), "the offering did not start") {
+		t.Fatalf("the make whose offering did not start gave %v; want its start error", err)
+	}
+	if made, _, abandoned := m.recorded(); len(made) != 0 || len(abandoned) != 0 {
+		t.Errorf("made %v and abandoned %v; want the found place left alone", made, abandoned)
+	}
+	res, err := run(t, r, toolMake, `{"persistent":true}`)
+	if err != nil {
+		t.Fatalf("the second make: %v", err)
+	}
+	var ans struct {
+		Found bool `json:"found"`
+	}
+	if err := json.Unmarshal([]byte(tools.Text(res)), &ans); err != nil {
+		t.Fatalf("make answered %q: %v", tools.Text(res), err)
+	}
+	if !ans.Found {
+		t.Errorf("the second make answered found = false; want the running place found again: %q", tools.Text(res))
+	}
+	if made, returned, abandoned := m.recorded(); len(made) != 0 || len(returned) != 0 || len(abandoned) != 0 {
+		t.Errorf("made %v, returned %v, abandoned %v; want the maker to have done nothing", made, returned, abandoned)
 	}
 }
 

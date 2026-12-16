@@ -40,7 +40,7 @@ func (s *session) fetchSet() toolset.Builder {
 // after return or abandon, never reaches the maker.
 func (s *session) fetchTool() agenttool.Tool {
 	return tool(toolFetch,
-		"Bring an ecosystem's dependencies into this session's place through the maker's own configuration, for a place with no network. The request names only the ecosystem, the directory (relative to the location) and the packages to add; the maker decides what runs and where it reaches.",
+		"Bring an ecosystem's dependencies through the fetch proxy into this session's place, usually one with no network (or whose network does not allow the registries). The request names only the ecosystem, the directory (relative to the location) and the packages to add; the maker decides what runs and where it reaches.",
 		func(ctx context.Context, a fetchArgs) (agenttool.Result, error) {
 			if err := maker.CheckDir(a.Dir); err != nil {
 				return failed(err, nil)
