@@ -77,8 +77,9 @@ the stage 1 plan above.
   - A server whose capability is `OldKey` is refused: "an executor from
     dax before workspace-mcp; upgrade it". A server with neither key is
     refused as today.
-- `cmd/workspace-mcp`: serves a directory's standard set over stdio,
-  `workspace-mcp serve [--dir D] [--processes]`.
+- `command`: the command as a package. `serve` serves a directory's
+  standard set, or a program's own sets, over stdio; `box` serves a box.
+- `cmd/workspace-mcp`: `command`, beside the tools as a command line.
 
 ## Dependencies
 

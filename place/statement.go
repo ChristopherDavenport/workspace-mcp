@@ -83,9 +83,15 @@ func Statement(ctx context.Context, ws workspace.Workspace, made *workspace.Plac
 }
 
 // declaredIn is the ecosystems of eco the workspace's project declares. Only a
-// local workspace has a directory this process can read, so any other gives none:
+// local workspace (or one that Unwraps to it) has a directory this process can
+// read, so any other gives none:
 // a remote workspace's manifests are not seen here.
 func declaredIn(ws workspace.Workspace, eco []ecosystem.Ecosystem) []workspace.Ecosystem {
+	// A workspace that only adds to another, such as a local one with
+	// declared servers, says which it is.
+	if u, ok := ws.(interface{ Unwrap() workspace.Workspace }); ok {
+		ws = u.Unwrap()
+	}
 	l, ok := ws.(*workspace.Local)
 	if !ok {
 		return nil

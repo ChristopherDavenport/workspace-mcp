@@ -66,6 +66,10 @@ type ServeOptions struct {
 	// for them, and a client refuses to start one of a server that does
 	// not offer them.
 	Processes bool
+	// ServersDigest is the digest of the declaration of the MCP servers the
+	// workspace offers (handshake.ServersDigest), which the offering says
+	// when the server offers them. Empty says none.
+	ServersDigest string
 	// Place is the made part of the place statement: what the harness that
 	// built the place knows of it, from what it built the place with. nil is
 	// none. It is checked with Validate when the server is built, and a
@@ -272,7 +276,9 @@ func (s *Server) build(maxRead int64, tasks bool) (*bind.Local, handshake.Offeri
 	if s.starts {
 		b := wire.DefaultBounds()
 		o.Start = &b
-		_, o.Servers = env.Workspace.(workspace.ServerProvider)
+		if _, o.Servers = env.Workspace.(workspace.ServerProvider); o.Servers {
+			o.ServersDigest = s.o.ServersDigest
+		}
 	}
 	return x, o, nil
 }

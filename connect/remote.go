@@ -132,6 +132,9 @@ type shape struct {
 	maxRead int64
 	// box is what a box host in front of it resolved; nil without one.
 	box json.RawMessage
+	// serversDigest is the digest of the declaration of its servers; empty
+	// when it gives none.
+	serversDigest string
 }
 
 // conn is one connection to the executor and what hangs on it: the
@@ -345,6 +348,8 @@ func remoteOf(c *mcpclient.Remote) (*conn, shape, error) {
 		sets:    slices.Clone(cp.Sets),
 		maxRead: cp.MaxReadBytes,
 		box:     cp.Box,
+
+		serversDigest: cp.ServersDigest,
 	}
 	for _, ct := range cp.Tools {
 		t, ok := listed[ct.Name]
@@ -380,7 +385,7 @@ func remoteOf(c *mcpclient.Remote) (*conn, shape, error) {
 
 // differs says how o, a later connection's executor, is not s, the
 // first's, and "" when it is the same: the workspace, the sets,
-// the read limit when both say one, and the tools in order, each with
+// the declaration of its servers, the read limit when both say one, and the tools in order, each with
 // the same definition and claims. The same client asks every
 // connection for the same read limit, so the same executor gives the
 // same one; an executor older than the read limit gives none, and its
@@ -394,6 +399,9 @@ func (s shape) differs(o shape) string {
 	}
 	if !slices.Equal(s.sets, o.sets) {
 		return fmt.Sprintf("it serves the sets %v, not %v", setNames(o.sets), setNames(s.sets))
+	}
+	if s.serversDigest != o.serversDigest {
+		return fmt.Sprintf("the declaration of its MCP servers changed (digest %q, not %q)", o.serversDigest, s.serversDigest)
 	}
 	if s.maxRead != 0 && o.maxRead != 0 && s.maxRead != o.maxRead {
 		return fmt.Sprintf("its tools read up to %d bytes of a file, not %d (the server's read ceiling changed)", o.maxRead, s.maxRead)
@@ -865,6 +873,11 @@ func (r *Remote) Project() string { return r.first.project }
 // session at the first connection, as JSON: {"profile", "units": [an
 // envelope per unit]}; nil when no box host is.
 func (r *Remote) Box() json.RawMessage { return r.first.box }
+
+// ServersDigest is the digest of the declaration of the MCP servers the
+// executor offers (handshake.Offering.ServersDigest); empty when it gives
+// none. A redial that finds another digest is refused (ErrChanged).
+func (r *Remote) ServersDigest() string { return r.first.serversDigest }
 
 // Close ends the calls in flight and the connection, once, and stops
 // a redial; nothing is dialed after it. The tasks still running are

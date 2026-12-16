@@ -1,0 +1,315 @@
+package command
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
+	"github.com/ChristopherDavenport/workspace-mcp/place"
+	"github.com/ChristopherDavenport/workspace-mcp/tools"
+	"github.com/ChristopherDavenport/workspace-mcp/toolset"
+)
+
+// imageDigest is an image's digest as a container workspace's ref names it
+// (agentworkspace RFC 0001 §12).
+var imageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// kinds are the workspace kinds --kind takes.
+var kinds = []string{workspace.KindLocal, workspace.KindContainer, workspace.KindRemote}
+
+// Serve is the serve command: it parses its flags and serves the directory
+// over standard input and output until the client hangs up or ctx ends. It
+// returns the exit status: 0 for success, 1 for a failure to serve and 2
+// for a usage error.
+func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
+	name := o.name() + " serve"
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(std.Err)
+	dir := fs.String("dir", ".", "the directory the tools act in")
+	processes := fs.Bool("processes", false, "serve the process methods, so that a client may start a process")
+	maxRead := fs.Int64("max-read", 0, "the most bytes of a file that read scans, edit rewrites and bash's analyzer reads (0 is the tools' default); a call's output is bounded separately")
+	placeFile := fs.String("place", "", "a JSON file of the made part of the place statement (the place's isolation, network, files, secrets, limits and made notes or ecosystems); the server serves it, and a made part that is not valid is refused")
+	placeJSON := fs.String("place-json", "", "the made part of the place statement, as inline JSON, checked as --place's file is; not with --place")
+	observe := fs.Bool("observe", false, "add the place's declared ecosystems (for a local directory) and the toolchains on its path to the statement the server serves")
+	kind := fs.String("kind", workspace.KindLocal, "the workspace's kind as the session records it: "+strings.Join(kinds, ", "))
+	ref := fs.String("ref", "", "the workspace's ref as the session records it: with --kind container the digest of the container's image (sha256:<64 hex>), required; with --kind remote the default is this machine's host name; refused with --kind local, which has none")
+	host := fs.String("host", "", "the machine the workspace is on, as the session records it: a host name or ssh alias, never user@, since it lands in session files a program may publish; the default for --kind local is this machine's host name, and for another kind none")
+	instance := fs.String("instance", "", "the file system's instance as the session records it: a container's ID, set when a restart gives a new file system")
+	project := fs.String("project", "", "the project's identity where --ref is not it, such as a box's name beside its image's digest; the default is the ref")
+	serversFile := fs.String("servers", "", "a JSON file declaring MCP servers a client may start, each run in --dir ({\"servers\":[{\"name\",\"description\",\"command\",\"args\",\"env\"}]}); needs --processes; outside --dir, owned by this user and writable by no other; each command an absolute path or a bare name, of a program outside --dir; no secrets, since the client can run commands here")
+	var passEnv []string
+	fs.Func("pass-env", "a variable to pass to the tools' processes although it looks like a credential (repeat for each); it reaches every command the model runs, so it is for what is not secret", func(v string) error {
+		if v == "" || strings.ContainsFunc(v, func(r rune) bool { return r == '=' || r == ',' || unicode.IsSpace(r) }) {
+			return errors.New("not a variable name")
+		}
+		passEnv = append(passEnv, v)
+		return nil
+	})
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(std.Err, "%s: unexpected argument %q\n", name, fs.Arg(0))
+		return 2
+	}
+	if *maxRead < 0 {
+		fmt.Fprintf(std.Err, "%s: --max-read %d is negative\n", name, *maxRead)
+		return 2
+	}
+	if !slices.Contains(kinds, *kind) {
+		fmt.Fprintf(std.Err, "%s: --kind %q: want one of %s\n", name, *kind, strings.Join(kinds, ", "))
+		return 2
+	}
+	for _, f := range []struct{ flag, value string }{{"--ref", *ref}, {"--instance", *instance}, {"--project", *project}} {
+		if hasControl(f.value) {
+			fmt.Fprintf(std.Err, "%s: %s %q: want no control character, since it lands in session files a program may publish\n", name, f.flag, f.value)
+			return 2
+		}
+	}
+	if *kind == workspace.KindLocal && *ref != "" {
+		fmt.Fprintf(std.Err, "%s: --ref %q: a local workspace has no ref; --ref goes with --kind container or remote\n", name, *ref)
+		return 2
+	}
+	if *kind == workspace.KindContainer && !imageDigest.MatchString(*ref) {
+		// A container's ref is its image's digest, and the container and
+		// the machine are never in it.
+		got := "none"
+		if *ref != "" {
+			got = fmt.Sprintf("%q", *ref)
+		}
+		fmt.Fprintf(std.Err, "%s: --kind container needs --ref, the digest of the container's image (sha256:<64 hex>, as docker inspect -f '{{.Image}}' <container> prints it), not %s; the container's ID goes in --instance, and a name that outlives the container in --project\n", name, got)
+		return 2
+	}
+	if hasControl(*host) || strings.ContainsFunc(*host, func(r rune) bool { return r == '@' || unicode.IsSpace(r) }) {
+		fmt.Fprintf(std.Err, "%s: --host %q: want a host name or ssh alias, with no @, white space or control character, since it lands in session files a program may publish\n", name, *host)
+		return 2
+	}
+	if *kind == workspace.KindRemote && *ref == "" {
+		if h, err := os.Hostname(); err == nil {
+			*ref = h
+		}
+	}
+	if *placeFile != "" && *placeJSON != "" {
+		fmt.Fprintf(std.Err, "%s: --place and --place-json both give the made part; give one\n", name)
+		return 2
+	}
+	var made *workspace.Place
+	if *placeJSON != "" {
+		p, err := parsePlace([]byte(*placeJSON))
+		if err != nil {
+			fmt.Fprintf(std.Err, "%s: --place-json: %v\n", name, err)
+			return 2
+		}
+		made = p
+	}
+	if *placeFile != "" {
+		if in, err := within(*placeFile, *dir); err != nil || in {
+			if err == nil {
+				err = errors.New("the made part must be outside the served directory, where the tools cannot rewrite it")
+			}
+			fmt.Fprintf(std.Err, "%s: --place %s: %v\n", name, *placeFile, err)
+			return 2
+		}
+		p, err := loadPlace(*placeFile)
+		if err != nil {
+			fmt.Fprintf(std.Err, "%s: --place %s: %v\n", name, *placeFile, err)
+			return 2
+		}
+		made = p
+	}
+	// One environment for the tools' processes and for looking up the declared
+	// servers' commands.
+	env := tools.DefaultEnv(passEnv)
+	var servers []handshake.DeclaredServer
+	var programs []string
+	if *serversFile != "" {
+		if !*processes {
+			fmt.Fprintf(std.Err, "%s: --servers needs --processes, through which a client starts a server\n", name)
+			return 2
+		}
+		s, err := loadServers(*serversFile, *dir)
+		if err == nil {
+			programs, err = resolveCommands(s, env, *dir)
+		}
+		if err != nil {
+			fmt.Fprintf(std.Err, "%s: --servers %s: %v\n", name, *serversFile, err)
+			return 2
+		}
+		servers = s
+	}
+	// The same framing as sdk.StdioTransport, over the streams given. Its
+	// writer is not closed with the connection, so standard output stays
+	// open for the process's end.
+	t := &sdk.IOTransport{Reader: io.NopCloser(std.In), Writer: nopCloser{std.Out}}
+	if err := serveDir(ctx, t, *dir, o, serveOptions{
+		processes: *processes, maxRead: *maxRead, place: made, observe: *observe, env: env,
+		kind: *kind, ref: *ref, host: *host, instance: *instance, project: *project,
+		servers: servers, programs: programs,
+	}); err != nil {
+		fmt.Fprintf(std.Err, "%s: %v\n", o.name(), err)
+		return 1
+	}
+	return 0
+}
+
+// serveOptions are serve's flags that the server takes.
+type serveOptions struct {
+	processes bool
+	maxRead   int64
+	place     *workspace.Place // the made part of the place statement; nil is none
+	observe   bool
+	env       []string // what the tools' processes start with
+	// What the session records of the workspace.
+	kind, ref, host, instance, project string
+	servers                            []handshake.DeclaredServer // nil is no declaration
+	programs                           []string                   // what each server's command names
+}
+
+// hasControl reports whether v holds a control character, which nothing a
+// session records of the workspace may.
+func hasControl(v string) bool { return strings.ContainsFunc(v, unicode.IsControl) }
+
+// descriptor is what the session records of the served workspace, whose own
+// descriptor is local. A local one keeps the machine's host name where --host
+// names none; another kind has only what the flags say.
+func (so serveOptions) descriptor(local workspace.Descriptor) workspace.Descriptor {
+	d := workspace.Descriptor{Kind: so.kind, Ref: so.ref, Host: so.host, Instance: so.instance, Root: local.Root}
+	if d.Kind == workspace.KindLocal && d.Host == "" {
+		d.Host = local.Host
+	}
+	return d
+}
+
+// within reports whether the file at path lies in dir, either as the path is
+// written (made absolute and clean) or as both resolve: the served directory's
+// tools could rewrite a made part there for the next start. So a link inside dir
+// to a file outside it is within, as a link outside dir to a file inside it is.
+func within(path, dir string) (bool, error) {
+	pa, err := filepath.Abs(path)
+	if err != nil {
+		return false, err
+	}
+	da, err := filepath.Abs(dir)
+	if err != nil {
+		return false, err
+	}
+	if lies(pa, da) {
+		return true, nil
+	}
+	f, err := resolve(path)
+	if err != nil {
+		return false, err
+	}
+	d, err := resolve(dir)
+	if err != nil {
+		return false, err
+	}
+	return lies(f, d), nil
+}
+
+// lies reports whether the clean absolute path p is d or lies under it.
+func lies(p, d string) bool {
+	return p == d || strings.HasPrefix(p, strings.TrimSuffix(d, string(filepath.Separator))+string(filepath.Separator))
+}
+
+// resolve is path made absolute with its links resolved.
+func resolve(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+// loadPlace reads the made part of a place statement from the JSON file at
+// path, as parsePlace takes it.
+func loadPlace(path string) (*workspace.Place, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return parsePlace(b)
+}
+
+// parsePlace is b, the JSON of the made part of a place statement. It is
+// refused unless it is valid (workspace.Place.Validate) and passes
+// place.CheckMade: every member and list item in it is made, since an observed
+// or declared item is the place's own word, which the server finds for itself
+// with --observe, so a made part that carries one is a mistake in the file.
+// Members the statement's type does not know are ignored, as RFC 0001 §13 has a
+// reader do.
+func parsePlace(b []byte) (*workspace.Place, error) {
+	var p workspace.Place
+	if err := json.Unmarshal(b, &p); err != nil {
+		return nil, fmt.Errorf("not a place statement: %w", err)
+	}
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	if err := place.CheckMade(p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// serveDir serves dir's tool sets over t until the client hangs up or ctx
+// ends. When ctx ends, the server stops reading t, so the calls it is running
+// are cancelled, and the processes the server started are ended first, as
+// offer.ServeOptions.Done asks.
+func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so serveOptions) error {
+	local, err := workspace.NewLocal(dir, so.env)
+	if err != nil {
+		return err
+	}
+	var (
+		ws     workspace.Workspace = local
+		digest string
+	)
+	if so.servers != nil {
+		declared, err := declare(local, so.servers, so.programs)
+		if err != nil {
+			return errors.Join(err, local.Close())
+		}
+		ws, digest = declared, handshake.ServersDigest(so.servers)
+	}
+	files := tools.NewFiles(ws)
+	sets, err := o.sets(ws, files)
+	if err != nil {
+		return errors.Join(err, ws.Close())
+	}
+	env := toolset.Env{Workspace: ws, Files: files, MaxReadBytes: so.maxRead}
+	srv, err := offer.NewServer(offer.ServeOptions{
+		Name:         defaultName,
+		Version:      o.version(),
+		Descriptor:   so.descriptor(ws.Descriptor()),
+		Project:      so.project,
+		Done:         ctx.Done(),
+		MaxReadBytes: so.maxRead,
+		Processes:    so.processes,
+		Place:        so.place,
+		Observe:      so.observe,
+
+		ServersDigest: digest,
+	}, env, sets...)
+	if err != nil {
+		return errors.Join(err, ws.Close())
+	}
+	return errors.Join(srv.Run(ctx, t), srv.Close(), ws.Close())
+}

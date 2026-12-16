@@ -1,6 +1,6 @@
 //go:build docker
 
-package main
+package command
 
 // A real-docker run of workspace-mcp box: the box makes a clone place over a
 // git repository, a write and a commit land in it, and return carries the
@@ -53,7 +53,7 @@ func TestDockerBox(t *testing.T) {
 	root := t.TempDir()
 	bin := filepath.Join(root, "workspace-mcp")
 	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/workspace-mcp")
-	build.Dir = "../.." // the module root
+	build.Dir = ".." // the module root
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build workspace-mcp: %v\n%s", err, out)
@@ -184,7 +184,7 @@ func TestDockerBoxFetch(t *testing.T) {
 	root := t.TempDir()
 	bin := filepath.Join(root, "workspace-mcp")
 	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/workspace-mcp")
-	build.Dir = "../.." // the module root
+	build.Dir = ".." // the module root
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build workspace-mcp: %v\n%s", err, out)
@@ -198,7 +198,7 @@ func TestDockerBoxFetch(t *testing.T) {
 	}
 	files := map[string]string{
 		"go.mod":  "module example.com/fetchtest\n\ngo 1.21\n\nrequire rsc.io/quote v1.5.2\n",
-		"main.go": "package main\n\nimport (\n\t\"fmt\"\n\n\t\"rsc.io/quote\"\n)\n\nfunc main() {\n\tfmt.Println(quote.Hello())\n}\n",
+		"main.go": "package command\n\nimport (\n\t\"fmt\"\n\n\t\"rsc.io/quote\"\n)\n\nfunc main() {\n\tfmt.Println(quote.Hello())\n}\n",
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644); err != nil {

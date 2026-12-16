@@ -1,4 +1,4 @@
-package main
+package command
 
 import (
 	"bytes"
@@ -104,8 +104,8 @@ func TestServeRefusesAPlaceFileThatIsNotValid(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			code := serve(context.Background(), []string{"--dir", t.TempDir(), "--place", writePlace(t, tt.body)},
-				strings.NewReader(""), &bytes.Buffer{}, &stderr)
+			code := Serve(context.Background(), []string{"--dir", t.TempDir(), "--place", writePlace(t, tt.body)},
+				Stdio{In: strings.NewReader(""), Out: &bytes.Buffer{}, Err: &stderr}, Options{})
 			if code != tt.wantCode {
 				t.Errorf("serve = %d, want %d (stderr %q)", code, tt.wantCode, stderr.String())
 			}
@@ -148,7 +148,7 @@ func TestServeRefusesAPlaceFileInsideTheServedDirectory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			code := serve(context.Background(), []string{"--dir", dir, "--place", tc.place}, strings.NewReader(""), &bytes.Buffer{}, &stderr)
+			code := Serve(context.Background(), []string{"--dir", dir, "--place", tc.place}, Stdio{In: strings.NewReader(""), Out: &bytes.Buffer{}, Err: &stderr}, Options{})
 			if code != tc.want {
 				t.Fatalf("serve = %d, want %d (stderr %q)", code, tc.want, stderr.String())
 			}

@@ -21,9 +21,9 @@ until it is switched to this one.
   (`github.com/modelcontextprotocol/go-sdk`) and the standard library.
   `agentturn` is required directly, by `internal/bind`'s binding of sets to
   agenttool tools, which `connect` and `offer` share, and comes in through
-  `agentpolicy` too. `cmd/workspace-mcp` also imports agentworkspace's
+  `agentpolicy` too. `command` also imports agentworkspace's
   `checkout`, `container` and `ecosystem` (the box command's docker maker,
-  its egress proxy and the ecosystems it detects). The SDK's own
+  its egress proxy and the ecosystems it detects), and `box`. The SDK's own
   requirements (`google/jsonschema-go`, `segmentio/asm` and
   `segmentio/encoding`, `yosida95/uritemplate/v3`, and the
   `golang.org/x` modules `oauth2`, `sync`, `sys/cpu` and `time`) are
@@ -56,7 +56,8 @@ until it is switched to this one.
   `tools` never imports it.
 - `handshake`: the capability a server offers at initialize and a client
   asks (`Key`, `Version`, `OldKey`, `Offering`, `Asked`, and their
-  helpers). It imports the standard library and agentworkspace's
+  helpers), and the digest of the servers a workspace declares
+  (`DeclaredServer`, `ServersDigest`). It imports the standard library and agentworkspace's
   `mcpworkspace/wire` only, and its test pins that, so a relay can name
   it without a server or a client.
 - `connect`: the client of an offering, and its in-process form: `Connect`,
@@ -92,12 +93,18 @@ until it is switched to this one.
 - `bundle`: the standard tools but `background` as a toolbundle `Bundle`
   named `workspace-mcp`, run one call per process in the current
   directory. Nothing in it is pre-approved; keep it so.
+- `command`: the command as a package, for a program that offers it under
+  a name of its own (`Main`, `Serve`, `Box`, with its name, version, tool
+  sets and the words that reach it, in `Options`): `serve`, which serves a
+  directory's sets over MCP on standard input and output, with the MCP
+  servers `--servers` declares, and `box`, which
+  serves package `box` the same way from a JSON config, with its hidden
+  `box egress`, the place's egress proxy, and `box export-skill`. Linking
+  it brings in `box` and agentworkspace's `checkout` and `container`, the
+  docker code. It imports neither `bundle` nor `toolbundle`.
 - `cmd/workspace-mcp`: the command, through `toolbundle.Main` over `bundle`:
-  each tool as a subcommand, `export-skill`, `facts`, `schema`, `help`,
-  `version`, and `serve`, which serves a directory's standard set over MCP
-  on standard input and output; and `box`, which serves package `box` over
-  standard input and output from a JSON config, with its hidden
-  `box egress`, the place's egress proxy.
+  each tool as a subcommand, `export-skill`, `facts`, `schema`, `help` and
+  `version`, with `command`'s `serve` and `box` beside them.
 
 ## Conventions
 

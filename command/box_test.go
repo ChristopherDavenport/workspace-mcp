@@ -1,4 +1,4 @@
-package main
+package command
 
 import (
 	"bytes"
@@ -13,6 +13,8 @@ import (
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
+
+	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
 // writeFile writes body to name in dir and returns the path.
@@ -34,6 +36,16 @@ func testMaker(t *testing.T) *checkout.DockerMaker {
 		t.Fatal(err)
 	}
 	return m
+}
+
+// standardSets are the sets workspace-mcp's box relays.
+func standardSets(t *testing.T) []toolset.Builder {
+	t.Helper()
+	sets, err := Options{}.sets(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sets
 }
 
 // TestLoadBoxConfigReadsEveryField: a config with each field set reads back
@@ -140,10 +152,7 @@ func TestBoxOptionsRequestAndAllow(t *testing.T) {
 			cfg := boxConfig{Image: "example/img:1"}
 			cfg.Limits.CPUs, cfg.Limits.MemoryBytes, cfg.Limits.PIDs = 2, 2048, 32
 			cfg.Allow.RW, cfg.Allow.Persistent = tc.cfgRW, tc.cfgPers
-			opts, err := boxOptions(cfg, boxFlags{dir: dir, allowRW: tc.flagRW, allowPersistent: tc.flagPer}, m, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			opts := Options{}.boxOptions(cfg, boxFlags{dir: dir, allowRW: tc.flagRW, allowPersistent: tc.flagPer}, m, nil, nil, standardSets(t))
 			if !filepath.IsAbs(opts.Request.Location) || opts.Request.Location != dir {
 				t.Errorf("location %q, want %q", opts.Request.Location, dir)
 			}
@@ -176,10 +185,7 @@ func TestBoxOfferArgv(t *testing.T) {
 		{"with max-read", 4096, []string{offeringPath, "serve", "--dir", "/work/repo", "--processes", "--observe", "--max-read", "4096"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts, err := boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir(), maxRead: tc.maxRead}, testMaker(t), nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			opts := Options{}.boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir(), maxRead: tc.maxRead}, testMaker(t), nil, nil, standardSets(t))
 			if got := opts.Offer(made); !slices.Equal(got, tc.want) {
 				t.Errorf("offer argv %q, want %q", got, tc.want)
 			}
@@ -218,7 +224,7 @@ func TestBoxCommandArgumentsAndExitStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			code := serveBox(context.Background(), tc.args, strings.NewReader(""), io.Discard, &stderr)
+			code := Box(context.Background(), tc.args, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{})
 			if code != tc.code {
 				t.Errorf("exit %d, want %d (stderr %q)", code, tc.code, stderr.String())
 			}
@@ -229,20 +235,13 @@ func TestBoxCommandArgumentsAndExitStatus(t *testing.T) {
 	}
 }
 
-// TestBoxCommandIsNamedBox: the bundle's command that serves a box is named box.
-func TestBoxCommandIsNamedBox(t *testing.T) {
-	if got := boxCommand().Name; got != "box" {
-		t.Errorf("command named %q, want box", got)
-	}
-}
-
 // TestBoxExportSkill: box export-skill DIR writes the skill to
 // DIR/workspace-mcp-box/SKILL.md, whose front matter names it; a DIR that does
 // not exist, a missing DIR argument and a file given as DIR exit 2.
 func TestBoxExportSkill(t *testing.T) {
 	dir := t.TempDir()
 	var stderr bytes.Buffer
-	if code := serveBox(context.Background(), []string{"export-skill", dir}, strings.NewReader(""), io.Discard, &stderr); code != 0 {
+	if code := Box(context.Background(), []string{"export-skill", dir}, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{}); code != 0 {
 		t.Fatalf("export-skill exit %d: %q", code, stderr.String())
 	}
 	path := filepath.Join(dir, "workspace-mcp-box", "SKILL.md")
@@ -274,7 +273,7 @@ func TestBoxExportSkill(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			if code := serveBox(context.Background(), tc.args, strings.NewReader(""), io.Discard, &stderr); code != 2 {
+			if code := Box(context.Background(), tc.args, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{}); code != 2 {
 				t.Errorf("exit %d, want 2 (stderr %q)", code, stderr.String())
 			}
 		})
@@ -313,7 +312,7 @@ func TestBoxPlan(t *testing.T) {
 			cfg := boxConfig{Image: "i"}
 			cfg.Network.Internet, cfg.Network.Allow = tc.internet, tc.hosts
 			dir := map[string]string{"go": goDir, "empty": t.TempDir(), "missing": filepath.Join(t.TempDir(), "missing")}[tc.dir]
-			opts, nw, names, err := boxPlan(cfg, dir, self)
+			opts, nw, names, err := Options{}.boxPlan(cfg, dir, self)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("no error")
@@ -355,10 +354,7 @@ func TestBoxPlan(t *testing.T) {
 // place's network and the ecosystem names boxPlan gave.
 func TestBoxRequestNamesTheNetworkAndEcosystems(t *testing.T) {
 	nw := &workspace.PlaceNetwork{Mode: "allow", Hosts: []string{"a.example"}}
-	opts, err := boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, testMaker(t), nw, []string{"go"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	opts := Options{}.boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, testMaker(t), nw, []string{"go"}, standardSets(t))
 	if opts.Request.Network != nw || !slices.Equal(opts.Request.Ecosystems, []string{"go"}) {
 		t.Errorf("request network %+v ecosystems %q", opts.Request.Network, opts.Request.Ecosystems)
 	}
@@ -406,14 +402,11 @@ func TestBoxRequestIsCheckedAtStart(t *testing.T) {
 				dir = goDir
 			}
 			const self = "/usr/local/bin/workspace-mcp"
-			_, nw, names, err := boxPlan(tc.cfg, dir, self)
+			_, nw, names, err := Options{}.boxPlan(tc.cfg, dir, self)
 			if err != nil {
 				t.Fatal(err)
 			}
-			opts, err := boxOptions(tc.cfg, boxFlags{dir: dir}, testMaker(t), nw, names)
-			if err != nil {
-				t.Fatal(err)
-			}
+			opts := Options{}.boxOptions(tc.cfg, boxFlags{dir: dir}, testMaker(t), nw, names, standardSets(t))
 			err = checkRequest(opts.Request)
 			if tc.want == "" {
 				if err != nil {
@@ -442,7 +435,7 @@ func TestBoxEgressArgumentsAndExitStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			code := serveBox(context.Background(), tc.args, strings.NewReader(""), io.Discard, &stderr)
+			code := Box(context.Background(), tc.args, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{})
 			if code != 1 {
 				t.Errorf("exit %d, want 1 (stderr %q)", code, stderr.String())
 			}
