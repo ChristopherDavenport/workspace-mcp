@@ -243,7 +243,8 @@ platform, home, checksum program, cache and `PATH`) and then, in this order:
    temporary file, whose SHA-256 is checked before it is made executable and
    moved into place;
 3. uses the program of the same version on the remote's `PATH` (a development
-   build takes none);
+   build takes none). That program is run only here, when no copy can be made:
+   a second ssh command asks its version, within 30 s;
 4. refuses, saying the platform and what to install.
 
 The cache must be a directory of yours that no one else can write, and is made
