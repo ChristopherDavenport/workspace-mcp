@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
@@ -370,6 +371,21 @@ func boxEgress(ctx context.Context, args []string, stderr io.Writer, o Options) 
 	return 0
 }
 
+// endingReader is r, and closes ended at r's first error, its end among them.
+type endingReader struct {
+	r     io.Reader
+	once  sync.Once
+	ended chan struct{}
+}
+
+func (e *endingReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil {
+		e.once.Do(func() { close(e.ended) })
+	}
+	return n, err
+}
+
 // Box is the box command: it parses its flags, makes the docker maker
 // and serves the box over standard input and output until the client hangs up
 // or ctx ends. It returns the exit status: 0 for success, 1 for a failure to
@@ -450,7 +466,7 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 			fmt.Fprintf(stderr, "%s: %v\n", name, err)
 			return 2
 		}
-		// Closed below once the server is; this covers a failure on the way.
+		// Closed below before the server is; this covers a failure on the way.
 		defer units.Close()
 	}
 	plan, nw, names, err := o.boxPlan(cfg, abs, self)
@@ -516,7 +532,8 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	}()
 	// The same framing as sdk.StdioTransport, over the streams given, as serve
 	// uses. Its writer is not closed with the connection.
-	t := &sdk.IOTransport{Reader: io.NopCloser(std.In), Writer: nopCloser{std.Out}}
+	input := &endingReader{r: std.In, ended: make(chan struct{})}
+	t := &sdk.IOTransport{Reader: io.NopCloser(input), Writer: nopCloser{std.Out}}
 	ss, err := srv.Connect(ctx, t)
 	if err != nil {
 		// The sweep writes to stderr too, so it has stopped before this does.
@@ -525,25 +542,34 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		fmt.Fprintf(stderr, "%s: %v\n", name, errors.Join(err, srv.Close()))
 		return 1
 	}
-	// The session's end, or the context's: either way Close ends the session
-	// that is still open, and waits until its place is settled.
+	// The input's end, the session's or the context's. A session does not end
+	// while a request is in flight, and nothing cancels the request until it
+	// has, so what a request may wait in is ended here first: the sweep, which
+	// refuses a make that waits for it, and the units, whose Close cancels
+	// their starters' docker commands.
 	ended := make(chan struct{})
 	go func() {
 		_ = ss.Wait()
 		close(ended)
 	}()
 	select {
+	case <-input.ended:
 	case <-ended:
 	case <-ctx.Done():
 	}
-	// A make that waits for the sweep is refused, so Close does not wait for
-	// the sweep's end.
 	stopSweep()
-	err = srv.Close()
+	var unitsErr error
 	if units != nil {
-		// After the server: its sessions' processes are of the units.
-		err = errors.Join(err, units.Close())
+		unitsErr = units.Close()
 	}
+	// The other requests are answered before Close, unless the context ended.
+	select {
+	case <-ended:
+	case <-ctx.Done():
+	}
+	// Close ends the session that is still open, and waits until its place is
+	// settled.
+	err = errors.Join(unitsErr, srv.Close())
 	<-swept
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)

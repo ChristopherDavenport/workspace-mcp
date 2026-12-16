@@ -19,6 +19,8 @@ import (
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/connect"
 )
 
 // fakeDocker is a container.EnvDocker with no docker: it records every command
@@ -92,14 +94,30 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 
 // runningBox is a box served over pipes to a client that has initialized.
 type runningBox struct {
-	session *sdk.ClientSession
+	session *sdk.ClientSession // set by startBox
+	in      *io.PipeWriter     // the box's standard input
+	cancel  context.CancelFunc // ends the box's context, as a signal does
 	stderr  *lockedBuffer
 	code    chan int
 }
 
-// startBox runs Box with a config in root's state and lock directories, plus
-// the config's members more, over a docker that is f.
+// startBox is serveBox with a client that has initialized.
 func startBox(t *testing.T, root, more string, f *fakeDocker) *runningBox {
+	t.Helper()
+	b, transport := serveBox(t, root, more, f)
+	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
+	session, err := client.Connect(context.Background(), transport, nil)
+	if err != nil {
+		t.Fatalf("initialize: %v\nstderr: %s", err, b.stderr)
+	}
+	b.session = session
+	return b
+}
+
+// serveBox runs Box with a config in root's state and lock directories, plus
+// the config's members more, over a docker that is f. It returns the client's
+// transport to it.
+func serveBox(t *testing.T, root, more string, f *fakeDocker) (*runningBox, sdk.Transport) {
 	t.Helper()
 	cfg := writeFile(t, t.TempDir(), "box.json", fmt.Sprintf(`{"image": "i", "state_dir": %q, "lock_dir": %q%s}`,
 		filepath.Join(root, "state"), filepath.Join(root, "lock"), more))
@@ -108,30 +126,31 @@ func startBox(t *testing.T, root, more string, f *fakeDocker) *runningBox {
 	outR, outW := io.Pipe()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
-	b := &runningBox{stderr: &lockedBuffer{}, code: make(chan int, 1)}
+	b := &runningBox{in: inW, cancel: cancel, stderr: &lockedBuffer{}, code: make(chan int, 1)}
 	go func() {
 		b.code <- Box(ctx, []string{"--config", cfg, "--dir", dir}, Stdio{In: inR, Out: outW, Err: b.stderr}, Options{docker: f})
 		outW.Close()
 	}()
-	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &sdk.IOTransport{Reader: outR, Writer: inW}, nil)
-	if err != nil {
-		t.Fatalf("initialize: %v\nstderr: %s", err, b.stderr)
-	}
-	b.session = session
 	t.Cleanup(func() { inW.Close() })
-	return b
+	return b, &sdk.IOTransport{Reader: outR, Writer: inW}
 }
 
-// end hangs the client up and returns Box's exit status, which must come soon.
+// end ends the box's input, as a client that hangs up does, and returns Box's
+// exit status, which must come soon.
 func (b *runningBox) end(t *testing.T) int {
 	t.Helper()
-	go b.session.Close()
+	b.in.Close()
+	return b.wait(t)
+}
+
+// wait returns Box's exit status, which must come soon.
+func (b *runningBox) wait(t *testing.T) int {
+	t.Helper()
 	select {
 	case code := <-b.code:
 		return code
 	case <-time.After(20 * time.Second):
-		t.Fatalf("Box did not return after its input ended\nstderr: %s", b.stderr)
+		t.Fatalf("Box did not return\nstderr: %s", b.stderr)
 		return -1
 	}
 }
@@ -290,6 +309,65 @@ func TestBoxDoesNotWaitForTheSweep(t *testing.T) {
 	want := "workspace-mcp box: sweep: cut short (context canceled); the next start sweeps again\n"
 	if got := b.stderr.String(); got != want {
 		t.Errorf("standard error %q, want %q", got, want)
+	}
+}
+
+// TestBoxEndsWhileAUnitStarts: a docker command that does not answer in a
+// unit's start is cancelled when the box's input ends, or its context, and Box
+// returns.
+func TestBoxEndsWhileAUnitStarts(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("running as root, which a unit refuses")
+	}
+	for _, tc := range []struct {
+		name string
+		end  func(*runningBox)
+	}{
+		{"the input ends", func(b *runningBox) { b.in.Close() }},
+		{"the context ends", func(b *runningBox) { b.cancel() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			creating := make(chan struct{})
+			var once sync.Once
+			f := &fakeDocker{handle: func(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error) {
+				switch args[0] {
+				case "context":
+					fmt.Fprintln(stdout, "unix:///var/run/docker.sock")
+				case "image":
+					if slices.Contains(args, "{{.Id}}") {
+						fmt.Fprintln(stdout, "sha256:"+strings.Repeat("a", 64))
+					} else {
+						fmt.Fprintln(stdout, "[]")
+					}
+				case "create":
+					once.Do(func() { close(creating) })
+					<-ctx.Done()
+					return -1, ctx.Err()
+				case "rm":
+					io.WriteString(stderr, "Error response from daemon: No such container\n")
+					return 1, nil
+				}
+				return 0, nil
+			}}
+			b, transport := serveBox(t, t.TempDir(), `, "servers": [{"name": "slow", "image": "i", "command": ["serve"]}]`, f)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			r, err := connect.Connect(ctx, transport, connect.ConnectOptions{Name: "test", Version: "1"})
+			if err != nil {
+				t.Fatalf("connect: %v\nstderr: %s", err, b.stderr)
+			}
+			t.Cleanup(func() { r.Close() })
+			go r.StartServer(ctx, "slow", nil)
+			select {
+			case <-creating:
+			case <-ctx.Done():
+				t.Fatalf("no docker create: %q\nstderr: %s", f.recorded(), b.stderr)
+			}
+			tc.end(b)
+			if code := b.wait(t); code != 0 {
+				t.Errorf("exit %d\nstderr: %s", code, b.stderr)
+			}
+		})
 	}
 }
 

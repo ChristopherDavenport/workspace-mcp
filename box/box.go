@@ -60,7 +60,13 @@ type Options struct {
 	// session that started them. Their statements are served as resources and
 	// their declaration's digest is said in the offering. nil offers no
 	// servers, and the server methods are not registered. NewServer lists
-	// them once. The caller closes Units after Server.Close.
+	// them once. The caller closes Units, before Server.Close or beside it, not
+	// after: a session's close waits for its requests, a unit's start among
+	// them, and a start whose docker command does not answer returns only when
+	// Units' Close cancels it. For the same reason a session does not end when
+	// its client hangs up while such a start is in flight, so a caller that
+	// sees the hang-up closes Units then. The box itself closes only the
+	// processes a session started, at the session's end.
 	Units Units
 	// ReturnTimeout bounds the return of a session's place at the session's
 	// end. Zero is ten minutes.

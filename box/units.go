@@ -12,7 +12,7 @@ import (
 // statement and no tie to the place: package unit's Set is one. The box lists
 // them and starts them for a session through the offering's server methods,
 // before a place is made as after it. The box does not close Units: the caller
-// does, after Server.Close.
+// does, before Server.Close or beside it (see Options.Units).
 type Units interface {
 	workspace.ServerProvider
 	// Place is the place statement of the server called name, and false when
