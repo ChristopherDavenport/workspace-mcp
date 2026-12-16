@@ -278,7 +278,10 @@ self, err := os.Executable()
 dial := connect.SSH(target, connect.Provision{
 	File: self, Name: "dax", Version: version, Prefix: []string{"workspace-mcp"},
 }, connect.SSHOptions{Log: log})
-remote, err := connect.Dial(ctx, dial, connect.ConnectOptions{Name: "dax", Version: version})
+remote, err := connect.Dial(ctx, dial, connect.ConnectOptions{
+	Name: "dax", Version: version,
+	RedialTimeout: 5 * time.Minute, // a reconnection may copy the program again
+})
 ```
 
 The URL is `ssh://[user@]host[:port]/path`. `/~/` is the remote's home. The
