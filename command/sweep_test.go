@@ -5,6 +5,7 @@ package command
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
@@ -238,37 +238,40 @@ func TestBoxSweepsDeadUnitContainersAtStart(t *testing.T) {
 	}
 }
 
-// TestBoxSweepsPlacesAtStart: a box runs its maker's sweep at start and says
-// what it did with each place a person should know of, a line each.
-func TestBoxSweepsPlacesAtStart(t *testing.T) {
+// TestBoxLeavesPlacesToTheSweepTool: a box's sweep at start does not sweep the
+// maker's places. A client's call of the sweep tool finds what a dead make
+// left, still there, and removes it.
+func TestBoxLeavesPlacesToTheSweepTool(t *testing.T) {
 	root := t.TempDir()
 	lockDirOf(t, root)
-	state := filepath.Join(root, "state")
-	// A place whose Make stopped before its manifest, and one whose manifest
-	// cannot be read.
-	for _, id := range []string{"0123456789ab", "ba9876543210"} {
-		if err := os.MkdirAll(filepath.Join(state, id), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, filepath.Join(state, id), "lock", "")
+	// A place whose Make stopped before its manifest.
+	place := filepath.Join(root, "state", "0123456789ab")
+	if err := os.MkdirAll(place, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(state, "ba9876543210"), "manifest.json", "{")
-	b := startBox(t, root, "", &fakeDocker{})
-	wants := []string{
-		"workspace-mcp box: sweep: the place 0123456789ab was never finished being made, and was removed\n",
-		"workspace-mcp box: sweep: the place ba9876543210 could not be settled: ",
+	writeFile(t, place, "lock", "")
+	f := &fakeDocker{}
+	b := startBox(t, root, "", f)
+	waitFor(t, "docker command of the sweep", func() bool { return len(f.recorded()) > 0 })
+	res, err := b.session.CallTool(context.Background(), &sdk.CallToolParams{Name: "sweep", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatalf("sweep: %v\nstderr: %s", err, b.stderr)
 	}
-	for _, want := range wants {
-		waitFor(t, "line "+want, func() bool { return strings.Contains(b.stderr.String(), want) })
+	answer, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError || !strings.Contains(string(answer), "0123456789ab") {
+		t.Errorf("the sweep tool did not find the place: %s\nstderr: %s", answer, b.stderr)
 	}
 	if code := b.end(t); code != 0 {
 		t.Errorf("exit %d\nstderr: %s", code, b.stderr)
 	}
-	if _, err := os.Stat(filepath.Join(state, "0123456789ab")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the unmade place is still there: %v", err)
+	if _, err := os.Stat(place); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the unmade place is still there after the sweep tool: %v", err)
 	}
-	if n := strings.Count(b.stderr.String(), "\n"); n != 2 {
-		t.Errorf("%d lines, want one a place:\n%s", n, b.stderr)
+	if got := b.stderr.String(); strings.Contains(got, "the place") {
+		t.Errorf("the box's sweep at start spoke of a place: %q", got)
 	}
 }
 
@@ -366,96 +369,6 @@ func TestBoxEndsWhileAUnitStarts(t *testing.T) {
 			tc.end(b)
 			if code := b.wait(t); code != 0 {
 				t.Errorf("exit %d\nstderr: %s", code, b.stderr)
-			}
-		})
-	}
-}
-
-// makerFunc is a maker whose Make is the function.
-type makerFunc struct {
-	workspace.Maker
-	make func() (workspace.Made, error)
-}
-
-func (m makerFunc) Make(context.Context, workspace.MakeRequest) (workspace.Made, error) {
-	return m.make()
-}
-
-// TestMakeWaitsForTheSweep: a make and a look for the persistent place wait
-// for the sweep's end; one whose context ends, or whose box is ending, is
-// refused and makes nothing.
-func TestMakeWaitsForTheSweep(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		act  func(swept, ending chan struct{}, cancel context.CancelFunc)
-		err  string // "" means the maker is asked
-	}{
-		{"the sweep ends", func(swept, _ chan struct{}, _ context.CancelFunc) { close(swept) }, ""},
-		{"the call is cancelled", func(_, _ chan struct{}, cancel context.CancelFunc) { cancel() }, "context canceled"},
-		{"the box ends", func(_, ending chan struct{}, _ context.CancelFunc) { close(ending) }, "the box is ending"},
-		{"the box ends the sweep", func(swept, ending chan struct{}, _ context.CancelFunc) { close(ending); close(swept) }, "the box is ending"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			swept, ending := make(chan struct{}), make(chan struct{})
-			var mu sync.Mutex
-			asked := 0
-			ask := func() (workspace.Made, error) {
-				mu.Lock()
-				defer mu.Unlock()
-				asked++
-				return workspace.Made{}, nil
-			}
-			gate := afterSweep{Maker: makerFunc{make: ask}, swept: swept, ending: ending,
-				persistent: func(context.Context, string) (workspace.Made, bool, error) {
-					m, err := ask()
-					return m, false, err
-				}}
-			done := make(chan error, 2)
-			go func() { _, err := gate.Make(ctx, workspace.MakeRequest{}); done <- err }()
-			go func() { _, _, err := gate.Persistent(ctx, "/x"); done <- err }()
-			select {
-			case err := <-done:
-				t.Fatalf("did not wait: %v", err)
-			case <-time.After(50 * time.Millisecond):
-			}
-			tc.act(swept, ending, cancel)
-			for range 2 {
-				err := <-done
-				if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
-					t.Errorf("error %v, want %q", err, tc.err)
-				}
-			}
-			if want := map[bool]int{true: 2, false: 0}[tc.err == ""]; asked != want {
-				t.Errorf("the maker was asked %d times, want %d", asked, want)
-			}
-		})
-	}
-}
-
-// TestSweptLine: what is said of each place a sweep lists.
-func TestSweptLine(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		s    workspace.Swept
-		want string
-	}{
-		{"kept", workspace.Swept{ID: "a", Action: "kept"}, ""},
-		{"busy", workspace.Swept{ID: "a", Action: "busy"}, ""},
-		{"unmade", workspace.Swept{ID: "a", Action: "unmade"}, "the place a was never finished being made, and was removed"},
-		{"returned", workspace.Swept{ID: "a", Action: "returned", Returned: &workspace.Returned{Repos: []workspace.ReturnedRepo{
-			{Path: ".", Branch: "workspace/a/main"},
-			{Path: "sub", Err: "refused", Bundle: "/s/b"},
-		}}, Err: "these did not land: sub"},
-			"the place a was recovered and returned: . is on branch workspace/a/main; sub has a bundle kept at /s/b; these did not land: sub"},
-		{"abandoned", workspace.Swept{ID: "a", Action: "abandoned", Returned: &workspace.Returned{Repos: []workspace.ReturnedRepo{{Path: ".", Clone: "/s/c"}}}},
-			"the place a had its abandon finished: . has its clone kept at /s/c"},
-		{"failed", workspace.Swept{ID: "a", Action: "failed", Err: "no docker"}, "the place a could not be settled: no docker"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := sweptLine(tc.s); got != tc.want {
-				t.Errorf("line %q, want %q", got, tc.want)
 			}
 		})
 	}

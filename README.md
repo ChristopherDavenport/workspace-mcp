@@ -181,7 +181,9 @@ the standard tools, relayed into the place. The place's statement is the
 resource `workspace:///place`.
 
 A session ends by returning its place, unless the place is persistent; a
-persistent place keeps running and is released. `workspace-mcp box
+persistent place keeps running and is released. The box does not sweep places
+when it starts: a client calls `sweep`, before `make`, to recover or remove
+what a crashed run left. `workspace-mcp box
 export-skill DIR` writes `DIR/workspace-mcp-box/SKILL.md`, the Agent Skill
 that teaches a client with no harness support to make, work and return.
 
@@ -236,6 +238,11 @@ it, and what it started ends with the session.
 Pull each unit's image before the box starts (`docker pull`): the box never
 does, and a unit whose image is missing fails at its start and may be started
 again once it is pulled.
+
+A box that is killed leaves its units' containers, egress proxies and networks.
+The next box of the same program and lock directory removes them when it
+starts, within two minutes and while it serves, so nothing waits for it; a
+running box's are left.
 
 A unit with `secrets`:
 

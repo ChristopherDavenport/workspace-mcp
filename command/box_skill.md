@@ -66,8 +66,9 @@ box); a start that fails for want of it may be tried again once it is.
 - A session that ends with neither has its place returned for it, unless
   the place is persistent. If a `return` or `abandon` failed, the session's
   end does not try again: the place is left for the next `sweep`, which
-  settles it only from a process that does not hold it (a long-lived server
-  does not; `workspace-mcp box` and dax sweep at start).
+  settles it only from a process that does not hold it. A long-lived
+  `workspace-mcp box` server's own does not, so call `sweep` again when the
+  server is next started.
 
 ## Configure
 

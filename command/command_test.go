@@ -147,7 +147,7 @@ func TestBoxExportSkillNamesTheProgram(t *testing.T) {
 				t.Errorf("command %q args %q, want %q %q", got.Command, got.Args, tc.command, want)
 			}
 			said := tc.command + " " + strings.Join(tc.args, " ")
-			for _, want := range []string{"through the " + said + " MCP server", "\n# " + said + "\n", "`" + said + "` and dax"} {
+			for _, want := range []string{"through the " + said + " MCP server", "\n# " + said + "\n", "`" + said + "` server"} {
 				if !strings.Contains(string(b), want) {
 					t.Errorf("the skill does not say %q", want)
 				}

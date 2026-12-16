@@ -4,7 +4,7 @@ package command
 // standard input and output. Each session the box serves makes one place over
 // the location, through agentworkspace's docker maker, and the place's own
 // serve is run in it, so the session's tools act in the place. At start it
-// sweeps what a box that died left behind (sweep.go).
+// removes what the units of a box that died left behind (sweep.go).
 //
 // The place's network is the config's network: off (the default, no route
 // out), allow (the hosts it names) or on (any host). An allow or on network
@@ -509,22 +509,19 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	if units != nil {
 		opts.Units = units
 	}
-	// The sweep runs while the box serves, so that initialize does not wait for
-	// it; a make does.
-	swept := make(chan struct{})
-	sweepCtx, stopSweep := context.WithCancel(ctx)
-	defer stopSweep()
-	gate := afterSweep{Maker: m, swept: swept, ending: sweepCtx.Done(), persistent: m.Persistent}
-	opts.Maker, opts.Persistent = gate, gate.Persistent
 	srv, err := box.NewServer(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}
-	// The box's end cuts the sweep short, and waits for it to have stopped.
+	// The units' sweep runs while the box serves, so that neither initialize
+	// nor a make waits for it. The box's end cuts it short, and waits for it to
+	// have stopped.
+	swept := make(chan struct{})
+	sweepCtx, stopSweep := context.WithCancel(ctx)
 	go func() {
 		defer close(swept)
-		o.sweepStart(sweepCtx, m, cfg.LockDir, stderr)
+		o.sweepStart(sweepCtx, cfg.LockDir, stderr)
 	}()
 	defer func() {
 		stopSweep()
@@ -544,9 +541,8 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	}
 	// The input's end, the session's or the context's. A session does not end
 	// while a request is in flight, and nothing cancels the request until it
-	// has, so what a request may wait in is ended here first: the sweep, which
-	// refuses a make that waits for it, and the units, whose Close cancels
-	// their starters' docker commands.
+	// has, so what a request may wait in is ended here first: the units, whose
+	// Close cancels their starters' docker commands.
 	ended := make(chan struct{})
 	go func() {
 		_ = ss.Wait()
