@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.5 - 2026-12-15
 
 - Added: the box's `make` answers `found`, true when it took the location's running persistent place rather than making one.
 - Added: `workspace-mcp box` takes `network` in its config: `internet` is `off` (the default, no route out), `allow` (the hosts in `allow`) or `on` (any public host, on ports 80 and 443), and a place with a network reaches out through an egress proxy; a bad host is refused at start. The box's ecosystems are the shipped ones and those the `--dir` project is, detected at start and named in each `make`; `fetch` brings their dependencies through the fetch proxy, which is always set.
