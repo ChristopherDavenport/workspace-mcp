@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -142,6 +143,42 @@ func TestBoxExportSkillNamesTheProgram(t *testing.T) {
 			want := append(slices.Clone(tc.args), "--config", "/path/box.json", "--dir", "/path/to/project")
 			if got.Command != tc.command || !slices.Equal(got.Args, want) {
 				t.Errorf("command %q args %q, want %q %q", got.Command, got.Args, tc.command, want)
+			}
+		})
+	}
+}
+
+// TestBoxAsksTheProgramForItsSets: box asks a program's Sets over its --dir,
+// for what the places' offering serves, and serves until the client's input
+// ends, making no place and running no docker.
+func TestBoxAsksTheProgramForItsSets(t *testing.T) {
+	dir, state := t.TempDir(), t.TempDir()
+	config := writeFile(t, state, "box.json", fmt.Sprintf(`{"image": "i", "state_dir": %q, "lock_dir": %q}`, state, state))
+	for _, tc := range []struct {
+		name   string
+		err    error // Sets' error
+		code   int
+		stderr string
+	}{
+		{"its sets", nil, 0, ""},
+		{"a failure", errors.New("no sets today"), 1, "dax workspace-mcp box: no sets today"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var root string
+			o := Options{Name: "dax workspace-mcp", Sets: func(ws workspace.Workspace, files *tools.Files) ([]toolset.Builder, error) {
+				root = ws.Root()
+				return []toolset.Builder{toolset.Standard()}, tc.err
+			}}
+			var stderr bytes.Buffer
+			code := Box(context.Background(), []string{"--config", config, "--dir", dir}, Stdio{In: strings.NewReader(""), Out: &bytes.Buffer{}, Err: &stderr}, o)
+			if code != tc.code {
+				t.Errorf("exit %d, want %d (stderr %q)", code, tc.code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.stderr) {
+				t.Errorf("stderr %q, want it to hold %q", stderr.String(), tc.stderr)
+			}
+			if root != dir {
+				t.Errorf("Sets asked over %q, want %q", root, dir)
 			}
 		})
 	}
