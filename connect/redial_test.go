@@ -584,6 +584,51 @@ func TestConcurrentRequestsShareOneRedial(t *testing.T) {
 	}
 }
 
+// One reconnection is bounded by ConnectOptions.RedialTimeout, and by
+// redialTimeout when that is zero.
+func TestARedialIsBounded(t *testing.T) {
+	defer func(d time.Duration) { redialTimeout = d }(redialTimeout)
+	for _, tc := range []struct {
+		name           string
+		byDefault, set time.Duration
+		opens          time.Duration // when the dial can go on; zero is never
+		reconnects     bool
+	}{
+		{name: "the default", byDefault: 50 * time.Millisecond},
+		{name: "a shorter one", byDefault: time.Minute, set: 50 * time.Millisecond},
+		{name: "a longer one", byDefault: 10 * time.Millisecond, set: time.Minute, opens: 200 * time.Millisecond, reconnects: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			redialTimeout = tc.byDefault
+			b, _, _ := testBox(t)
+			b.t = t
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			r, err := Dial(ctx, b.dial, ConnectOptions{Name: "workspace-mcp", Version: "test", RedialTimeout: tc.set})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { r.Close() })
+			b.cut(0)
+			waitLost(t, r)
+			gate := make(chan struct{})
+			b.mu.Lock()
+			b.gate = gate
+			b.mu.Unlock()
+			if tc.opens > 0 {
+				time.AfterFunc(tc.opens, func() { close(gate) })
+			}
+			_, err = r.Call(ctx, countCall)
+			switch {
+			case tc.reconnects && err != nil:
+				t.Errorf("the call: %v", err)
+			case !tc.reconnects && (!errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), context.DeadlineExceeded.Error())):
+				t.Errorf("the call: %v", err)
+			}
+		})
+	}
+}
+
 // Close stops a redial in flight, and nothing is dialed after it,
 // whether the connection was lost before it or not.
 func TestCloseStopsRedialing(t *testing.T) {

@@ -307,7 +307,7 @@ What is missing:
     under an alias. The URL carries none.
 - `connect.SSH(target, Provision) Dialer` runs:
 
-  `ssh -T -o BatchMode=yes -o ServerAliveInterval=15 -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o RequestTTY=no -o RemoteCommand=none [-p port] -- [user@]host '<cmd>'`
+  `ssh -T -o BatchMode=yes -o ServerAliveInterval=15 -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o RequestTTY=no -o RemoteCommand=none -o ControlMaster=no [-p port] -- [user@]host '<cmd>'`
 
   - Arguments are passed as `--flag=value`, single-quoted by a helper in
     `connect`. The path rules above keep the quoting valid in any login

@@ -56,12 +56,78 @@ jobs:
       - name: govulncheck
         run: make vuln
 
+  # The ssh dialer against a real sshd: one of the runner's own, on a high
+  # port, with throwaway host and client keys, reached by an alias of the
+  # runner's ssh configuration.
+  ssh:
+    name: SSH (sshd)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: go.sum
+      - name: Start an sshd
+        run: |
+          set -euo pipefail
+          test -x /usr/sbin/sshd || { sudo apt-get update && sudo apt-get install -y openssh-server; }
+          sudo mkdir -p /run/sshd
+          d="$RUNNER_TEMP/sshd"
+          mkdir -m 700 "$d"
+          ssh-keygen -q -t ed25519 -N '' -f "$d/host_key"
+          ssh-keygen -q -t ed25519 -N '' -f "$d/client_key"
+          cp "$d/client_key.pub" "$d/authorized_keys"
+          cat > "$d/sshd_config" <<EOF
+          Port 2222
+          ListenAddress 127.0.0.1
+          HostKey $d/host_key
+          AuthorizedKeysFile $d/authorized_keys
+          PidFile $d/sshd.pid
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          UsePAM no
+          StrictModes no
+          EOF
+          echo "[127.0.0.1]:2222 $(cut -d' ' -f1,2 "$d/host_key.pub")" > "$d/known_hosts"
+          mkdir -p -m 700 "$HOME/.ssh"
+          cat >> "$HOME/.ssh/config" <<EOF
+          Host wsmcp-ci
+            HostName 127.0.0.1
+            Port 2222
+            User $(id -un)
+            IdentityFile $d/client_key
+            IdentitiesOnly yes
+            UserKnownHostsFile $d/known_hosts
+            StrictHostKeyChecking yes
+          EOF
+          chmod 600 "$HOME/.ssh/config"
+          /usr/sbin/sshd -f "$d/sshd_config" -E "$d/sshd.log"
+          for _ in $(seq 20); do
+            ssh -o BatchMode=yes wsmcp-ci true && exit 0
+            sleep 0.5
+          done
+          cat "$d/sshd.log"
+          exit 1
+      - name: Dial it
+        env:
+          WORKSPACE_MCP_SSH_TARGET: ssh://wsmcp-ci/~/wsmcp-project
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/wsmcp-project"
+          go test -tags ssh -count=1 -v -run '^TestSSHLive$' ./connect 2>&1 | tee "$RUNNER_TEMP/ssh-live.log"
+          # A skipped test passes go test, and must not pass here.
+          grep -q -e '^--- PASS: TestSSHLive' "$RUNNER_TEMP/ssh-live.log"
+      - name: The sshd's log
+        if: failure()
+        run: cat "$RUNNER_TEMP/sshd/sshd.log"
+
   # Single required status check for branch protection; it fails if any job
   # above failed, was cancelled or was skipped.
   checks:
     name: Checks
     if: always()
-    needs: [test, lint]
+    needs: [test, lint, ssh]
     runs-on: ubuntu-latest
     steps:
       - name: Verify every job succeeded
