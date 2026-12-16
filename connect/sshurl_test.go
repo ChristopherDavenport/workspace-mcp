@@ -164,7 +164,7 @@ func TestSSHArgsAndEnvironment(t *testing.T) {
 	want := []string{
 		"-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ForwardAgent=no",
 		"-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no",
-		"-o", "RemoteCommand=none", "-o", "PermitLocalCommand=no",
+		"-o", "RemoteCommand=none", "-o", "PermitLocalCommand=no", "-o", "ControlMaster=no",
 	}
 	got := sshArgs(SSHTarget{User: "me", Host: "host", Port: "2222", Path: "/srv"}, "echo 'a b'")
 	all := append(slices.Clone(want), "-p", "2222", "--", "me@host", `sh -c 'echo '\''a b'\'''`)

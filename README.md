@@ -227,8 +227,10 @@ under an alias.
 **What ssh does.** It is your `ssh` with your configuration, and these options
 over it: `-T`, `BatchMode=yes` (it asks for nothing), `ServerAliveInterval=15`,
 `ForwardAgent=no`, `ForwardX11=no`, `ClearAllForwardings=yes`,
-`RequestTTY=no`, `RemoteCommand=none` and `PermitLocalCommand=no`. Host keys
-and authentication are ssh's: a host whose key is not known fails, so ssh to
+`RequestTTY=no`, `RemoteCommand=none`, `PermitLocalCommand=no` and
+`ControlMaster=no` (it may use a connection master that is there, but never
+becomes one, since a terminal sharing its connection would be ended with it).
+Host keys and authentication are ssh's: a host whose key is not known fails, so ssh to
 it once first. ssh is given `HOME`, `PATH`, `SSH_AUTH_SOCK`, `USER`, the
 locale and `SSHOptions.Env`, and nothing else of this process's environment.
 The `SendEnv` and `SetEnv` of your own configuration still apply, so what

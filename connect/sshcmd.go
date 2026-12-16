@@ -52,6 +52,10 @@ var sshSettings = []string{
 	"-o", "RequestTTY=no",
 	"-o", "RemoteCommand=none",
 	"-o", "PermitLocalCommand=no",
+	// ssh may use a connection master that is there, but never becomes
+	// one: a terminal that came to share it would be ended when this
+	// connection is.
+	"-o", "ControlMaster=no",
 }
 
 // sshArgs are the arguments of an ssh that runs script on t.
