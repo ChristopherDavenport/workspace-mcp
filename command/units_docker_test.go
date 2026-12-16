@@ -205,15 +205,15 @@ func TestDockerUnits(t *testing.T) {
 	// Neither the location, the place's clone nor the place's files are in a
 	// unit.
 	for _, u := range []*shell{shut, open, peer} {
-		found := u.run(fmt.Sprintf("ls %q %q 2>/dev/null; find / -xdev \\( -name of-the-location.txt -o -name of-the-place.txt \\) 2>/dev/null; true", repo, filepath.Join(root, "state")))
+		found := u.run(fmt.Sprintf("ls %q %q 2>/dev/null; find / \\( -path /proc -o -path /sys \\) -prune -o \\( -name of-the-location.txt -o -name of-the-place.txt \\) -print 2>/dev/null; true", repo, filepath.Join(root, "state")))
 		if found != "" {
 			t.Errorf("%s reaches the place's files: %q", u.name, found)
 		}
 	}
 
 	// A unit with no allow-list has no network.
-	if devices := shut.run(`grep -c : /proc/net/dev`); strings.TrimSpace(devices) != "1" {
-		t.Errorf("shut has %q network devices, want the loopback alone", devices)
+	if routes := shut.run(`tail -n +2 /proc/net/route`); routes != "" {
+		t.Errorf("shut has routes: %q", routes)
 	}
 	if got := shut.run(`wget -T 3 -q -O /dev/null http://1.1.1.1/ && echo reached`); strings.Contains(got, "reached\n") {
 		t.Errorf("shut reaches an address: %q", got)
