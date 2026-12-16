@@ -67,7 +67,7 @@ func TestParseSSHRefuses(t *testing.T) {
 		{"ssh://ho\x00st/srv", "host name may not"},
 		{"ssh://ho\x1bst/srv", "host name may not"},
 		{"ssh://me\x7f@host/srv", "user name may not"},
-		{"ssh://me:secret@host/srv", "user name may not"},
+		{"ssh://me:secret@host/srv", "holds a password"},
 		{"ssh://a@b@host/srv", "user name may not"},
 		{"ssh://$(id)/srv", "host name may not"},
 		{"ssh://`id`/srv", "host name may not"},
@@ -101,6 +101,31 @@ func TestParseSSHRefuses(t *testing.T) {
 			t.Errorf("ParseSSH(%q) = %+v, want a refusal holding %q", tc.raw, got, tc.want)
 		} else if !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("ParseSSH(%q): %v, want it to hold %q", tc.raw, err, tc.want)
+		}
+	}
+}
+
+// A password is refused without being repeated, whatever else is wrong with
+// the URL that holds it.
+func TestParseSSHDoesNotRepeatAPassword(t *testing.T) {
+	for _, raw := range []string{
+		"ssh://me:hunter2@host/srv",
+		"ssh://me:hunter2@host",
+		"ssh://me:hunter2@host:x/srv",
+		"ssh://me:hun@ter2@host/srv",
+		"ssh://:hunter2@host/srv",
+		"SSH://me:hunter2@host/srv",
+		"http://me:hunter2@host/srv",
+		"me:hunter2@host:/srv",
+	} {
+		got, err := ParseSSH(raw)
+		switch {
+		case err == nil:
+			t.Errorf("ParseSSH(%q) = %+v, want a refusal", raw, got)
+		case !strings.Contains(err.Error(), "holds a password"):
+			t.Errorf("ParseSSH(%q): %v", raw, err)
+		case strings.Contains(err.Error(), "hun") || strings.Contains(err.Error(), "ter2"):
+			t.Errorf("ParseSSH(%q) repeats the password: %v", raw, err)
 		}
 	}
 }
@@ -164,7 +189,7 @@ func TestSSHArgsAndEnvironment(t *testing.T) {
 	want := []string{
 		"-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ForwardAgent=no",
 		"-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no",
-		"-o", "RemoteCommand=none", "-o", "PermitLocalCommand=no",
+		"-o", "RemoteCommand=none", "-o", "PermitLocalCommand=no", "-o", "ControlMaster=no",
 	}
 	got := sshArgs(SSHTarget{User: "me", Host: "host", Port: "2222", Path: "/srv"}, "echo 'a b'")
 	all := append(slices.Clone(want), "-p", "2222", "--", "me@host", `sh -c 'echo '\''a b'\'''`)

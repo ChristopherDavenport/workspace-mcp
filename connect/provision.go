@@ -4,7 +4,7 @@ package connect
 // what the remote is and has; the choice is then, in order, the copy in the
 // remote's cache whose checksum is the local file's, a new copy of the file
 // when its platform is the remote's, or a program of the same version on the
-// remote's PATH.
+// remote's PATH, which is run to ask its version only then.
 
 import (
 	"context"
@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Provision says what program the remote runs, and where it comes from.
@@ -208,6 +209,11 @@ type sshDialer struct {
 type sshChosen struct {
 	program string // absolute, on the remote
 	dir     string // absolute, on the remote
+	// sum is the SHA-256 of a program that is a copy in the cache, and
+	// hasher the remote's program that computes it: serve checks the copy
+	// against it before running it. Both are empty for a program from the
+	// remote's PATH.
+	sum, hasher string
 }
 
 func (d *sshDialer) remembered() *sshChosen {
@@ -254,13 +260,11 @@ func probeScript(p Provision, local *localProgram) (string, error) {
 		`p "sha=$h"`,
 	}
 	if p.released() != "" {
-		words := `"$q"`
-		for _, w := range p.Prefix {
-			words += " " + q.quote("prefix word", w)
-		}
+		// The program on the PATH is only looked for: it is run, to ask its
+		// version, when no copy can be made (versionScript).
 		s = append(s,
 			"q=$(command -v "+q.quote("name", p.Name)+" 2>/dev/null)",
-			`if [ -n "$q" ]; then p "path=$q"; v=$(`+words+` version 2>/dev/null </dev/null); p "pathversion=$(echo $v)"; fi`)
+			`if [ -n "$q" ]; then p "path=$q"; fi`)
 	}
 	var unames []string
 	if local != nil {
@@ -291,6 +295,49 @@ func probeScript(p Provision, local *localProgram) (string, error) {
 	}
 	s = append(s, "p "+probeEnd)
 	return strings.Join(s, "; "), q.err
+}
+
+// versionScript is the script that asks the program at path, on the remote,
+// for its version, answering as a probe does.
+func versionScript(p Provision, path string) (string, error) {
+	var q quoter
+	words := q.quote("path", path)
+	for _, w := range p.Prefix {
+		words += " " + q.quote("prefix word", w)
+	}
+	s := []string{
+		"set -f",
+		`p() { printf %s "$1"; echo; }`,
+		"p " + probeBegin,
+		"v=$(" + words + " version 2>/dev/null </dev/null)",
+		`p "pathversion=$(echo $v)"`,
+		"p " + probeEnd,
+	}
+	return strings.Join(s, "; "), q.err
+}
+
+// versionTimeout bounds asking a program on the remote's PATH for its
+// version. A var for the tests.
+var versionTimeout = 30 * time.Second
+
+// pathVersion is what the program at path, on the remote, says its version
+// is.
+func (d *sshDialer) pathVersion(ctx context.Context, path string) (string, error) {
+	script, err := versionScript(d.p, path)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", d.t, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
+	defer cancel()
+	out, stderr, err := d.run(ctx, script, nil)
+	if err != nil {
+		return "", d.failure("asking the version of "+path+" on the remote's PATH", err, stderr)
+	}
+	answer, err := parseProbe(out)
+	if err != nil {
+		return "", d.errorf(stderr, "%w", err)
+	}
+	return answer["pathversion"], nil
 }
 
 // copyScript is the script that takes the file on its standard input into
@@ -453,6 +500,7 @@ func (d *sshDialer) resolve(ctx context.Context) (*sshChosen, error) {
 		}
 		name := d.p.remoteName(local.sum)
 		chosen.program = dir + "/" + name
+		chosen.sum, chosen.hasher = local.sum, hasher
 		if cached := probe["cached"]; cached == local.sum && sha256Hex.MatchString(cached) {
 			d.log("running %s on %s: the cached copy %s", d.p.described(), d.t.Host, chosen.program)
 			return chosen, nil
@@ -473,9 +521,15 @@ func (d *sshDialer) resolve(ctx context.Context) (*sshChosen, error) {
 		why += fmt.Sprintf("; its PATH has no %s", d.p.Name)
 	case !strings.HasPrefix(path, "/") || checkShellValue("path", path) != nil:
 		why += fmt.Sprintf("; the %s on its PATH, %q, is not an absolute path that can be run", d.p.Name, short(clean(path)))
-	case !slices.Contains(strings.Fields(probe["pathversion"]), version):
-		why += fmt.Sprintf("; the %s on its PATH, %s, says %q, not %s", d.p.Name, path, short(clean(probe["pathversion"])), version)
 	default:
+		said, err := d.pathVersion(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(strings.Fields(said), version) {
+			why += fmt.Sprintf("; the %s on its PATH, %s, says %q, not %s", d.p.Name, path, short(clean(said)), version)
+			break
+		}
 		chosen.program = path
 		d.log("running %s on %s: %s, from its PATH", d.p.described(), d.t.Host, path)
 		return chosen, nil

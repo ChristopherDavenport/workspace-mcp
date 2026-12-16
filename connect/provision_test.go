@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -222,12 +223,13 @@ func TestProvisionFromThePath(t *testing.T) {
 		name, version, says string // says is the PATH program's answer to version
 		prefix              []string
 		want                string // of the error; empty for a program chosen
+		calls               int    // the probe, and the version when it is asked
 	}{
-		{name: "same version", version: "v1.2.3", says: "workspace-mcp v1.2.3"},
-		{name: "with a prefix", version: "v1.2.3", says: "dax workspace-mcp v1.2.3", prefix: []string{"workspace-mcp"}},
-		{name: "another version", version: "v1.2.3", says: "workspace-mcp v1.2.30", want: `says "workspace-mcp v1.2.30", not v1.2.3`},
-		{name: "none", version: "v1.2.3", want: "its PATH has no workspace-mcp"},
-		{name: "a development build", version: "(devel)", says: "workspace-mcp (devel)", want: "a development build takes no program"},
+		{name: "same version", version: "v1.2.3", says: "workspace-mcp v1.2.3", calls: 2},
+		{name: "with a prefix", version: "v1.2.3", says: "dax workspace-mcp v1.2.3", prefix: []string{"workspace-mcp"}, calls: 2},
+		{name: "another version", version: "v1.2.3", says: "workspace-mcp v1.2.30", want: `says "workspace-mcp v1.2.30", not v1.2.3`, calls: 2},
+		{name: "none", version: "v1.2.3", want: "its PATH has no workspace-mcp", calls: 1},
+		{name: "a development build", version: "(devel)", says: "workspace-mcp (devel)", want: "a development build takes no program", calls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeRemote(t)
@@ -254,13 +256,40 @@ func TestProvisionFromThePath(t *testing.T) {
 					}
 				}
 			}
-			if calls := f.calls(); len(calls) != 1 {
-				t.Errorf("%d ssh calls, want the probe alone", len(calls))
+			calls := f.calls()
+			if len(calls) != tc.calls {
+				t.Errorf("%d ssh calls, want %d:\n%s", len(calls), tc.calls, strings.Join(calls, "\n"))
 			}
+			checkCalls(t, calls)
 			if got := f.cached(); got != nil {
 				t.Errorf("the cache holds %v", got)
 			}
 		})
+	}
+}
+
+// The program on the remote's PATH is not run when a copy is used.
+func TestProvisionDoesNotRunThePathProgram(t *testing.T) {
+	f := newFakeRemote(t)
+	ran := filepath.Join(f.dir, "ran")
+	f.program("workspace-mcp", ": > '"+ran+"'; echo workspace-mcp v1.2.3")
+	p := programFile(t, testProgram)
+	wantCopy(t, f, p, testProgram) // copied
+	wantCopy(t, f, p, testProgram) // cached
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the program on the PATH was run")
+	}
+}
+
+// Asking the version of a program on the PATH is bounded.
+func TestProvisionBoundsThePathVersion(t *testing.T) {
+	defer func(d time.Duration) { versionTimeout = d }(versionTimeout)
+	versionTimeout = 500 * time.Millisecond
+	f := newFakeRemote(t)
+	f.program("workspace-mcp", "exec sleep 100")
+	_, err := resolved(f, Provision{Name: "workspace-mcp", Version: "v1.2.3"})
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "asking the version of") {
+		t.Errorf("%v", err)
 	}
 }
 

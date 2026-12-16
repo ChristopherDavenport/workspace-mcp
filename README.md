@@ -285,7 +285,8 @@ The URL is `ssh://[user@]host[:port]/path`. `/~/` is the remote's home. The
 path is taken as written, with no percent-decoding, and may not hold a
 single quote, `!`, a backslash or a control character. A user or host may not
 start with `-` or hold white space, a control character or a character a
-shell reads. The host is what the session records, so an alias of your ssh
+shell reads. A URL with a password is refused, without repeating it: ssh takes
+none from a URL. The host is what the session records, so an alias of your ssh
 configuration keeps an address out of it. The URL carries no other ssh
 setting: put `IdentityFile`, `ProxyJump` and the like in `~/.ssh/config`
 under an alias.
@@ -293,12 +294,14 @@ under an alias.
 **What ssh does.** It is your `ssh` with your configuration, and these options
 over it: `-T`, `BatchMode=yes` (it asks for nothing), `ServerAliveInterval=15`,
 `ForwardAgent=no`, `ForwardX11=no`, `ClearAllForwardings=yes`,
-`RequestTTY=no`, `RemoteCommand=none` and `PermitLocalCommand=no`. Host keys
-and authentication are ssh's: a host whose key is not known fails, so ssh to
-it once first. ssh is given `HOME`, `PATH`, `SSH_AUTH_SOCK`, `USER`, the
-locale and `SSHOptions.Env`, and nothing else of this process's environment.
-The `SendEnv` and `SetEnv` of your own configuration still apply, so what
-they name reaches the remote.
+`RequestTTY=no`, `RemoteCommand=none`, `PermitLocalCommand=no` and
+`ControlMaster=no` (it may use a connection master that is there, but never
+becomes one, since a terminal sharing its connection would be ended with it).
+Host keys and authentication are ssh's: a host whose key is not known fails, so
+ssh to it once first. ssh is given `HOME`, `PATH`, `SSH_AUTH_SOCK`, `USER`,
+the locale and `SSHOptions.Env`, and nothing else of this process's
+environment. The `SendEnv` and `SetEnv` of your own configuration still apply,
+so what they name reaches the remote.
 
 **What is copied, and where.** The first connection probes the remote (its
 platform, home, checksum program, cache and `PATH`) and then, in this order:
@@ -309,13 +312,16 @@ platform, home, checksum program, cache and `PATH`) and then, in this order:
    temporary file, whose SHA-256 is checked before it is made executable and
    moved into place;
 3. uses the program of the same version on the remote's `PATH` (a development
-   build takes none);
+   build takes none). That program is run only here, when no copy can be made:
+   a second ssh command asks its version, within 30 s;
 4. refuses, saying the platform and what to install.
 
 The cache must be a directory of yours that no one else can write, and is made
 with mode 0700. After a copy, copies of the same program unused for 30 days
 are removed. Later connections run the program chosen at once, and probe again
-only when it is gone.
+only when it is gone, cannot be run there or, for a copy, has changed: a copy's
+SHA-256 is checked before every run of it, so a changed one is not run but
+copied again.
 
 **What the remote needs.** A POSIX `sh`; `uname`; `bash` for the bash tool;
 for a copy, a Linux or macOS machine on amd64 or arm64, `sha256sum` or
@@ -337,6 +343,11 @@ terminated and then killed. A network that drops ends ssh at this end within
 `ServerAliveInterval` times `ServerAliveCountMax` (about 45 seconds with the
 defaults), and the server on the remote ends, with the processes it started,
 when its sshd notices. A lost connection is made again at the next request.
+
+One reconnection is given 30 s. One that has to copy the program again takes as
+long as the copy does, so on a slow link set `ConnectOptions.RedialTimeout`
+longer; five minutes is a reasonable value. A dead connection ends sooner, by
+ssh's own `ServerAlive` bound.
 
 ## The maker offering
 

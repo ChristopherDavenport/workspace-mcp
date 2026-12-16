@@ -40,9 +40,14 @@ const hostRefused = "'\"`$;&|<>(){}*?#\\!@/"
 // character or a character a shell reads is refused, as are a port that is
 // not a number and a path holding a single quote, "!", a backslash or a
 // control character (a newline and NUL among them), which a remote login
-// shell could not be given quoted. The URL carries no other ssh setting:
-// those go in ~/.ssh/config under an alias.
+// shell could not be given quoted. A URL with a password is refused, and the
+// error does not repeat it. The URL carries no other ssh setting: those go in
+// ~/.ssh/config under an alias.
 func ParseSSH(raw string) (SSHTarget, error) {
+	// Before any refusal that repeats the URL, whatever its scheme.
+	if hasPassword(raw) {
+		return SSHTarget{}, errors.New("ssh URL: it holds a password, which a URL does not give to ssh (the URL is not repeated here); authenticate with a key, from an ssh agent or ~/.ssh/config")
+	}
 	refuse := func(format string, args ...any) (SSHTarget, error) {
 		return SSHTarget{}, fmt.Errorf("ssh URL %q: %s", raw, fmt.Sprintf(format, args...))
 	}
@@ -101,6 +106,17 @@ func ParseSSH(raw string) (SSHTarget, error) {
 		return refuse("%v", err)
 	}
 	return t, nil
+}
+
+// hasPassword says whether raw names a password, as user:password@host does.
+func hasPassword(raw string) bool {
+	rest := raw
+	if _, after, ok := strings.Cut(raw, "://"); ok {
+		rest = after
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	i := strings.LastIndexByte(authority, '@')
+	return i >= 0 && strings.Contains(authority[:i], ":")
 }
 
 // check is what a target must hold to be dialed, one built by hand
