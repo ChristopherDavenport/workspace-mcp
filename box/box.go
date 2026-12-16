@@ -55,6 +55,13 @@ type Options struct {
 	// that ExecArgv gave. nil runs it as a command over its standard input
 	// and output. A test gives an in-process one.
 	Dial func(ctx context.Context, argv []string) (sdk.Transport, error)
+	// Units are the MCP servers the box offers apart from its place, listed
+	// and started before a place is made as after it, and ending with the
+	// session that started them. Their statements are served as resources and
+	// their declaration's digest is said in the offering. nil offers no
+	// servers, and the server methods are not registered. NewServer lists
+	// them once. The caller closes Units after Server.Close.
+	Units Units
 	// ReturnTimeout bounds the return of a session's place at the session's
 	// end. Zero is ten minutes.
 	ReturnTimeout time.Duration
@@ -81,6 +88,8 @@ var errClosing = errors.New("the server is closing")
 type Server struct {
 	o   Options
 	rel *relay
+	// statements are the units' statements, by name; nil without Units.
+	statements map[string]workspace.Place
 
 	mu     sync.Mutex
 	closed bool
@@ -107,7 +116,13 @@ func NewServer(o Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's sets: %w", err)
 	}
-	return &Server{o: o, rel: rel, holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}, nil
+	s := &Server{o: o, rel: rel, holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
+	if o.Units != nil {
+		if s.statements, err = unitStatements(o.Units); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 // Connect serves one session over t, on an offering of its own: the
@@ -117,7 +132,7 @@ func NewServer(o Options) (*Server, error) {
 func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSession, error) {
 	sess := s.newSession()
 	sets := append([]toolset.Builder{sess.lifecycle(), sess.fetchSet()}, s.rel.builders(sess.l)...)
-	srv, err := offer.NewServer(offer.ServeOptions{
+	o := offer.ServeOptions{
 		Name: s.o.Name, Version: s.o.Version, Processes: true,
 		// Before a make the view has no workspace, and a client refuses an
 		// offering that names none, so the box names itself: its kind and the
@@ -125,7 +140,16 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 		Descriptor:   workspace.Descriptor{Kind: boxKind, Root: s.o.Request.Location},
 		Statement:    sess.statement,
 		MaxReadBytes: s.o.MaxReadBytes,
-	}, toolset.Env{Workspace: sess.v}, sets...)
+	}
+	// The view offers no servers, so a box without units registers no server
+	// method.
+	var ws workspace.Workspace = sess.v
+	if s.o.Units != nil {
+		ws = unitsView{view: sess.v, units: s.o.Units}
+		o.ServersDigest = s.o.Units.Digest()
+		o.ServerStatements = s.statements
+	}
+	srv, err := offer.NewServer(o, toolset.Env{Workspace: ws}, sets...)
 	if err != nil {
 		return nil, err
 	}
