@@ -85,9 +85,12 @@ func TestABackgroundTaskEndsAsItIsCancelledOrFinishes(t *testing.T) {
 		cancel        bool
 		want          agenttool.TaskStatus
 		in            []string // in a completed task's result
+		isError       bool     // the result is flagged isError, over the wire too
 	}{
 		{name: "cancelled", command: "sleep 30", cancel: true, want: agenttool.TaskCancelled},
 		{name: "finishes", command: "sleep 2; echo finished", want: agenttool.TaskCompleted, in: []string{"exited 0", "finished"}},
+		{name: "exits 3", command: "sleep 2; exit 3", want: agenttool.TaskCompleted, in: []string{"exited 3"}, isError: true},
+		{name: "killed", command: "sleep 2; kill -9 $$", want: agenttool.TaskCompleted, in: []string{"exited"}, isError: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := newServer(t)
@@ -112,6 +115,9 @@ func TestABackgroundTaskEndsAsItIsCancelledOrFinishes(t *testing.T) {
 				if got := st.Result.Output.String(); !strings.Contains(got, want) {
 					t.Errorf("result %q lacks %q", got, want)
 				}
+			}
+			if st.Result.IsError != c.isError {
+				t.Errorf("IsError = %v, want %v (%q)", st.Result.IsError, c.isError, st.Result.Output.String())
 			}
 		})
 	}
