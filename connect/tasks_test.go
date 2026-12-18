@@ -528,17 +528,12 @@ func TestABashFailureIsAnErrorResultOverTheWire(t *testing.T) {
 			r, _ := s.remote(t)
 			args, _ := json.Marshal(map[string]string{"command": c.command})
 			res, err := r.Call(context.Background(), Call{Tool: "bash", Call: agenttool.Call{ID: "b1", Args: args}})
-			// The MCP client reads isError as a Go error whose message is
-			// the text, with IsError on the result.
-			got := res.Output.String()
+			// A failed command is a result with IsError and no Go error,
+			// as in process.
 			if err != nil {
-				if !c.isError {
-					t.Fatal(err)
-				}
-				got = err.Error()
-			} else if c.isError {
-				t.Errorf("no error for a failed command: %q", got)
+				t.Fatalf("a Go error: %v", err)
 			}
+			got := res.Output.String()
 			if got != c.want {
 				t.Errorf("text %q, want %q", got, c.want)
 			}

@@ -8,6 +8,7 @@ versions may break the API.
 ## Unreleased
 
 - Changed: bash: a command that exits non-zero or is killed by its timeout is an error result (isError); the text is unchanged.
+- Changed: a failed bash or background result is the same over MCP as in process: a result with `isError` and no Go error, with the same text (requires agenttool, mcpclient and mcpserver v0.0.41, which replace v0.0.40).
 
 ## v0.0.9 - 2026-12-18
 
