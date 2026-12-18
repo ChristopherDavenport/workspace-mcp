@@ -107,14 +107,14 @@ func bashTool(f *Files, cfg bashConfig, claim agenttool.Option) agenttool.Tool {
 		desc += " " + oneShotSentence
 	}
 	return agenttool.New("bash", desc,
-		func(ctx context.Context, in BashArgs) (string, error) {
+		func(ctx context.Context, in BashArgs) (agenttool.Result, error) {
 			if strings.TrimSpace(in.Command) == "" {
-				return "", errors.New("command is required")
+				return agenttool.Result{}, errors.New("command is required")
 			}
 			timeout := in.Limit()
 			cmd, plan, err := command(ctx, &Analyzer{Files: f, MaxFile: cfg.maxFile}, in)
 			if err != nil {
-				return "", err
+				return agenttool.Result{}, err
 			}
 			out := &capWriter{max: maxBashBytes, redact: plan}
 			cmd.Stream = io.MultiWriter(out, &progressWriter{ctx: ctx})
@@ -122,6 +122,7 @@ func bashTool(f *Files, cfg bashConfig, claim agenttool.Option) agenttool.Tool {
 			res, runErr := f.Workspace().Exec(ctx, cmd)
 
 			var b strings.Builder
+			failed := false
 			b.WriteString(out.String())
 			if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
 				b.WriteByte('\n')
@@ -135,7 +136,7 @@ func bashTool(f *Files, cfg bashConfig, claim agenttool.Option) agenttool.Tool {
 				// so it can go on with the file tools rather than retry
 				// a shell it does not have. No sh in its place: the
 				// analyzer and the stamp read bash's grammar.
-				return noBashOutput, nil
+				return agenttool.Text(noBashOutput), nil
 			case errors.Is(runErr, workspace.ErrCutShort):
 				// The command itself exited, and something it left
 				// running still holds its output: the call ends with
@@ -150,14 +151,22 @@ func bashTool(f *Files, cfg bashConfig, claim agenttool.Option) agenttool.Tool {
 					note = oneShotNote
 				}
 				fmt.Fprintf(&b, note, code)
+				failed = code != 0
 			case runErr != nil:
-				return "", runErr
+				return agenttool.Result{}, runErr
 			case res.TimedOut:
 				fmt.Fprintf(&b, "[killed after %s]", timeout)
+				failed = true
 			default:
 				fmt.Fprintf(&b, "[exit %d]", res.ExitCode)
+				failed = res.ExitCode != 0
 			}
-			return b.String(), nil
+			// The text says how it ended; the flag says the command
+			// failed (a non-zero status, a signal's among them, or the
+			// timeout), whatever else it left running.
+			result := agenttool.Text(b.String())
+			result.IsError = failed
+			return result, nil
 		}, agenttool.WithBarrier(), claim)
 }
 

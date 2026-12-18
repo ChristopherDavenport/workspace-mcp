@@ -512,3 +512,34 @@ type bothTaskOf struct{ plainTask }
 
 func (bothTaskOf) Answer(context.Context, string, agenttool.Answer) error { return nil }
 func (bothTaskOf) Output(context.Context, int64) ([]byte, int64, error)   { return nil, 0, nil }
+
+// A bash command that fails is an error result on the wire too: the
+// same text as a good end, isError set, over the MCP round trip.
+func TestABashFailureIsAnErrorResultOverTheWire(t *testing.T) {
+	for _, c := range []struct {
+		name, command, want string
+		isError             bool
+	}{
+		{name: "exit 0", command: "echo hi", want: "hi\n[exit 0]"},
+		{name: "exit 3", command: "echo hi; exit 3", want: "hi\n[exit 3]", isError: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newServer(t)
+			r, _ := s.remote(t)
+			args, _ := json.Marshal(map[string]string{"command": c.command})
+			res, err := r.Call(context.Background(), Call{Tool: "bash", Call: agenttool.Call{ID: "b1", Args: args}})
+			// A failed command is a result with IsError and no Go error,
+			// as in process.
+			if err != nil {
+				t.Fatalf("a Go error: %v", err)
+			}
+			got := res.Output.String()
+			if got != c.want {
+				t.Errorf("text %q, want %q", got, c.want)
+			}
+			if res.IsError != c.isError {
+				t.Errorf("IsError = %v, want %v", res.IsError, c.isError)
+			}
+		})
+	}
+}
