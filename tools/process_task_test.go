@@ -209,3 +209,79 @@ func TestResumingAProcessTaskLosesIt(t *testing.T) {
 		})
 	}
 }
+
+// A process that ends badly ends its task with the same text a good end
+// has, flagged isError: a non-zero exit, a signal. An exit 0 is not
+// flagged, and neither is a process the model stopped.
+func TestATaskEndedByAFailedProcessIsFlagged(t *testing.T) {
+	for _, c := range []struct {
+		name, command, text string
+		isError             bool
+	}{
+		{name: "exit 0", command: "sleep 2; echo ok", text: "exited 0 after", isError: false},
+		{name: "exit 3", command: "sleep 2; echo bad; exit 3", text: "exited 3 after", isError: true},
+		{name: "killed by a signal", command: "sleep 2; kill -9 $$", text: "exited", isError: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pt := Process(newWS(t, t.TempDir()), 0)
+			ctx := agenttool.ContextWithTasks(context.Background(), &agenttool.LocalTasks{})
+			args, _ := json.Marshal(map[string]string{"action": "start", "command": c.command})
+			res, err := pt.Execute(ctx, agenttool.Call{ID: "c1", Args: args})
+			if err != nil || res.Task == nil {
+				t.Fatalf("%+v %v", res, err)
+			}
+			if res.IsError {
+				t.Errorf("the immediate result is flagged")
+			}
+			select {
+			case <-res.Task.Done():
+			case <-time.After(10 * time.Second):
+				t.Fatal("the task did not end")
+			}
+			st, _ := res.Task.State(context.Background())
+			if st.Status != agenttool.TaskCompleted || st.Result == nil {
+				t.Fatalf("end %+v", st)
+			}
+			got := st.Result.Output.Text
+			if !strings.HasPrefix(got, "[1] ") || !strings.Contains(got, c.text) || strings.HasPrefix(got, "Error") {
+				t.Errorf("text %q, want the plain state line with %q", got, c.text)
+			}
+			if st.Result.IsError != c.isError {
+				t.Errorf("IsError = %v, want %v", st.Result.IsError, c.isError)
+			}
+		})
+	}
+}
+
+// The actions that report an end flag a failed one too; one that stops
+// the process does not, and neither does a report of one still running.
+func TestAnEndReportedByAnActionIsFlaggedWhenItFailed(t *testing.T) {
+	for _, c := range []struct {
+		name, command, action string
+		isError               bool
+	}{
+		{name: "wait on exit 0", command: "exit 0", action: "wait", isError: false},
+		{name: "wait on exit 3", command: "exit 3", action: "wait", isError: true},
+		{name: "output after exit 3", command: "exit 3", action: "output", isError: true},
+		{name: "wait on a running one", command: "sleep 30", action: "output", isError: false},
+		{name: "stop", command: "sleep 30", action: "stop", isError: false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pt := Process(newWS(t, t.TempDir()), 0)
+			_, err := pt.Execute(context.Background(), agenttool.Call{ID: "c1", Args: json.RawMessage(`{"action":"start","command":"` + c.command + `"}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := pt.Execute(context.Background(), agenttool.Call{ID: "c2", Args: json.RawMessage(`{"action":"` + c.action + `","id":1}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.IsError != c.isError {
+				t.Errorf("IsError = %v, want %v: %s", res.IsError, c.isError, res.Output.Text)
+			}
+			if c.command == "sleep 30" && c.action != "stop" {
+				_, _ = pt.Execute(context.Background(), agenttool.Call{ID: "c3", Args: json.RawMessage(`{"action":"stop","id":1}`)})
+			}
+		})
+	}
+}

@@ -438,7 +438,14 @@ func (p *processes) run(ctx context.Context, in ProcessArgs) (agenttool.Result, 
 		return p.start(ctx, in)
 	}
 	text, err := p.runText(ctx, in)
-	return agenttool.Text(text), err
+	res := agenttool.Text(text)
+	if err == nil && in.Action != "list" {
+		// output, wait and stop report an end when the process has ended.
+		if r, gerr := p.get(in.ID); gerr == nil {
+			res.IsError = r.failed()
+		}
+	}
+	return res, err
 }
 
 func (p *processes) runText(ctx context.Context, in ProcessArgs) (string, error) {
@@ -575,10 +582,10 @@ func (p *processes) start(ctx context.Context, in ProcessArgs) (agenttool.Result
 	if r.release() {
 		// It ended as the wait gave up, with no notice: say so here.
 		<-r.done
-		return agenttool.Text(r.report(true)), nil
+		return r.endResult(r.report(true)), nil
 	}
 	if !asTask {
-		return agenttool.Text(r.report(true)), nil
+		return r.endResult(r.report(true)), nil
 	}
 	// Still running under a harness that takes tasks: the rest of its
 	// life is a task, whose late result is its end.
@@ -616,7 +623,7 @@ func (p *processes) startTask(ctx context.Context, r *proc) (agenttool.Result, e
 			}
 			return agenttool.Result{}, tctx.Err()
 		}
-		return agenttool.Text(r.lateResult()), nil
+		return r.endResult(r.lateResult()), nil
 	}, func(t agenttool.Task) agenttool.Result {
 		started := taskguide.Started
 		if p.noOutput {
@@ -708,6 +715,24 @@ func taskLine(line string, redact bool) string {
 		line = strings.TrimRight(line[:cut], " ")
 	}
 	return line
+}
+
+// failed says the process ended and its end was a failure: a non-zero
+// exit status, a signal (a negative status), or a wait error (a timeout
+// among them). A process the model or the session stopped did not fail,
+// and one still running has not.
+func (r *proc) failed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.finished && !r.stopped && (r.waitErr != nil || r.status != 0)
+}
+
+// endResult is text as a result that reports the process's end: the same
+// text, flagged isError when the process failed.
+func (r *proc) endResult(text string) agenttool.Result {
+	res := agenttool.Text(text)
+	res.IsError = r.failed()
+	return res
 }
 
 // lateResult is the process's end as its task's result: its state line
