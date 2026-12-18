@@ -198,3 +198,47 @@ func TestBashSaysTheSameOverAWire(t *testing.T) {
 		})
 	}
 }
+
+// A command that exits non-zero or is killed by its timeout is an error
+// result, with the text a good end has; exit 0 is not, and neither is a
+// call that failed outright (those are Go errors, unchanged). A command
+// that left a job running is judged by its own status.
+func TestBashFlagsAFailedCommandAndLeavesItsTextAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		timeout       int
+		want          string // in the text
+		isError       bool
+		goErr         bool
+	}{
+		{name: "exit 0", command: "echo hi", want: "hi\n[exit 0]"},
+		{name: "exit 1", command: "echo hi; exit 1", want: "hi\n[exit 1]", isError: true},
+		{name: "exit 3", command: "exit 3", want: "[exit 3]", isError: true},
+		{name: "killed by a signal", command: "kill -9 $$", want: "[exit -1]", isError: true},
+		{name: "timeout", command: "sleep 30", timeout: 1, want: "[killed after 1s]", isError: true},
+		{name: "left a job running, exit 0", command: "sleep 5 & echo started", want: "[exit 0; a process it left running"},
+		{name: "left a job running, exit 3", command: "sleep 5 & echo started; exit 3", want: "[exit 3; a process it left running", isError: true},
+		{name: "no command", command: " ", goErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := map[string]any{"command": tc.command}
+			if tc.timeout > 0 {
+				m["timeout_seconds"] = tc.timeout
+			}
+			args, _ := json.Marshal(m)
+			res, err := Bash(newWS(t, t.TempDir())).Execute(context.Background(), agenttool.Call{ID: "c", Args: args})
+			if (err != nil) != tc.goErr {
+				t.Fatalf("err = %v, want error %v", err, tc.goErr)
+			}
+			if tc.goErr {
+				return
+			}
+			if text := Text(res); !strings.Contains(text, tc.want) || strings.HasPrefix(text, "Error") {
+				t.Errorf("text %q, want it to hold %q and no Error prefix", text, tc.want)
+			}
+			if res.IsError != tc.isError {
+				t.Errorf("IsError = %v, want %v", res.IsError, tc.isError)
+			}
+		})
+	}
+}

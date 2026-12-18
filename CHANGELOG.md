@@ -5,6 +5,10 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Changed: bash: a command that exits non-zero or is killed by its timeout is an error result (isError); the text is unchanged.
+
 ## v0.0.9 - 2026-12-18
 
 - Changed: a `background` process that ends with a non-zero exit status, a signal or a wait error ends its task, and any call that reports its end (`wait`, `output`, a start that ended in its settle), with the same text as before and `isError` set (`agenttool.Result.IsError`, MCP's `isError`); exit 0, a stopped process and one still running are not flagged. The inline `bash` tool is unchanged.
