@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.10 - 2026-12-18
 
 - Changed: bash: a command that exits non-zero or is killed by its timeout is an error result (isError); the text is unchanged.
 - Changed: a failed bash or background result is the same over MCP as in process: a result with `isError` and no Go error, with the same text (requires agenttool, mcpclient and mcpserver v0.0.41, which replace v0.0.40).
