@@ -103,7 +103,8 @@ until it is switched to this one.
   does not import `offer`.
 - `place`: the place statement's text and its observations. `Render` is
   the one fixed rendering of a `workspace.Place` (one line per member, text
-  made one line and capped), `Declared` reads the ecosystems a local project
+  made one line and capped; a project's text, `Place.ProjectText`, is the exception: each
+  line prefixed `  | `, under its own cap), `Declared` reads the ecosystems a local project
   declares, and `Observe` runs each ecosystem's version command through the
   workspace's `Exec` from `/`. `offer` serves the statement and `connect`
   reads it. It imports no harness's package.

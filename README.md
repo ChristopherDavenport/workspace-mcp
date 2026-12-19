@@ -691,20 +691,23 @@ in agentworkspace's `docs/proposals/behaviours.md`.
   working tree as you left it, uncommitted edits included), read at `make`; the agent cannot change what was
   read, and a run restores every `workspace.md` from the pin. Not in force, with a note saying why, in mode
   `rw` (the file in your own directory may be an earlier session's), in a place resumed with `from`, and in a
-  place that starts below its location. Its body is still shown. A place found again uses what was recorded
+  place that starts below its location. Its body is still shown as project text. A place found again uses what was recorded
   at its first make.
 - **Services.** With `services.images` and no `services.file` in the box config, the root `workspace.md`
   names the compose file, read from your directory on disk (not through a link) as you left it; the images
   stay your list. Your own `services.file` wins and keeps its rule. With no `services` member the project's
   services are not started and the statement says so.
-- **The body** is shown in the statement under a line that says it is the project's text, each line prefixed
-  so it cannot pass for the statement's own (at most 14 lines of notes; the rest is in the file).
+- **The body** is the statement's `project_text` member, one item for each file with a body (the root file
+  first, then by path), source `declared`, cleaned and cut to 4096 bytes a file, 16 files and 16 KiB in all;
+  a cut says `clipped`, and a note says how many files' text was left out. It is rendered after the members
+  and before the notes, under a line that says the project wrote it, each line prefixed `  | ` so it cannot
+  pass for the statement's own. Not in force or found again, the same text is shown.
 - **Switch.** The box config `project_file` is `"on"` (the default) or `"off"` (nothing is read: no checks,
-  no services file, no body); `box.Options.ProjectFileOff` is the same for a Go program.
+  no services file, no project text); `box.Options.ProjectFileOff` is the same for a Go program.
 - **In place.** `serve --project-file=on` (off by default: a served directory has no one to ask, so the
   setting is the consent) reads the served directory's files at start. Their checks run in place, are
   never definitive, claim `check:project:<first 16 hex of the file's hash>` beside `check:run:<name>`, and
-  start no service (a check naming one is left out); the body goes in the statement.
+  start no service (a check naming one is left out); the body goes in the statement as `project_text`.
 
 ## Language servers
 
