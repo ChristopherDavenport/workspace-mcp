@@ -1,9 +1,12 @@
 package box
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -125,6 +128,19 @@ func (h *connHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
 	secret := r.Header.Get(RedeemHeader)
 	r.Header.Del(RedeemHeader)
+	// Only an initialize opens a session. A client may first probe with another
+	// request (server/discover) that names no session: it must not spend the
+	// secret or hold a place, so it is served by the probe server alone.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	if err != nil {
+		http.Error(w, "unreadable request", http.StatusBadRequest)
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if !startsSession(body) {
+		h.next.ServeHTTP(w, r)
+		return
+	}
 	if secret != "" && h.blockedNow() {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, tooManySecrets, http.StatusTooManyRequests)
@@ -158,6 +174,29 @@ func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
 	}
 	h.next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), connKey{}, conn)))
 	_ = conn.Attach()
+}
+
+// startsSession says whether a request body is an initialize (or a batch holding one).
+func startsSession(body []byte) bool {
+	var one struct {
+		Method string `json:"method"`
+	}
+	if json.Unmarshal(body, &one) == nil {
+		return one.Method == "initialize"
+	}
+	var many []struct {
+		Method string `json:"method"`
+	}
+	if json.Unmarshal(body, &many) == nil {
+		for _, m := range many {
+			if m.Method == "initialize" {
+				return true
+			}
+		}
+		return false
+	}
+	// Unparsable: let a session's server answer it as it always has.
+	return true
 }
 
 func (h *connHandler) reserve() bool {

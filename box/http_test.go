@@ -216,6 +216,49 @@ func TestAnHTTPConnectionWithASecretIsTheDerivedPlace(t *testing.T) {
 	k.noLeak(parent, []string{d.Secret}, true)
 }
 
+// A client may probe with a request that names no session (server/discover) before it
+// initializes, carrying the same headers: the probe must not spend the secret.
+func TestAProbeBeforeInitializeDoesNotSpendTheSecret(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	parent := k.parent()
+	d := k.derive(parent)
+	probe := `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}`
+	req, err := http.NewRequest(http.MethodPost, k.ts.URL, strings.NewReader(probe))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set(RedeemHeader, d.Secret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden {
+		t.Fatalf("the probe was refused: %d", resp.StatusCode)
+	}
+	time.Sleep(100 * time.Millisecond) // a session the probe wrongly made would rest its place by now
+	k.m.pmu.Lock()
+	rested := len(k.m.rested)
+	k.m.pmu.Unlock()
+	if rested != 0 {
+		t.Fatalf("the probe opened and rested the derived place (%d rests)", rested)
+	}
+	child := k.mustDial(d.Secret)
+	if _, isErr := child.do("status", `{}`); isErr {
+		t.Error("status refused in the child")
+	}
+	k.m.pmu.Lock()
+	reopened := len(k.m.reopened)
+	k.m.pmu.Unlock()
+	if reopened != 0 {
+		t.Errorf("the child reopened a place that was opened once (%d)", reopened)
+	}
+}
+
 func TestAWrongSecretIsRefusedAndTooManyAreBlocked(t *testing.T) {
 	k := newHTTPKit(t, HTTPOptions{}, nil)
 	parent := k.parent()
