@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ChristopherDavenport/agentecosystem/checks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
 	"github.com/ChristopherDavenport/agentworkspace/container"
@@ -37,9 +38,8 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/box"
-	"github.com/ChristopherDavenport/workspace-mcp/tools"
+	lang "github.com/ChristopherDavenport/workspace-mcp/language"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
-	"github.com/ChristopherDavenport/workspace-mcp/unit"
 )
 
 // offeringPath is the place's offering binary, which the maker mounts read-only
@@ -163,6 +163,21 @@ type boxConfig struct {
 	// Checks are the named checks the model may run (package box's Check): the
 	// server's own plans, never read from the place.
 	Checks map[string]box.Check `json:"checks,omitempty"`
+	// EcosystemChecks says which ecosystems' checks the box derives from the place's projects:
+	// a list of names (go, rust, typescript, python), "all" (the default when absent) or "off".
+	EcosystemChecks ecoChecks `json:"ecosystem_checks,omitempty"`
+	// PeersMax is how many derived places a parent's session holds at once (offered,
+	// working or resting); zero is 4.
+	PeersMax int `json:"peers_max,omitempty"`
+	// LanguageServers are the ecosystems whose language servers a session may
+	// start in its place, as language.Resolve takes them (names, or "all"); none
+	// offers no language tools. The file is the server's own, which the model
+	// cannot write, so naming an ecosystem here is the consent to start its server
+	// (as serve's --language-servers is).
+	LanguageServers []string `json:"language_servers,omitempty"`
+	// LanguageServersMax is the most language servers running at once in a place; 0
+	// is the library's default.
+	LanguageServersMax int `json:"language_servers_max,omitempty"`
 	// CheckKeptRuns is how many runs' output the maker keeps for each place
 	// (checkout's MaxKeptRuns); zero is checkout's default. The box reads the
 	// maker's own number back (KeptRuns), so there is one.
@@ -232,6 +247,22 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	}
 	if err := checkServers(cfg.Servers); err != nil {
 		return boxConfig{}, err
+	}
+	if err := cfg.EcosystemChecks.check(); err != nil {
+		return boxConfig{}, err
+	}
+	if cfg.PeersMax < 0 {
+		return boxConfig{}, fmt.Errorf("peers_max %d is negative", cfg.PeersMax)
+	}
+	if cfg.LanguageServersMax < 0 {
+		return boxConfig{}, fmt.Errorf("language_servers_max %d is negative", cfg.LanguageServersMax)
+	}
+	if len(cfg.LanguageServers) > 0 {
+		names, err := lang.Resolve(cfg.LanguageServers)
+		if err != nil {
+			return boxConfig{}, fmt.Errorf("language_servers: %w", err)
+		}
+		cfg.LanguageServers = names
 	}
 	if cfg.CheckKeptRuns < 0 || cfg.CheckClipBytes < 0 {
 		return boxConfig{}, fmt.Errorf("check_kept_runs %d and check_clip_bytes %d are negative", cfg.CheckKeptRuns, cfg.CheckClipBytes)
@@ -360,13 +391,19 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 			if maxRead > 0 {
 				argv = append(argv, "--max-read", strconv.FormatInt(maxRead, 10))
 			}
+			// The language servers, if the config names any, are the box's to add
+			// (box.Options.Language): the place's own program runs them, in the place.
 			return argv
 		},
-		Sets:         sets,
-		MaxReadBytes: maxRead,
-		Checks:       cfg.Checks,
-		KeptRuns:     m.KeptRuns(),
-		ClipBytes:    cfg.CheckClipBytes,
+		Sets:            sets,
+		MaxReadBytes:    maxRead,
+		Language:        box.Language{Servers: cfg.LanguageServers, Max: cfg.LanguageServersMax},
+		Peers:           box.Peers{Max: cfg.PeersMax},
+		EcosystemChecks: box.EcosystemChecks{Enabled: cfg.EcosystemChecks.enabled()},
+		StateDir:        cfg.StateDir,
+		Checks:          cfg.Checks,
+		KeptRuns:        m.KeptRuns(),
+		ClipBytes:       cfg.CheckClipBytes,
 	}
 }
 
@@ -453,95 +490,19 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		fmt.Fprintf(stderr, "%s: --config is required: the place's image is named there\n", name)
 		return 2
 	}
-	cfg, err := loadBoxConfig(*config)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: --config %s: %v\n", name, *config, err)
-		return 2
-	}
-	self, err := os.Executable()
+	bs, err := o.NewBoxServer(ctx, BoxServerOptions{
+		Config: *config, Dir: abs, MaxRead: *maxRead, AllowRW: *allowRW, AllowPersistent: *allowPersistent, Stderr: stderr,
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return 1
-	}
-	// The units come first: their secrets are read and taken out of this
-	// process's environment before anything is started.
-	var units *unit.Set
-	if len(cfg.Servers) > 0 {
-		if in, err := within(*config, abs); err != nil || in {
-			if err == nil {
-				err = errors.New("it declares servers, so it must be outside --dir, where the tools could rewrite it")
-			}
-			fmt.Fprintf(stderr, "%s: --config %s: %v\n", name, *config, err)
+		var u *usageError
+		if errors.As(err, &u) {
 			return 2
 		}
-		list, err := boxUnits(cfg.Servers)
-		if err != nil {
-			fmt.Fprintf(stderr, "%s: %v\n", name, err)
-			return 1
-		}
-		units, err = unit.New(list, unit.Options{
-			Proxy:   &container.ProxySidecar{Binary: self, Args: o.words("box", "egress")},
-			LockDir: cfg.LockDir,
-			Labels:  o.unitLabels(),
-			Docker:  o.docker,
-		})
-		if err != nil {
-			fmt.Fprintf(stderr, "%s: %v\n", name, err)
-			return 2
-		}
-		// Closed below before the server is; this covers a failure on the way.
-		defer units.Close()
-	}
-	plan, nw, names, err := o.boxPlan(cfg, abs, self)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return 2
-	}
-	plan.Docker = o.docker
-	m, err := checkout.NewDocker(plan)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}
-	// A program's own sets are asked for over the location, only for what
-	// they define. The standard set needs no workspace for that.
-	var (
-		ws    workspace.Workspace
-		files *tools.Files
-	)
-	if o.Sets != nil {
-		local, err := workspace.NewLocal(abs, tools.DefaultEnv(nil))
-		if err != nil {
-			fmt.Fprintf(stderr, "%s: --dir %s: %v\n", name, abs, err)
-			return 1
-		}
-		defer local.Close()
-		ws, files = local, tools.NewFiles(local)
-	}
-	sets, err := o.sets(ws, files)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return 1
-	}
-	opts := o.boxOptions(cfg, boxFlags{dir: abs, maxRead: *maxRead, allowRW: *allowRW, allowPersistent: *allowPersistent}, m, nw, names, sets)
-	if err := checkRequest(opts.Request); err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return 2
-	}
-	// The maker's own words of a refused check are the server's log, not the
-	// model's.
-	opts.OnError = func(ref string, err error) {
-		fmt.Fprintf(stderr, "%s: check %s: %v\n", name, ref, err)
-	}
-	// A nil *unit.Set in the interface would not be nil.
-	if units != nil {
-		opts.Units = units
-	}
-	srv, err := box.NewServer(opts)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return 1
-	}
+	defer bs.Close()
+	srv, cfg := bs.Server, bs.cfg
 	// The units' sweep runs while the box serves, so that neither initialize
 	// nor a make waits for it. The box's end cuts it short, and waits for it to
 	// have stopped.
@@ -564,7 +525,7 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		// The sweep writes to stderr too, so it has stopped before this does.
 		stopSweep()
 		<-swept
-		fmt.Fprintf(stderr, "%s: %v\n", name, errors.Join(err, srv.Close()))
+		fmt.Fprintf(stderr, "%s: %v\n", name, errors.Join(err, bs.Close()))
 		return 1
 	}
 	// The input's end, the session's or the context's. A session does not end
@@ -582,10 +543,7 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	case <-ctx.Done():
 	}
 	stopSweep()
-	var unitsErr error
-	if units != nil {
-		unitsErr = units.Close()
-	}
+	unitsErr := bs.CloseUnits()
 	// The other requests are answered before Close, unless the context ended.
 	select {
 	case <-ended:
@@ -593,11 +551,65 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	}
 	// Close ends the session that is still open, and waits until its place is
 	// settled.
-	err = errors.Join(unitsErr, srv.Close())
+	err = errors.Join(unitsErr, bs.Close())
 	<-swept
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}
 	return 0
+}
+
+// ecoChecks is the config's ecosystem_checks: a string ("all" or "off") or a list of
+// ecosystem names. Absent is "all".
+type ecoChecks struct {
+	set   bool
+	names []string
+}
+
+func (e *ecoChecks) UnmarshalJSON(b []byte) error {
+	e.set = true
+	var one string
+	if json.Unmarshal(b, &one) == nil {
+		e.names = []string{one}
+		return nil
+	}
+	if err := json.Unmarshal(b, &e.names); err != nil {
+		return errors.New(`ecosystem_checks is "all", "off" or a list of ecosystems`)
+	}
+	return nil
+}
+
+// MarshalJSON is the form the file had.
+func (e ecoChecks) MarshalJSON() ([]byte, error) {
+	if !e.set || len(e.names) == 1 {
+		return json.Marshal(e.enabled())
+	}
+	return json.Marshal(e.names)
+}
+
+// enabled are the ecosystems to derive for: none when off.
+func (e ecoChecks) enabled() []string {
+	switch {
+	case !e.set:
+		return []string{"all"}
+	case len(e.names) == 1 && e.names[0] == "off", len(e.names) == 0:
+		return nil
+	}
+	return e.names
+}
+
+func (e ecoChecks) check() error {
+	if !e.set || (len(e.names) == 1 && (e.names[0] == "off" || e.names[0] == "all")) {
+		return nil
+	}
+	for _, n := range e.names {
+		if n == "off" {
+			return errors.New(`ecosystem_checks: "off" is not a name in a list`)
+		}
+		if _, ok := checks.Shipped()[n]; !ok && n != "all" {
+			return fmt.Errorf("ecosystem_checks: no checks are shipped for %q", n)
+		}
+	}
+	return nil
 }

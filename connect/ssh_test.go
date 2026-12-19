@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -461,5 +462,108 @@ func TestSSHRefusesItsOptions(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), "sekrit") {
 			t.Errorf("an environment entry is repeated: %v", err)
 		}
+	}
+}
+
+func TestSSHRefusesBadLanguageServerOptions(t *testing.T) {
+	ok := SSHTarget{Host: "box", Path: "/srv"}
+	p := Provision{Name: "workspace-mcp"}
+	for _, tc := range []struct {
+		o    SSHOptions
+		want string
+	}{
+		{SSHOptions{LanguageServers: []string{"Go"}}, "not an ecosystem name"},
+		{SSHOptions{LanguageServers: []string{"go;rm"}}, "not an ecosystem name"},
+		{SSHOptions{LanguageServers: []string{"go,rust"}}, "not an ecosystem name"},
+		{SSHOptions{LanguageServers: []string{""}}, "not an ecosystem name"},
+		{SSHOptions{LanguageServers: []string{"go"}, LanguageServersMax: -1}, "negative"},
+		{SSHOptions{LanguageServersMax: 2}, "no language server is"},
+	} {
+		tc.o.Program = "/nonexistent/ssh"
+		_, err := SSH(ok, p, tc.o)(context.Background())
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%+v: %v, want %q", tc.o, err, tc.want)
+		}
+	}
+}
+
+// The serve script passes the language servers, and finds out a program that does
+// not know the flag before it runs anything.
+func TestSSHServeScriptLanguageServers(t *testing.T) {
+	dir := t.TempDir()
+	prog := func(name, help string) string {
+		path := filepath.Join(dir, name)
+		must(t, os.WriteFile(path, []byte("#!/bin/sh\ncase \"$*\" in\n*\"serve -h\") echo '"+help+"' >&2;;\n*) echo ran \"$@\";;\nesac\n"), 0o755))
+		return path
+	}
+	newer := prog("new", "Usage of serve: -language-servers string -dir string")
+	older := prog("old", "Usage of serve: -dir string")
+	script := func(program string, o SSHOptions) (string, error) {
+		d := &sshDialer{t: SSHTarget{Host: "box", Path: "/srv"}, p: Provision{Name: "workspace-mcp", Prefix: []string{"workspace-mcp"}}, o: o}
+		return d.serveScript(&sshChosen{program: program, dir: dir})
+	}
+	run := func(s string) (string, int) {
+		cmd := exec.Command("sh", "-c", s)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir}
+		out, err := cmd.CombinedOutput()
+		code := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		}
+		return string(out), code
+	}
+	o := SSHOptions{LanguageServers: []string{"go", "rust"}, LanguageServersMax: 2}
+	s, err := script(newer, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(s, "!\\") {
+		t.Errorf("the script has a ! or a backslash: %s", s)
+	}
+	out, code := run(s)
+	if code != 0 || !strings.Contains(out, "ws-ready") || !strings.Contains(out, "--language-servers=go,rust") || !strings.Contains(out, "--language-servers-max=2") {
+		t.Errorf("a program that serves language tools: exit %d, %q", code, out)
+	}
+	out, code = run(mustScript(t, script, older, o))
+	if code != languageUnsupported || strings.Contains(out, "ws-ready") || strings.Contains(out, "ran ") || !strings.Contains(out, "does not serve language tools") {
+		t.Errorf("a program that does not: exit %d, %q", code, out)
+	}
+	// With none asked for the older program is run as before, and told of nothing.
+	s, err = script(older, SSHOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, code := run(s); code != 0 || strings.Contains(out, "language") || !strings.Contains(out, "ws-ready") {
+		t.Errorf("no language servers: exit %d, %q", code, out)
+	}
+}
+
+func mustScript(t *testing.T, script func(string, SSHOptions) (string, error), program string, o SSHOptions) string {
+	t.Helper()
+	s, err := script(program, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// A dial with language servers reaches a remote program that serves them.
+func TestSSHServesLanguageTools(t *testing.T) {
+	f := newFakeRemote(t)
+	must(t, os.Mkdir(filepath.Join(f.home, "project"), 0o755))
+	o := f.options()
+	o.LanguageServers = []string{"go"}
+	r, err := dialSSH(t, f, "ssh://box/~/project", selfProvision(t), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, s := range r.Sets() {
+		if s.ID == "workspace-mcp/language" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the remote offers no language set: %v", r.Sets())
 	}
 }

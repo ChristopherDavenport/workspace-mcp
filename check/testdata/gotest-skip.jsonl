@@ -1,0 +1,13 @@
+{"Time":"2026-12-19T07:07:05.786332969-08:00","Action":"start","Package":"example.com/m"}
+{"Time":"2026-12-19T07:07:05.789399382-08:00","Action":"run","Package":"example.com/m","Test":"TestSkipped"}
+{"Time":"2026-12-19T07:07:05.78943772-08:00","Action":"output","Package":"example.com/m","Test":"TestSkipped","Output":"=== RUN   TestSkipped\n"}
+{"Time":"2026-12-19T07:07:05.789482736-08:00","Action":"output","Package":"example.com/m","Test":"TestSkipped","Output":"    a_test.go:3: later\n"}
+{"Time":"2026-12-19T07:07:05.789508373-08:00","Action":"output","Package":"example.com/m","Test":"TestSkipped","Output":"--- SKIP: TestSkipped (0.00s)\n"}
+{"Time":"2026-12-19T07:07:05.789513239-08:00","Action":"skip","Package":"example.com/m","Test":"TestSkipped","Elapsed":0}
+{"Time":"2026-12-19T07:07:05.789518462-08:00","Action":"run","Package":"example.com/m","Test":"TestRan"}
+{"Time":"2026-12-19T07:07:05.789520959-08:00","Action":"output","Package":"example.com/m","Test":"TestRan","Output":"=== RUN   TestRan\n"}
+{"Time":"2026-12-19T07:07:05.78959585-08:00","Action":"output","Package":"example.com/m","Test":"TestRan","Output":"--- PASS: TestRan (0.00s)\n"}
+{"Time":"2026-12-19T07:07:05.789600216-08:00","Action":"pass","Package":"example.com/m","Test":"TestRan","Elapsed":0}
+{"Time":"2026-12-19T07:07:05.789605286-08:00","Action":"output","Package":"example.com/m","Output":"PASS\n"}
+{"Time":"2026-12-19T07:07:05.790176631-08:00","Action":"output","Package":"example.com/m","Output":"ok  \texample.com/m\t0.003s\n"}
+{"Time":"2026-12-19T07:07:05.790217906-08:00","Action":"pass","Package":"example.com/m","Elapsed":0.004}

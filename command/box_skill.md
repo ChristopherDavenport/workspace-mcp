@@ -60,6 +60,25 @@ covers tracked files and untracked files not ignored when the place was made.
 `return` says, for each check, whether the tree it carried is the one a run
 passed.
 
+## Language servers
+
+When the box offers the language tools (`language_server`, `definition`,
+`references`, `hover`, `symbols`, `rename` and `diagnostics`), a language
+server runs inside the place to answer them. It runs the project's code to
+analyse it, and nothing starts one but a query or `language_server start`.
+Nothing is pushed to you: read diagnostics with `diagnostics` after an edit.
+`rename` returns the edits and applies nothing. If the place's image has no
+server for the language, `language_server status` says why it failed.
+
+## Peers
+
+When the box offers `derived` and `bring`, a peer may work in a copy of your place. `derived`
+lists the copies by handle with their state (offered, working, resting, held, brought or gone)
+and, for held ones, the heads the peer returned. `bring` writes a held or brought one's heads
+as `refs/remotes/derived/<handle>/<branch>` in your repositories; merging them is yours, with
+git. You cannot read a copy's files: only what it returned reaches you, and only when you bring
+it. A copy that was not returned yet is refused, naming its state.
+
 ## Servers
 
 A box may also offer MCP servers beside the place, its units, which your

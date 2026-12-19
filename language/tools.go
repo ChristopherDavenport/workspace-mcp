@@ -163,6 +163,9 @@ func (t *toolkit) server() agenttool.Tool {
 				return agenttool.Facts{}, err
 			}
 			calls := []agenttool.FactCall{}
+			if in.Action == "status" {
+				calls = append(calls, subject("language_server:status"))
+			}
 			if in.Action == "rescan" {
 				calls = append(calls, subject("language_server:rescan"))
 			}
@@ -181,6 +184,12 @@ func (t *toolkit) server() agenttool.Tool {
 					// A pair that does not exist is still named, so a policy sees it.
 					calls = append(calls, subject("language_server:"+in.Action+":"+in.Ecosystem+":"+dirName(strings.Trim(in.Dir, "/"))))
 				}
+			}
+			if len(calls) == 0 {
+				// Whatever the action, the call says what it is: a policy reads an empty
+				// claim as one that could not say. An action that is none of ours is named
+				// as it was given, and the call refuses it.
+				calls = append(calls, subject("language_server:"+oneAction(in.Action)))
 			}
 			return agenttool.Facts{Calls: calls}, nil
 		})))
@@ -453,3 +462,21 @@ const posHelp = "Give the file, the 1-based line, and either the column (in char
 // cleanErr is an error of the manager's or of discovery, whose text may hold a
 // name from the place, as server text is cleaned.
 func cleanErr(err error) error { return errors.New(one(err.Error())) }
+
+// oneAction is an action as it goes into a subject: its first 32 characters of
+// lower-case letters and digits, and "none" for the rest.
+func oneAction(a string) string {
+	var b strings.Builder
+	for _, r := range a {
+		if b.Len() >= 32 {
+			break
+		}
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "none"
+	}
+	return b.String()
+}

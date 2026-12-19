@@ -24,6 +24,7 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/container"
 
+	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -66,6 +67,22 @@ type Options struct {
 	// non-nil error refuses it with its text. nil allows the ecosystems the flag
 	// names: under serve the flag is the consent.
 	AllowStart func(ctx context.Context, p lsp.Pair) error
+	// Checks are the checks serve offers to the model, run in place in the served
+	// directory (what --checks file gives too, which may not repeat a name). They
+	// are refused if they ask what only a made place can do (check.ValidateInPlace).
+	Checks map[string]check.Check
+	// CheckKeptRuns is how many runs' output a check keeps, and CheckClipBytes the
+	// end of a command's output a result carries; zero is the default of each.
+	CheckKeptRuns, CheckClipBytes int
+	// EcosystemChecks are the ecosystems (go, rust, typescript, python, or all) whose checks
+	// serve derives from the served directory's projects, as --ecosystem-checks does; none
+	// derives nothing. They run project code on this machine as the user, in place, so the
+	// default is none: the harness or the person decides.
+	EcosystemChecks []string
+	// CheckStateDir is where the runs of checks in place keep their output, an
+	// absolute directory; "" is a directory keyed by the served directory under the
+	// user's cache directory.
+	CheckStateDir string
 	// Self are the words that reach Main in this program's binary, such as
 	// {"workspace-mcp"} for "dax workspace-mcp"; none for workspace-mcp
 	// itself. A box runs this binary again, as the offering in a place

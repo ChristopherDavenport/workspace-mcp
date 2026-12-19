@@ -198,7 +198,10 @@ func TestALateReturnAfterTheSessionEndIsRefused(t *testing.T) {
 	srv := newBox(t, o)
 	// The session is driven directly: once its end has run, no client can
 	// reach it, so a late return is the one the session's own call makes.
-	s := srv.newSession()
+	s, err := srv.newSession()
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := bounded(t)
 	if _, err := s.makePlace(ctx, makeArgs{Persistent: true}); err != nil {
 		t.Fatalf("make persistent: %v", err)

@@ -5,12 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/check"
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/language"
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -84,9 +90,52 @@ type Options struct {
 	// (it may name host paths), under the reference the result gives. nil drops
 	// it.
 	OnError func(ref string, err error)
+	// Language says which language servers the box offers: the set
+	// workspace-mcp/language is relayed from the place, whose own program runs the
+	// servers inside the place and holds the start policy (its AllowStart). The
+	// ecosystems, as language.Resolve gives them, and the cap on servers running
+	// at once (0 is the library's). With none, the set is not relayed. A place
+	// whose program does not serve the set does not fail the make: the language
+	// tools say they are not available there, and its statement says so.
+	//
+	// NewServer applies it whole, so that it cannot be half applied: it adds the
+	// language set to Sets unless Sets already hold it, and adds --language-servers
+	// (and --language-servers-max) to the argv Offer gives unless that argv has the
+	// flag already. A harness sets Language and nothing else of it.
+	Language Language
+	// EcosystemChecks derives checks from the place's projects when it is made: a Go
+	// project gets go-test and go-vet with no config. Enabled names the ecosystems (go,
+	// rust, typescript, python), or all; none derives nothing. A configured check of the
+	// same name replaces a derived one.
+	EcosystemChecks EcosystemChecks
+	// StateDir is where the box keeps, across its own runs, what it knows of a place: the
+	// names of the checks derived when a persistent place was first made, so that a later
+	// session can say one is gone. Empty keeps it in memory, for as long as the server lives.
+	StateDir string
+	// Peers bound the derived places a parent's session holds, when the maker keeps
+	// them (workspace.Deriver, PeerPlaces and Bringer): how many at once, and how long
+	// one waits to be opened. Without those interfaces the peer tools are not offered
+	// and derive says so.
+	Peers Peers
 	// ReturnTimeout bounds the return of a session's place at the session's
 	// end. Zero is ten minutes.
 	ReturnTimeout time.Duration
+}
+
+// Language is what a box offers of language servers.
+type Language struct {
+	// Servers are the ecosystems whose servers may be started in the place.
+	Servers []string
+	// Max is the most servers running at once; 0 is the library's default.
+	Max int
+}
+
+// EcosystemChecks is what a box derives its checks from.
+type EcosystemChecks struct {
+	// Enabled are the ecosystems, or "all"; none is none.
+	Enabled []string
+	// Kinds restricts the kinds of check ("test", "vet"); none is every kind.
+	Kinds []string
 }
 
 // boxKind is the kind a box names its offering by, before a place is made.
@@ -112,6 +161,12 @@ type Server struct {
 	rel *relay
 	// statements are the units' statements, by name; nil without Units.
 	statements map[string]workspace.Place
+	// langProv is the provider Options.Language made, closed with the server.
+	langProv   *language.Provider
+	kept       map[string]keptRecord // what was derived when each place was first made
+	lastEngine *check.Engine         // the check engine of the session that made last
+	// peerReg holds the redeem secrets and the derived places of every session.
+	peerReg *peerRegistry
 	// checks are the validated checks; nil when none is offered.
 	checks *checks
 
@@ -140,7 +195,7 @@ func NewServer(o Options) (*Server, error) {
 	if k, ok := o.Maker.(interface{ KeptRuns() int }); ok && o.KeptRuns == 0 {
 		o.KeptRuns = k.KeptRuns()
 	}
-	cks, err := newChecks(o.Maker, o.Checks, o.KeptRuns)
+	cks, err := newChecks(o.Maker, o.Checks, o.KeptRuns, len(o.EcosystemChecks.Enabled) > 0)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +203,18 @@ func NewServer(o Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's sets: %w", err)
 	}
-	s := &Server{o: o, rel: rel, checks: cks, holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
+	o.Request.Workdir = normWorkdir(o.Request.Workdir)
+	var langProv *language.Provider
+	if len(o.Language.Servers) > 0 {
+		var lerr error
+		if o, rel, langProv, lerr = applyLanguage(o, rel); lerr != nil {
+			return nil, lerr
+		}
+	}
+	if o.StateDir != "" {
+		(&Server{o: o}).pruneKept()
+	}
+	s := &Server{o: o, rel: rel, langProv: langProv, checks: cks, peerReg: newPeerRegistry(), holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
 	if o.Units != nil {
 		if s.statements, err = unitStatements(o.Units); err != nil {
 			return nil, err
@@ -162,10 +228,16 @@ func NewServer(o Options) (*Server, error) {
 // session's place stands. The session's place is settled when the session
 // ends. Server.Close waits for that.
 func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSession, error) {
-	sess := s.newSession()
+	sess, err := s.newSession()
+	if err != nil {
+		return nil, err
+	}
 	first := []toolset.Builder{sess.lifecycle(), sess.fetchSet()}
 	if s.checks != nil {
 		first = append(first, sess.checkSet())
+	}
+	if _, ok := newPeerMaker(s.o.Maker); ok {
+		first = append(first, sess.peerSet())
 	}
 	sets := append(first, s.rel.builders(sess.l)...)
 	o := offer.ServeOptions{
@@ -248,9 +320,75 @@ func (s *Server) Close() error {
 		_ = ss.Close()
 	}
 	s.ends.Wait()
+	var perr error
+	if s.langProv != nil {
+		perr = s.langProv.Close()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return errors.Join(s.errs...)
+	return errors.Join(append(slices.Clone(s.errs), perr)...)
+}
+
+// applyLanguage makes Options.Language whole: the language set is among the sets the
+// box relays, and the argv of the place's program says which servers it runs. The
+// provider it makes (nil when the harness's sets held the set already) only lets the
+// relay know the set's definitions; the place's program runs the servers.
+func applyLanguage(o Options, rel *relay) (Options, *relay, *language.Provider, error) {
+	var prov *language.Provider
+	if !slices.ContainsFunc(rel.sets, func(s handshake.SetID) bool { return s.ID == language.ID }) {
+		var err error
+		if prov, err = language.New(language.Options{Enabled: o.Language.Servers, MaxRunning: o.Language.Max}); err != nil {
+			return o, rel, nil, fmt.Errorf("box: Language: %w", err)
+		}
+		sets := append(slices.Clone(o.Sets), prov.Builder())
+		nrel, err := newRelay(sets, o.MaxReadBytes)
+		if err != nil {
+			prov.Close()
+			return o, rel, nil, fmt.Errorf("box: the place's sets: %w", err)
+		}
+		o.Sets, rel = sets, nrel
+	}
+	offer, lang := o.Offer, o.Language
+	// The flags go in right after the serve word, where they are the program's own and
+	// not words of a command it runs: an argv with none cannot take them.
+	if !slices.Contains(offer(workspace.Made{}), "serve") {
+		if prov != nil {
+			prov.Close()
+		}
+		return o, rel, nil, errors.New("box: Options.Language is set, but the argv Options.Offer gives has no serve word to put --language-servers after")
+	}
+	o.Offer = func(m workspace.Made) []string {
+		argv := offer(m)
+		at := slices.Index(argv, "serve")
+		if at < 0 {
+			return slices.Clone(argv)
+		}
+		var add []string
+		if !hasFlag(argv, "language-servers") {
+			add = append(add, "--language-servers", strings.Join(lang.Servers, ","))
+		}
+		if lang.Max > 0 && !hasFlag(argv, "language-servers-max") {
+			add = append(add, "--language-servers-max", strconv.Itoa(lang.Max))
+		}
+		out := make([]string, 0, len(argv)+len(add))
+		out = append(out, argv[:at+1]...)
+		out = append(out, add...)
+		return append(out, argv[at+1:]...)
+	}
+	return o, rel, prov, nil
+}
+
+// hasFlag says whether argv has the flag name exactly, as --name, --name=value, -name or
+// -name=value: not a longer flag that starts with it (--name-max is not --name).
+func hasFlag(argv []string, name string) bool {
+	return slices.ContainsFunc(argv, func(a string) bool {
+		for _, dash := range []string{"--", "-"} {
+			if a == dash+name || strings.HasPrefix(a, dash+name+"=") {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // beginMake counts a make in flight, so that Close waits for it. A make that

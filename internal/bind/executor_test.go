@@ -3,6 +3,7 @@ package bind
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -69,5 +70,35 @@ func TestBuildClosesTheToolsOfASetItRefuses(t *testing.T) {
 	}
 	if n := closed.Load(); n != 3 {
 		t.Errorf("closed %d tools, want 3: the first set's read, and the refused set's read and ls", n)
+	}
+}
+
+func TestASetsOwnCloseRunsOnceWhenTheExecutorCloses(t *testing.T) {
+	var order []string
+	mk := func(id string) toolset.Builder {
+		return func(toolset.Env) (toolset.Set, error) {
+			return toolset.Set{ID: id, Version: "1", Close: func() error { order = append(order, id); return nil }}, nil
+		}
+	}
+	x, err := Build(toolset.Env{}, mk("a"), mk("b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(order) != 0 {
+		t.Fatalf("closed early: %v", order)
+	}
+	if err := x.Close(); err != nil || x.Close() != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if strings.Join(order, "") != "ba" {
+		t.Errorf("the sets closed %v; want each once, the last added first", order)
+	}
+	// A set that is refused is closed, and the build fails.
+	var closed bool
+	_, err = Build(toolset.Env{}, func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{Version: "1", Close: func() error { closed = true; return nil }}, nil
+	})
+	if err == nil || !closed {
+		t.Errorf("a refused set: %v, closed %v", err, closed)
 	}
 }

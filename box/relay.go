@@ -67,6 +67,9 @@ type lazy struct {
 	// guard refuses a call before it is relayed: it returns the refusal's error,
 	// or nil. Set once, before the session serves.
 	guard func(ctx context.Context, tool string, args []byte) error
+	// unavailable says a tool cannot be served from the place (its program does not
+	// serve it), at claim time as at call time: an error, or nil.
+	unavailable func(tool string) error
 }
 
 var (
@@ -120,6 +123,11 @@ func (l *lazy) Tools(context.Context) ([]bind.Tool, error) {
 
 // Facts is the place's claim for the call, or errNoPlace.
 func (l *lazy) Facts(ctx context.Context, c bind.Call) (agenttool.Facts, error) {
+	if l.unavailable != nil {
+		if err := l.unavailable(c.Tool); err != nil {
+			return agenttool.Facts{}, err
+		}
+	}
 	x, err := l.place()
 	if err != nil {
 		return agenttool.Facts{}, err
@@ -138,14 +146,16 @@ func (l *lazy) Replay(ctx context.Context, c bind.Call) agenttool.Replay {
 
 // Call runs the call in the place, or fails with errNoPlace.
 func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) {
-	x, err := l.place()
-	if err != nil {
-		return agenttool.Result{}, err
-	}
+	// A refusal is told before the lack of a place: a session whose place is over has
+	// none, and says why.
 	if l.guard != nil {
 		if err := l.guard(ctx, c.Tool, c.Args); err != nil {
 			return failed(err, nil)
 		}
+	}
+	x, err := l.place()
+	if err != nil {
+		return agenttool.Result{}, err
 	}
 	return x.Call(ctx, c)
 }

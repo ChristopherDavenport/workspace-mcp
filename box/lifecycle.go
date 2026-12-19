@@ -25,7 +25,7 @@ import (
 // whose place has no network.
 const (
 	PlaceSetID      = "workspace-mcp/place"
-	PlaceSetVersion = "1"
+	PlaceSetVersion = "2"
 	FetchSetID      = "workspace-mcp/fetch"
 	FetchSetVersion = "1"
 )
@@ -45,7 +45,14 @@ const (
 type makeArgs struct {
 	Mode       workspace.MakeMode `json:"mode,omitempty" desc:"clone (the default): the place holds clones of the repositories, isolated from them. rw: the person's own repositories, written in place; the place is not isolated, and the server must allow it"`
 	Persistent bool               `json:"persistent,omitempty" desc:"Keep the place across sessions: a later make over the same location finds it again. The server must allow it"`
+	Secret     string             `json:"secret,omitempty" desc:"The redeem secret of a derived place, from derive: this session opens that place instead of making one. It takes no mode or persistence, and is the harness's alone"`
 	Stamp      string             `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+}
+
+// endArgs are return's and abandon's arguments.
+type endArgs struct {
+	DropPeers bool   `json:"drop_peers,omitempty" desc:"Drop the derived places this place still holds (offered, working, resting, or held and not brought), as the call ends the place; without it a place with any is not ended, and the refusal says what would be lost"`
+	Stamp     string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
 // noArgs are the arguments of the tools that take none but the stamp.
@@ -63,6 +70,7 @@ func (s *session) lifecycle() toolset.Builder {
 			Tools: []agenttool.Tool{
 				s.makeTool(), s.returnTool(), s.abandonTool(),
 				s.statusTool(), s.discardsTool(), s.sweepTool(),
+				s.deriveTool(), s.dropTool(),
 			},
 			ReadOnly: []string{toolStatus, toolDiscards},
 		}, nil
@@ -81,6 +89,11 @@ func (s *session) makeTool() agenttool.Tool {
 // makeFacts claims the location the server makes over, and the mode and
 // persistence the call asks for beyond the default.
 func (s *session) makeFacts(a makeArgs) agenttool.Facts {
+	if a.Secret != "" {
+		// What the secret opens is the server's to say; the claim names that a derived
+		// place is opened, never the secret.
+		return agenttool.Facts{Calls: []agenttool.FactCall{subject("peer:open")}}
+	}
 	calls := []agenttool.FactCall{subject("location:" + s.srv.o.Request.Location)}
 	if a.Mode == workspace.ModeRW {
 		calls = append(calls, subject("mode:rw"))
@@ -94,27 +107,33 @@ func (s *session) makeFacts(a makeArgs) agenttool.Facts {
 func (s *session) returnTool() agenttool.Tool {
 	return tool(toolReturn,
 		"Carry the place's work back as git objects: the repositories it landed or refused, what was dropped, and what needs a review. The place's offering is closed first. Once begun it is not cut short by a cancel: it ends when the maker does, or at the server's return timeout. It can be called again; a partial result comes back beside an error.",
-		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
+		func(ctx context.Context, a endArgs) (agenttool.Result, error) {
 			if _, err := s.livePlace(); err != nil {
+				return failed(err, nil)
+			}
+			if err := s.peersBlockEnd(ctx, toolReturn, a.DropPeers); err != nil {
 				return failed(err, nil)
 			}
 			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				return s.endWith(tctx, toolReturn, s.srv.o.Maker.Return)
 			}, runningAs(toolReturn))
 		},
-		s.claim)
+		func(endArgs) agenttool.Facts { return s.claim(noArgs{}) })
 }
 
 func (s *session) abandonTool() agenttool.Tool {
 	return tool(toolAbandon,
 		"End the place: drop its work. What a return keeps for a terminal repository is kept, and the result says where. Once begun it is not cut short by a cancel: it ends when the maker does, or at the server's return timeout. A partial result comes back beside an error.",
-		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
+		func(ctx context.Context, a endArgs) (agenttool.Result, error) {
 			if _, err := s.livePlace(); err != nil {
+				return failed(err, nil)
+			}
+			if err := s.peersBlockEnd(ctx, toolAbandon, a.DropPeers); err != nil {
 				return failed(err, nil)
 			}
 			return s.endWith(ctx, toolAbandon, s.srv.o.Maker.Abandon)
 		},
-		s.claim)
+		func(endArgs) agenttool.Facts { return s.claim(noArgs{}) })
 }
 
 func (s *session) statusTool() agenttool.Tool {
@@ -126,7 +145,7 @@ func (s *session) statusTool() agenttool.Tool {
 				return failed(err, nil)
 			}
 			st, err := s.srv.o.Maker.Status(ctx, m.ID)
-			return done(st, err)
+			return s.cleanResult(done(st, err))
 		},
 		s.claim)
 }
@@ -140,7 +159,7 @@ func (s *session) discardsTool() agenttool.Tool {
 				return failed(err, nil)
 			}
 			d, err := s.srv.o.Maker.Discards(ctx, m.ID)
-			return done(d, err)
+			return s.cleanResult(done(d, err))
 		},
 		s.claim)
 }
@@ -155,6 +174,12 @@ func (s *session) sweepTool() agenttool.Tool {
 			}
 			if sw == nil {
 				sw = []workspace.Swept{}
+			}
+			for _, w := range sw {
+				// A place the sweep found over is not found again: its record goes.
+				if w.Action == "returned" || w.Action == "abandoned" || w.Action == "unmade" {
+					s.srv.forgetChecks(w.ID)
+				}
 			}
 			return done(sw, nil)
 		},

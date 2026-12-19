@@ -1281,3 +1281,28 @@ func TestTheGuardFailsClosedWhenThePinCannotBeRead(t *testing.T) {
 		t.Errorf("the log holds %v; want the maker's text under the reference", logged)
 	}
 }
+
+// Before a place is made the check tools still claim what they are: an empty claim
+// is read by a policy as one that could not say.
+func TestTheCheckToolsClaimSomethingBeforeAPlaceIsMade(t *testing.T) {
+	m := newCheckMaker(t)
+	r := client(t, newBox(t, checkOptions(m)))
+	for _, c := range []struct{ tool, args, want string }{
+		{toolCheck, `{"name":"test"}`, "check:run:test"},
+		{toolCheckStatus, `{}`, "check:status"},
+		{toolCheckOutput, `{"run":1,"step":"run","command":0}`, "check:output"},
+	} {
+		f, err := r.Facts(bounded(t), call(c.tool, c.args))
+		if err != nil || len(f.Calls) != 1 || f.Calls[0].Text != c.want {
+			t.Errorf("%s before make claims %+v, %v; want %s", c.tool, f.Calls, err, c.want)
+		}
+	}
+	// After make they add the place.
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	f, err := r.Facts(bounded(t), call(toolCheckStatus, `{}`))
+	if err != nil || len(f.Calls) != 2 || !strings.HasPrefix(f.Calls[0].Text, "place:") || f.Calls[1].Text != "check:status" {
+		t.Errorf("check_status after make claims %+v, %v", f.Calls, err)
+	}
+}

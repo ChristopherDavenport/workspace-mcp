@@ -38,6 +38,9 @@ deps:
 	  | grep -v '^github.com/ChristopherDavenport/agenttool' \
 	  | grep -v '^github.com/ChristopherDavenport/agentworkspace' \
 	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/lsp' \
+	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/checks' \
+	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/reader' \
+	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/internal/' \
 	  | grep -v '^github.com/ChristopherDavenport/agentpolicy' \
 	  | grep -v '^github.com/ChristopherDavenport/openresponses' \
 	  | grep -v '^github.com/ChristopherDavenport/agentturn$$' \
