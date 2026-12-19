@@ -386,6 +386,10 @@ type InPlaceOptions struct {
 	ClipBytes int
 	// OnError is told the text of an error a result does not show, under its reference.
 	OnError func(ref string, err error)
+	// Derived are checks derived from the served directory's projects (DiscoverEcosystem),
+	// added to the configured ones in their in-place form. Their runs claim
+	// check:derived:<ecosystem>, so a harness can ask before the first run.
+	Derived []Derived
 }
 
 // NewInPlaceEngine is the checks that serve offers: the engine over the served directory,
@@ -396,6 +400,10 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 	if err := ValidateInPlace(checks); err != nil {
 		return nil, err
 	}
+	// The checks an ecosystem has, in their in-place form: restore, remove and baseline
+	// dropped (they are the ecosystem's, not the user's, so they are not refused). A
+	// configured check of the same name replaces a derived one.
+	checks, _ = Merge(checks, o.Derived, true)
 	state := o.StateDir
 	if state == "" {
 		var err error

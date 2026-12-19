@@ -461,6 +461,16 @@ itself, as dax does). The `box` command serves standard input and output, one se
 client in another process that wants a second session needs a listener on the same server (an
 HTTP handler calling `Server.Connect` for each session), which is not built.
 
+`serve --ecosystem-checks=<list|all>` (and `command.Options.EcosystemChecks`; `check.InPlaceOptions.Derived`
+for a harness building the set in process) derives the checks of [Checks from the ecosystem](#checks-from-the-ecosystem)
+from the served directory's projects when it starts. It is off by default, since it runs project code on this
+machine as you. Each derived plan is passed through an in-place form: its `restore`, `remove` and `baseline` are
+dropped (they are the ecosystem's, not yours, so not refused as yours would be), and its line says "runs your tests
+as they are now; nothing is restored, so a pass is not definitive". A `--checks` entry of the same name replaces a
+derived one. A derived check's run also claims `check:derived:<ecosystem>`, so a harness can ask before the first
+run; the status and output claims are unchanged. A directory with no project offers no check set, and the
+statement says so.
+
 ### Language servers in a box
 
 `box.Options.Language` is applied whole by `NewServer`: it adds the language set to the relayed
