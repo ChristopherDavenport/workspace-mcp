@@ -75,7 +75,7 @@ func TestServeOffersTheLanguageToolsWhenEnabled(t *testing.T) {
 		texts = append(texts, n.Text)
 	}
 	joined := strings.Join(texts, "\n")
-	for _, want := range []string{"language server go in .: gopls", "language server rust in .: rust-analyzer", "runs the project's code", "nothing starts one but a query or language_server start", "diagnostics tool"} {
+	for _, want := range []string{"language server go in \".\": gopls", "language server rust in \".\": rust-analyzer", "runs the project's code", "nothing starts one but a query or language_server start", "diagnostics tool"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("the statement lacks %q: %s", want, joined)
 		}
@@ -162,11 +162,11 @@ func TestServeRealGoplsTwoModules(t *testing.T) {
 	if !strings.Contains(st, "go dir=a state=off") || !strings.Contains(st, "go dir=b state=off") {
 		t.Fatalf("status: %s", st)
 	}
-	if text := call("definition", `{"file":"a/a.go","line":5,"symbol":"A"}`); !strings.HasPrefix(text, "started: go a (start 1)\n") || !strings.Contains(text, "a/a.go:3:6:") {
+	if text := call("definition", `{"file":"a/a.go","line":5,"symbol":"A"}`); !strings.HasPrefix(text, "started during this call: go a (start 1)\n") || !strings.Contains(text, "a/a.go:3:6:") {
 		t.Errorf("a query in a: %q", text)
 	}
 	text := call("definition", `{"file":"b/b.go","line":5,"symbol":"B"}`)
-	if !strings.Contains(text, "started: go b (start 1)\n") || !strings.Contains(text, "stopped: ") || !strings.Contains(text, "at most 1 run at once") || !strings.Contains(text, "b/b.go:3:6:") {
+	if !strings.Contains(text, "started during this call: go b (start 1)\n") || !strings.Contains(text, "stopped: ") || !strings.Contains(text, "at most 1 run at once") || !strings.Contains(text, "b/b.go:3:6:") {
 		t.Errorf("a query in b under a cap of one: %q", text)
 	}
 	if st := call("language_server", `{"action":"status"}`); !strings.Contains(st, "go dir=a state=off starts=1") || !strings.Contains(st, "stopped to make room for") || !strings.Contains(st, "go dir=b state=ready starts=1") {

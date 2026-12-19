@@ -67,7 +67,7 @@ until it is switched to this one.
   for each workspace, shared by every session of a server, made at first use
   and ended by `Provider.Close`; `discover` is the one function that decides which
   pairs there are (`lsp.Discover`, once when the manager is made; `rescan` makes the
-  manager again only while no server runs). Tools only: nothing is pushed, no event and nothing
+  manager again only while no server runs, discovery outside the provider's lock). Tools only: nothing is pushed, no event and nothing
   attached to a write's result. Its tools' text is one `path:line:col: text`
   a line with a first line for what the model must know. `command`'s `serve`
   offers it with `--language-servers`, and `command.Options.AllowStart` is a

@@ -410,7 +410,7 @@ and ends with it.
 
 A query starts the server that covers its file when the policy allows it, and
 nothing else does (`symbols` with a query and `diagnostics` with no file start none);
-a query that starts one says `started: <ecosystem> <dir> (start N)` first. A start
+a query that starts one says `started during this call: <ecosystem> <dir> (start N)` first (the servers are shared, so another session's start in the same moment is reported too). A start
 that is not allowed says so, naming the flag. A Go program that serves the set
 itself passes `command.Options.AllowStart` or builds a `language.Provider` with
 its own `AllowStart`: it is asked for every start, explicit or a query's, and
@@ -419,12 +419,12 @@ the refusal is remembered for that pair: later queries answer "not started: refu
 (<reason>); language_server start asks again" without asking, and an explicit
 `language_server start` always asks and clears the memory, whatever the answer.
 
-The servers belong to the workspace, shared by every session of the server (they
+The memory of a refused start belongs to the workspace too. The servers belong to the workspace, shared by every session of the server (they
 are kept by the workspace's kind and root, so one root has one manager whatever
 workspace value a session holds, and the first value's workspace runs the servers),
 so `stop` and `start` act for every session.
 
-Claims: a query claims the file it reads, and, when the server that covers the
+Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing). A query claims the file it reads, and, when the server that covers the
 file is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
 policy that allows reads does not thereby allow a start; `language_server` claims
 `language_server:<action>:<ecosystem>:<dir>` (dir `.` is the root), for each pair
@@ -437,7 +437,7 @@ printed, a rename's new text of several lines) it is a block under a label of ou
 with every line prefixed `  | `, so only the tool's own words begin a line.
 
 Results are text, one location a line as `path:line:col: text`, with a first line
-for what the model must know: `started: <ecosystem> <dir> (start N)`, `stopped: <pair>
+for what the model must know: `started during this call: <ecosystem> <dir> (start N)`, `stopped: <pair>
 to start <pair>; at most N run at once`, `not answered: <why>` (and the state, and the
 pairs when none covers the file), `the server may be behind`, `truncated: N more` (or
 `truncated`), `unsettled: <files>`. A result is at most 100 KiB. The place statement lists the

@@ -135,7 +135,7 @@ func startedLines(m lsp.Meta, before []lsp.PairStatus) []string {
 			}
 		}
 		if m.Server.Starts > prev {
-			out = append(out, fmt.Sprintf("started: %s %s (start %d)", one(m.Server.Ecosystem), one(dirName(m.Server.Dir)), m.Server.Starts))
+			out = append(out, fmt.Sprintf("started during this call: %s %s (start %d)", one(m.Server.Ecosystem), one(dirName(m.Server.Dir)), m.Server.Starts))
 		}
 	}
 	return append(out, stoppedLines(m)...)

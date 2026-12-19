@@ -103,7 +103,7 @@ func (t *toolkit) result(lines []string) agenttool.Result {
 func (t *toolkit) manager(ctx context.Context) (*lsp.Manager, error) {
 	m, err := t.p.manager(ctx, t.ws)
 	if err != nil {
-		return nil, fmt.Errorf("the language servers are not available: %w", err)
+		return nil, fmt.Errorf("the language servers are not available: %s", one(err.Error()))
 	}
 	return m, nil
 }
@@ -191,7 +191,7 @@ func (t *toolkit) serverAction(ctx context.Context, m *lsp.Manager, in serverArg
 	case "status":
 		lines := statusLines(m.Status())
 		if e, err := t.p.entry(ctx, t.ws); err == nil {
-			lines = append(lines, reportLines(e.rep)...)
+			lines = append(lines, reportLines(e.st.report())...)
 		}
 		return lines, nil
 	case "rescan":
@@ -220,17 +220,17 @@ func (t *toolkit) serverAction(ctx context.Context, m *lsp.Manager, in serverArg
 		if in.Action == "stop" {
 			st, err := m.Stop(ctx, s.Ecosystem, s.Dir)
 			if err != nil {
-				return nil, err
+				return nil, cleanErr(err)
 			}
 			lines = append(lines, statusLines([]lsp.PairStatus{st})...)
 			continue
 		}
 		res, err := m.Start(context.WithValue(ctx, explicitKey{}, true), s.Ecosystem, s.Dir)
 		if err != nil {
-			return nil, err
+			return nil, cleanErr(err)
 		}
 		if res.Message != "" {
-			lines = append(lines, fmt.Sprintf("%s %s: %s", s.Ecosystem, dirName(s.Dir), words(res.Message)))
+			lines = append(lines, fmt.Sprintf("%s %s: %s", one(s.Ecosystem), one(dirName(s.Dir)), words(res.Message)))
 		}
 		lines = append(lines, statusLines([]lsp.PairStatus{res.Status})...)
 	}
@@ -244,7 +244,7 @@ func (t *toolkit) rescan(ctx context.Context, in serverArgs) ([]string, error) {
 	}
 	added, removed, rep, err := t.p.rescan(ctx, t.ws)
 	if err != nil {
-		return nil, err
+		return nil, cleanErr(err)
 	}
 	var lines []string
 	for _, p := range added {
@@ -449,3 +449,7 @@ func (t *toolkit) diagnostics() agenttool.Tool {
 
 // posHelp ends the descriptions of the tools that take a position.
 const posHelp = "Give the file, the 1-based line, and either the column (in characters) or the symbol text to find on that line (and its occurrence). The server covering the file is started when its configuration allows it."
+
+// cleanErr is an error of the manager's or of discovery, whose text may hold a
+// name from the place, as server text is cleaned.
+func cleanErr(err error) error { return errors.New(one(err.Error())) }

@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -224,7 +226,7 @@ func TestTheFirstQueryStartsTheServerAndStatusShowsIt(t *testing.T) {
 		t.Errorf("status before: %s", text)
 	}
 	text = k.must("definition", `{"file":"a.go","line":3,"symbol":"Hello"}`)
-	if text != "started: go . (start 1)\na.go:2:6: func Hello() string { return \"\" }" {
+	if text != "started during this call: go . (start 1)\na.go:2:6: func Hello() string { return \"\" }" {
 		t.Errorf("definition: %q", text)
 	}
 	text = k.must("language_server", `{"action":"status"}`)
@@ -379,7 +381,7 @@ func TestDiagnosticsReadAFileAndThePlaceAndNothingIsPushed(t *testing.T) {
 	k := newKit(t, nil)
 	k.write("b.go", "package a\nBAD line\nok\n")
 	text := k.must("diagnostics", `{"file":"b.go"}`)
-	if text != "started: go . (start 1)\nb.go:2:1: error: bad thing [fake E1]" {
+	if text != "started during this call: go . (start 1)\nb.go:2:1: error: bad thing [fake E1]" {
 		t.Errorf("diagnostics of a file: %q", text)
 	}
 	// With no file: the whole place, from the servers that are running.
@@ -504,7 +506,7 @@ func TestNotesSayWhatAServerDoes(t *testing.T) {
 		}
 	}
 	text := strings.Join(all, "\n")
-	for _, want := range []string{"language server go in .:", "off until a query or language_server start asks for it", "language server discovery: ", "go.work", "runs the project's code", "nothing starts one but a query or language_server start", "diagnostics are read with the diagnostics tool"} {
+	for _, want := range []string{"language server go in \".\":", "off until a query or language_server start asks for it", "language server discovery: ", "go.work", "runs the project's code", "nothing starts one but a query or language_server start", "diagnostics are read with the diagnostics tool"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the notes lack %q:\n%s", want, text)
 		}
@@ -647,14 +649,14 @@ func TestServerTextAndBlocks(t *testing.T) {
 
 func TestAQueryThatStartsAServerSaysSo(t *testing.T) {
 	k := newKit(t, nil)
-	if text := k.must("hover", `{"file":"a.go","line":2,"symbol":"Hello"}`); !strings.HasPrefix(text, "started: go . (start 1)\n") {
+	if text := k.must("hover", `{"file":"a.go","line":2,"symbol":"Hello"}`); !strings.HasPrefix(text, "started during this call: go . (start 1)\n") {
 		t.Errorf("the first query: %q", text)
 	}
-	if text := k.must("hover", `{"file":"a.go","line":2,"symbol":"Hello"}`); strings.Contains(text, "started:") {
+	if text := k.must("hover", `{"file":"a.go","line":2,"symbol":"Hello"}`); strings.Contains(text, "started during") {
 		t.Errorf("a query of a running server: %q", text)
 	}
 	k.must("language_server", `{"action":"stop","ecosystem":"go"}`)
-	if text := k.must("hover", `{"file":"a.go","line":2,"symbol":"Hello"}`); !strings.HasPrefix(text, "started: go . (start 2)\n") {
+	if text := k.must("hover", `{"file":"a.go","line":2,"symbol":"Hello"}`); !strings.HasPrefix(text, "started during this call: go . (start 2)\n") {
 		t.Errorf("a query after a stop: %q", text)
 	}
 	// A start by language_server is not a query's: its own result says it.
@@ -827,14 +829,14 @@ func TestTwoModulesAreTwoPairsAndEachQueryStartsItsOwn(t *testing.T) {
 	if !hasLine(st, "go dir=a state=off starts=0") || !hasLine(st, "go dir=b state=off starts=0") {
 		t.Fatalf("two Go modules and no go.work: %s", st)
 	}
-	if text := k.must("hover", `{"file":"a/a.go","line":2,"symbol":"A"}`); !strings.HasPrefix(text, "started: go a (start 1)\n") {
+	if text := k.must("hover", `{"file":"a/a.go","line":2,"symbol":"A"}`); !strings.HasPrefix(text, "started during this call: go a (start 1)\n") {
 		t.Errorf("a query in a: %q", text)
 	}
 	st = k.must("language_server", `{"action":"status"}`)
 	if !hasLine(st, "go dir=a state=ready starts=1") || !hasLine(st, "go dir=b state=off starts=0") {
 		t.Errorf("after the first query: %s", st)
 	}
-	if text := k.must("hover", `{"file":"b/b.go","line":2,"symbol":"B"}`); !strings.HasPrefix(text, "started: go b (start 1)\n") {
+	if text := k.must("hover", `{"file":"b/b.go","line":2,"symbol":"B"}`); !strings.HasPrefix(text, "started during this call: go b (start 1)\n") {
 		t.Errorf("a query in b: %q", text)
 	}
 	if st := k.must("language_server", `{"action":"status"}`); !hasLine(st, "go dir=a state=ready starts=1") || !hasLine(st, "go dir=b state=ready starts=1") {
@@ -860,7 +862,7 @@ func TestAGoWorkAtTheRootIsOnePair(t *testing.T) {
 	if !hasLine(st, "go dir=. state=off starts=0") || hasLine(st, "go dir=a") || hasLine(st, "go dir=b") {
 		t.Errorf("a go.work at the root: %s", st)
 	}
-	if text := k.must("hover", `{"file":"b/b.go","line":2,"symbol":"B"}`); !strings.HasPrefix(text, "started: go . (start 1)\n") {
+	if text := k.must("hover", `{"file":"b/b.go","line":2,"symbol":"B"}`); !strings.HasPrefix(text, "started during this call: go . (start 1)\n") {
 		t.Errorf("a query: %q", text)
 	}
 }
@@ -870,7 +872,7 @@ func TestTheCapStopsTheIdleServerAndSaysSo(t *testing.T) {
 	k.must("hover", `{"file":"a/a.go","line":2,"symbol":"A"}`)
 	text := k.must("hover", `{"file":"b/b.go","line":2,"symbol":"B"}`)
 	lines := strings.Split(text, "\n")
-	if len(lines) < 3 || !strings.HasPrefix(lines[0], "started: go b (start 1)") || !strings.HasPrefix(lines[1], "stopped: ") || !strings.Contains(lines[1], "to start") || !strings.Contains(lines[1], "at most 1 run at once") {
+	if len(lines) < 3 || !strings.HasPrefix(lines[0], "started during this call: go b (start 1)") || !strings.HasPrefix(lines[1], "stopped: ") || !strings.Contains(lines[1], "to start") || !strings.Contains(lines[1], "at most 1 run at once") {
 		t.Errorf("the second query: %q", text)
 	}
 	if strings.Contains(text, "note: stopped") {
@@ -910,7 +912,7 @@ func TestRescanFindsAnAddedModuleAndStopsNothing(t *testing.T) {
 	if !hasLine(text, "added: go dir=c") || hasLine(text, "removed:") || !hasLine(text, "go dir=c state=off starts=0") {
 		t.Errorf("rescan: %q", text)
 	}
-	if text := k.must("hover", `{"file":"c/c.go","line":2,"symbol":"C"}`); !strings.HasPrefix(text, "started: go c (start 1)\n") {
+	if text := k.must("hover", `{"file":"c/c.go","line":2,"symbol":"C"}`); !strings.HasPrefix(text, "started during this call: go c (start 1)\n") {
 		t.Errorf("a query in the new module: %q", text)
 	}
 	// A module is removed.
@@ -934,5 +936,189 @@ func TestMore(t *testing.T) {
 	lines, _ = header(lsp.Meta{Answered: true, Truncated: true})
 	if len(lines) != 1 || lines[0] != "truncated" {
 		t.Errorf("truncated with none: %q", lines)
+	}
+}
+
+func TestARefusalInOneWorkspaceDoesNotSilenceAnother(t *testing.T) {
+	var asked atomic.Int32
+	prov, err := New(Options{Enabled: []string{"go"}, pairs: fakePairs, AllowStart: func(context.Context, lsp.Pair) error {
+		asked.Add(1)
+		return errors.New("no, by policy")
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prov.Close()
+	open := func() workspace.Starter {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte(aGo), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ws.Close() })
+		return ws
+	}
+	ctx := context.Background()
+	q := lsp.Position{File: "a.go", Line: 2, Symbol: "Hello"}
+	ask := func(ws workspace.Starter) string {
+		m, err := prov.manager(ctx, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := m.Hover(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Message
+	}
+	one, two := open(), open()
+	ask(one)
+	if msg := ask(one); !strings.Contains(msg, "not started: refused") || asked.Load() != 1 {
+		t.Errorf("the second query in the first workspace: %q (asked %d)", msg, asked.Load())
+	}
+	if msg := ask(two); strings.Contains(msg, "not started: refused") || asked.Load() != 2 {
+		t.Errorf("the first query in another workspace: %q (asked %d); want the policy asked", msg, asked.Load())
+	}
+}
+
+// liveStarter is a Starter that counts the processes it started and has not had
+// closed.
+type liveStarter struct {
+	*workspace.Local
+	live atomic.Int32
+}
+
+func (s *liveStarter) Start(ctx context.Context, cmd workspace.Command) (workspace.Process, error) {
+	p, err := s.Local.Start(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	s.live.Add(1)
+	return &liveProcess{Process: p, s: s}, nil
+}
+
+type liveProcess struct {
+	workspace.Process
+	s    *liveStarter
+	once sync.Once
+}
+
+func (p *liveProcess) Close() error {
+	err := p.Process.Close()
+	p.once.Do(func() { p.s.live.Add(-1) })
+	return err
+}
+
+func TestARescanRacingQueriesLeavesNoServerRunning(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range twoModules() {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	ws := &liveStarter{Local: local}
+	o := Options{Enabled: []string{"go"}}
+	discovering(&o)
+	prov, err := New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := prov.manager(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	// Queries from another session, through whatever manager is current.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			m, err := prov.manager(ctx, ws)
+			if err != nil {
+				return
+			}
+			file := []string{"a/a.go", "b/b.go"}[i%2]
+			// A query that meets a manager closed under it answers an error or a Meta; it must not panic.
+			_, _ = m.Hover(ctx, lsp.Position{File: file, Line: 2, Column: 6})
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	// Stops, so that a rescan can swap.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if m, err := prov.manager(ctx, ws); err == nil {
+				for _, st := range m.Status() {
+					_, _ = m.Stop(ctx, st.Ecosystem, st.Dir)
+				}
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	// Rescans, over a tree that changes so the set of pairs does.
+	swapped := 0
+	for i := 0; i < 400 && swapped < 3; i++ {
+		c := filepath.Join(dir, "c")
+		if i%2 == 0 {
+			_ = os.MkdirAll(c, 0o755)
+			_ = os.WriteFile(filepath.Join(c, "go.mod"), []byte("module c\n"), 0o644)
+		} else {
+			_ = os.RemoveAll(c)
+		}
+		added, removed, _, err := prov.rescan(ctx, ws)
+		if err == nil && len(added)+len(removed) > 0 {
+			swapped++
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	close(stop)
+	wg.Wait()
+	if swapped == 0 {
+		t.Error("no rescan swapped the manager: the race was not exercised")
+	}
+	if err := prov.Close(); err != nil {
+		t.Errorf("close: %v", err)
+	}
+	// A stop returns before the process is closed, so the count settles.
+	deadline := time.Now().Add(10 * time.Second)
+	for ws.live.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := ws.live.Load(); n != 0 {
+		t.Errorf("%d servers of the managers are left running", n)
+	}
+}
+
+func TestRescanRefusalNamesAreCleaned(t *testing.T) {
+	k := newKitFiles(t, twoModules(), discovering)
+	k.must("hover", `{"file":"a/a.go","line":2,"symbol":"A"}`)
+	k.write("c/go.mod", "module c\n")
+	text, isErr := k.do("language_server", `{"action":"rescan"}`)
+	if !isErr || !strings.Contains(text, "the language server go in a is ready") {
+		t.Errorf("rescan refusal: %q", text)
 	}
 }

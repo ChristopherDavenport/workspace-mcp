@@ -137,15 +137,37 @@ type Provider struct {
 	mu     sync.Mutex
 	closed bool
 	mgrs   map[string]*entry // by the workspace's kind and root
+}
+
+// entry is the manager of a workspace, with what is kept for the workspace
+// across a rescan: what discovery said, and the starts a policy refused.
+type entry struct {
+	m  *lsp.Manager
+	st *entryState
+}
+
+// entryState is a workspace's own: a refusal in one workspace does not silence
+// the same pair in another.
+type entryState struct {
+	mu  sync.Mutex
+	rep lsp.DiscoverReport
 	// refused are the starts a query asked for that the policy refused, by pair,
 	// with the reason.
 	refused map[string]string
 }
 
-// entry is the manager of a workspace, with what discovery said when it was made.
-type entry struct {
-	m   *lsp.Manager
-	rep lsp.DiscoverReport
+func newEntryState() *entryState { return &entryState{refused: map[string]string{}} }
+
+func (s *entryState) report() lsp.DiscoverReport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rep
+}
+
+func (s *entryState) setReport(r lsp.DiscoverReport) {
+	s.mu.Lock()
+	s.rep = r
+	s.mu.Unlock()
 }
 
 // explicitKey marks a context of an explicit language_server start.
@@ -171,7 +193,7 @@ func New(o Options) (*Provider, error) {
 		return nil, err
 	}
 	o.Enabled = enabled
-	return &Provider{o: o, mgrs: map[string]*entry{}, refused: map[string]string{}}, nil
+	return &Provider{o: o, mgrs: map[string]*entry{}}, nil
 }
 
 // Offered says whether the set is offered over ws: some ecosystem is enabled
@@ -202,12 +224,12 @@ func (p *Provider) Notes(ctx context.Context, ws workspace.Workspace) []workspac
 		note("language servers: discovery failed: %s", one(err.Error()))
 	} else {
 		for _, pr := range e.m.Pairs() {
-			note("language server %s in %s: %s, off until a query or language_server start asks for it", one(pr.Ecosystem), one(dirName(pr.Dir)), one(strings.Join(pr.Command, " ")))
+			note("language server %s in %q: %s, off until a query or language_server start asks for it", one(pr.Ecosystem), one(dirName(pr.Dir)), one(strings.Join(pr.Command, " ")))
 		}
 		if len(e.m.Pairs()) == 0 {
 			note("language servers: no project of the enabled ecosystems (%s) was found", strings.Join(p.o.Enabled, ", "))
 		}
-		for _, l := range reportLines(e.rep) {
+		for _, l := range reportLines(e.st.report()) {
 			note("%s", l)
 		}
 	}
@@ -269,31 +291,32 @@ func (p *Provider) entry(ctx context.Context, ws workspace.Starter) (*entry, err
 	if e := p.mgrs[key]; e != nil {
 		return e, nil
 	}
-	e, err := p.build(ctx, ws)
+	st := newEntryState()
+	m, rep, err := p.build(ctx, ws, st)
 	if err != nil {
 		return nil, err
 	}
+	st.setReport(rep)
+	e := &entry{m: m, st: st}
 	p.mgrs[key] = e
 	return e, nil
 }
 
-// build discovers the pairs of ws and makes a manager over them.
-func (p *Provider) build(ctx context.Context, ws workspace.Starter) (*entry, error) {
+// build discovers the pairs of ws and makes a manager over them, whose policy
+// is p's with st's memory of refusals.
+func (p *Provider) build(ctx context.Context, ws workspace.Starter, st *entryState) (*lsp.Manager, lsp.DiscoverReport, error) {
 	pairs, rep, err := p.discover(ctx, ws)
 	if err != nil {
-		return nil, fmt.Errorf("language server discovery: %w", err)
+		return nil, rep, fmt.Errorf("language server discovery: %w", err)
 	}
 	o := p.o.LSP
-	o.Allow = p.allow
+	o.Allow = func(ctx context.Context, pr lsp.Pair) error { return p.allow(ctx, st, pr) }
 	o.StartHint, o.StopHint = startHint, stopHint
 	if p.o.MaxRunning != 0 {
 		o.MaxRunning = p.o.MaxRunning
 	}
 	m, err := lsp.NewManager(ws, pairs, o)
-	if err != nil {
-		return nil, err
-	}
-	return &entry{m: m, rep: rep}, nil
+	return m, rep, err
 }
 
 // manager is the shared manager of ws.
@@ -309,37 +332,62 @@ func (p *Provider) manager(ctx context.Context, ws workspace.Starter) (*lsp.Mana
 // a changed set of pairs means a new manager; that is refused while any server is
 // starting or ready, since it would end them. A set that has not changed leaves
 // the manager, and what it knows, as it is. It returns the pairs added and removed.
+//
+// Discovery and the making of the new manager run outside the provider's lock;
+// under it the set is compared, nothing is checked to be starting or ready, and
+// the entry is swapped, so a query that arrives after gets the new manager. The
+// old manager is closed outside the lock: a query that was in it ends with the
+// manager's own closed error, and no server of it is left running.
 func (p *Provider) rescan(ctx context.Context, ws workspace.Starter) (added, removed []lsp.Pair, rep lsp.DiscoverReport, err error) {
+	key := workspaceKey(ws)
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return nil, nil, rep, lsp.ErrClosed
 	}
-	key := workspaceKey(ws)
-	old := p.mgrs[key]
-	fresh, err := p.build(ctx, ws)
+	st := newEntryState()
+	if old := p.mgrs[key]; old != nil {
+		st = old.st
+	}
+	p.mu.Unlock()
+
+	fresh, rep, err := p.build(ctx, ws, st)
 	if err != nil {
 		return nil, nil, rep, err
 	}
-	if old == nil {
-		p.mgrs[key] = fresh
-		return fresh.m.Pairs(), nil, fresh.rep, nil
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		fresh.Close()
+		return nil, nil, rep, lsp.ErrClosed
 	}
-	added, removed = diffPairs(old.m.Pairs(), fresh.m.Pairs())
+	cur := p.mgrs[key]
+	if cur == nil {
+		st.setReport(rep)
+		p.mgrs[key] = &entry{m: fresh, st: st}
+		p.mu.Unlock()
+		return fresh.Pairs(), nil, rep, nil
+	}
+	added, removed = diffPairs(cur.m.Pairs(), fresh.Pairs())
 	if len(added) == 0 && len(removed) == 0 {
-		fresh.m.Close()
-		old.rep = fresh.rep
-		return nil, nil, old.rep, nil
+		cur.st.setReport(rep)
+		p.mu.Unlock()
+		fresh.Close()
+		return nil, nil, rep, nil
 	}
-	for _, st := range old.m.Status() {
-		if st.State == lsp.StateStarting || st.State == lsp.StateReady {
-			fresh.m.Close()
-			return nil, nil, rep, fmt.Errorf("the language server %s in %s is %s, and a changed set of servers needs the manager made again, which would end it: stop it first with %s, then rescan", st.Ecosystem, dirName(st.Dir), st.State, stopHint)
+	for _, s := range cur.m.Status() {
+		if s.State == lsp.StateStarting || s.State == lsp.StateReady {
+			p.mu.Unlock()
+			fresh.Close()
+			return nil, nil, rep, fmt.Errorf("the language server %s in %s is %s, and a changed set of servers needs the manager made again, which would end it: stop it first with %s, then rescan", one(s.Ecosystem), one(dirName(s.Dir)), s.State, stopHint)
 		}
 	}
-	old.m.Close()
-	p.mgrs[key] = fresh
-	return added, removed, fresh.rep, nil
+	cur.st.setReport(rep)
+	p.mgrs[key] = &entry{m: fresh, st: cur.st}
+	p.mu.Unlock()
+	cur.m.Close()
+	return added, removed, rep, nil
 }
 
 // diffPairs are the pairs of next that are not in prev, and those of prev not in
@@ -361,26 +409,26 @@ func diffPairs(prev, next []lsp.Pair) (added, removed []lsp.Pair) {
 	return added, removed
 }
 
-// allow is the manager's start policy.
-func (p *Provider) allow(ctx context.Context, pr lsp.Pair) error {
+// allow is the manager's start policy, over st's memory of refusals.
+func (p *Provider) allow(ctx context.Context, st *entryState, pr lsp.Pair) error {
 	key := pairKey(pr)
 	explicit := ctx.Value(explicitKey{}) != nil
 	if !explicit {
-		p.mu.Lock()
-		reason, ok := p.refused[key]
-		p.mu.Unlock()
+		st.mu.Lock()
+		reason, ok := st.refused[key]
+		st.mu.Unlock()
 		if ok {
 			return fmt.Errorf("not started: refused (%s); language_server start asks again", reason)
 		}
 	}
 	err := p.decide(ctx, pr)
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	switch {
 	case explicit:
-		delete(p.refused, key)
+		delete(st.refused, key)
 	case err != nil && ctx.Err() == nil:
-		p.refused[key] = err.Error()
+		st.refused[key] = err.Error()
 	}
 	return err
 }
@@ -393,7 +441,7 @@ func (p *Provider) decide(ctx context.Context, pr lsp.Pair) error {
 	if slices.Contains(p.o.Enabled, pr.Ecosystem) {
 		return nil
 	}
-	return fmt.Errorf("the %s language server is not enabled: start the server with %s=%s", pr.Ecosystem, Flag, pr.Ecosystem)
+	return fmt.Errorf("the %s language server is not enabled: start the server with %s=%s", one(pr.Ecosystem), Flag, one(pr.Ecosystem))
 }
 
 // Close ends every language server of every manager. The Provider offers nothing
