@@ -73,11 +73,16 @@ type Options struct {
 	// also a workspace.PlanRunner and a workspace.TreeNamer.
 	Checks map[string]Check
 	// KeptRuns is how many runs' output the maker keeps, which a check's result
-	// says. Zero is eight, checkout's default.
+	// says and check_output's expiry follows. The caller that built the maker
+	// gives its number; it is required when checks are offered.
 	KeptRuns int
 	// ClipBytes is how much of the end of a command's output a check's result
 	// carries. Zero is 4 KiB.
 	ClipBytes int
+	// OnError is told the full text of a maker error a result does not show
+	// (it may name host paths), under the reference the result gives. nil drops
+	// it.
+	OnError func(ref string, err error)
 	// ReturnTimeout bounds the return of a session's place at the session's
 	// end. Zero is ten minutes.
 	ReturnTimeout time.Duration
@@ -130,7 +135,7 @@ func NewServer(o Options) (*Server, error) {
 	case o.Sets == nil:
 		return nil, errors.New("box: no Sets")
 	}
-	cks, err := newChecks(o.Maker, o.Checks)
+	cks, err := newChecks(o.Maker, o.Checks, o.KeptRuns)
 	if err != nil {
 		return nil, err
 	}

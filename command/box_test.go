@@ -108,6 +108,9 @@ func TestLoadBoxConfigReadsTheChecks(t *testing.T) {
 	if _, ok := any(m).(workspace.TreeNamer); !ok {
 		t.Error("the docker maker is not a TreeNamer")
 	}
+	if d := (Options{}).boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, m, nil, nil, standardSets(t)); d.KeptRuns != 8 || keptRuns(boxConfig{}) != 8 {
+		t.Errorf("the default kept runs are %d; want 8, one number for the maker and the box", d.KeptRuns)
+	}
 	if len(o.Checks) != 1 || o.KeptRuns != 3 || o.ClipBytes != 512 {
 		t.Errorf("box options: checks %v, kept %d, clip %d", o.Checks, o.KeptRuns, o.ClipBytes)
 	}

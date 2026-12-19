@@ -188,8 +188,10 @@ func TestDockerBoxCheck(t *testing.T) {
 		t.Helper()
 		var st struct {
 			Checks []struct {
-				Check     string `json:"check"`
-				TreeIsRun string `json:"tree_is_run"`
+				Check   string `json:"check"`
+				LastRun *struct {
+					TreeIsRun string `json:"tree_is_run"`
+				} `json:"last_run"`
 			} `json:"checks"`
 			Done []string `json:"done"`
 		}
@@ -197,8 +199,8 @@ func TestDockerBoxCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, c := range st.Checks {
-			if c.Check == "test" {
-				treeIsRun = c.TreeIsRun
+			if c.Check == "test" && c.LastRun != nil {
+				treeIsRun = c.LastRun.TreeIsRun
 			}
 		}
 		return st.Done, treeIsRun
@@ -236,7 +238,7 @@ func TestDockerBoxCheck(t *testing.T) {
 	}
 
 	// A write to the test file is refused, before it reaches the place.
-	if text, failed := call("write", map[string]string{"path": "calc_test.go", "content": checkAlwaysOK}); !failed || !strings.Contains(text, "restored from the pin") {
+	if text, failed := call("write", map[string]string{"path": "calc_test.go", "content": checkAlwaysOK}); !failed || !strings.Contains(text, "restores from the person's version") {
 		t.Errorf("a write to the test file gave %q, failed %v; want it refused", text, failed)
 	}
 

@@ -168,7 +168,7 @@ The config is one JSON object, and an unknown field is refused:
 | `network.allow` | the hosts an `allow` network reaches, as the proxy's allow list takes them: a host, `*.domain`, or `*`, each with an optional `:port`; required with `allow`, refused with any other `internet` |
 | `servers` | the box's units, the MCP servers a client may start beside the place (see [Units](#units)) |
 | `checks` | the named checks the model may run over a snapshot of its place (see [Checks](#checks)) |
-| `check_kept_runs` | how many runs' output the maker keeps for each place; zero is 8 |
+| `check_kept_runs` | how many runs' output the maker keeps for each place, which the box also reports and expires by; zero is 8 |
 | `check_clip_bytes` | how much of the end of a command's output a check's result carries; zero is 4096 |
 
 A place's ecosystems are the shipped ones, and those the `--dir` project is
@@ -240,12 +240,20 @@ check is configured. Its tool descriptions list the checks.
   output clipped with a marker saying how much was cut. A run that could not be
   made (the cap on places, no pin, a place that cannot be snapshotted) is an
   error result saying what would clear it and has no number; a cancelled task
-  is `cancelled`. No result holds a host path.
-- `check_status` gives, for each check, the last run's number, state and trees,
-  whether one is running, and `tree_is_run`: `true` when the place's tree now is
-  the tree that run was of, `false` when it is not, `unknown` (with a `reason`)
-  when the tree is too large to compare in the time allowed or has no name.
-  `done` lists the checks whose last run passed and whose tree is still its run's.
+  is `cancelled`. No result holds a host path: the maker's errors are mapped
+  to sentences of the box's own, and one it does not know becomes a fixed
+  sentence with a reference, under which its full text goes to the server's
+  standard error. A run's `notes` are only those of the forms the maker writes
+  (the baseline, the missing tree name, the build container, `{out}` files not
+  kept); the rest are dropped and counted in `notes_dropped`.
+- `check_status` gives, for each check, whether one is running and `last_run`:
+  its number, state and trees, and `tree_is_run`: `true` when the place's tree
+  now is the tree that run was of, `false` when it is not, `unknown` (with a
+  `reason`) when the tree is too large to compare in the time allowed or has no
+  name. A refused or cancelled attempt made no run, so it does not change
+  `last_run`: it is `last_attempt` (state, why, time), shown only while it is
+  newer than the last run. `done` lists the checks whose last run passed and
+  whose tree is still its run's.
 - `check_output {run, step, command, offset, limit}` reads a command's kept
   output by byte range (16 KiB at most), with `size` and `next_offset`. A run the
   maker no longer keeps, or of a place that ended, is `expired`, as a result.
@@ -258,13 +266,19 @@ outside that was in neither the run nor the tree it names. `definitive` is false
 for a run of a place with no pin, which restored nothing.
 
 With `refuse_writes`, the box refuses the `write` and `edit` tools a path the
-plan's `restore` patterns name, before the call reaches the place, saying the
-check restores it and an edit to it does not count. Paths are taken relative to
-the location. `bash` is not policed: the run restores the path anyway, and the
+plan's `restore` patterns name, before the call reaches the place. The refusal
+says the path is in a set the check restores from the person's version: if the
+file exists there, the run uses that version and an edit here does not count; a
+new file is kept (the box does not yet tell which). The tools' paths are
+relative to the workspace root, the place's work directory, which is the
+location's `workdir` directory; patterns are relative to the location, so the
+box joins the two (and takes an absolute path below the root first). A path
+that leaves the root names nothing. The guard does not follow symlinked
+directories. `bash` is not policed: the run restores the path anyway, and the
 result's `restored` names every path it laid over. The relayed tools'
 definitions are the place's own; the refusal is made at call time.
 
-`return`'s result gains a `checks` member: for each check, `last_run`, `state`
+`return`'s result gains a `checks` member, from each check's last run only: for each check, `last_run`, `state`
 and `returned_tree_is_run` (the tree the return carried against the last run's,
 no new snapshot), and any `unnamed` heads the return carried, "carried, not
 covered by the check". The place statement lists the checks in its notes.

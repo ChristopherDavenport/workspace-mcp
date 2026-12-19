@@ -9,6 +9,8 @@ package box
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ChristopherDavenport/agenttool"
@@ -55,9 +58,6 @@ const (
 )
 
 const (
-	// defaultKeptRuns is how many runs the maker keeps when Options.KeptRuns is
-	// zero: checkout's own default.
-	defaultKeptRuns = 8
 	// defaultClipBytes is how much of a command's output a check's result
 	// carries, when Options.ClipBytes is zero: the end of it.
 	defaultClipBytes = 4 << 10
@@ -131,7 +131,7 @@ func CheckChecks(cs map[string]Check) error {
 
 // newChecks validates cs. It is nil when the maker cannot run plans and name
 // trees, or no check is named, and then the check set is not offered.
-func newChecks(m workspace.Maker, cs map[string]Check) (*checks, error) {
+func newChecks(m workspace.Maker, cs map[string]Check, kept int) (*checks, error) {
 	if err := CheckChecks(cs); err != nil {
 		return nil, fmt.Errorf("box: %w", err)
 	}
@@ -139,6 +139,9 @@ func newChecks(m workspace.Maker, cs map[string]Check) (*checks, error) {
 	n, okN := m.(workspace.TreeNamer)
 	if len(cs) == 0 || !okR || !okN {
 		return nil, nil
+	}
+	if o := kept; len(cs) > 0 && okR && okN && o <= 0 {
+		return nil, errors.New("box: Options.KeptRuns is not set: it is how many runs the maker keeps, which only the caller that built the maker knows")
 	}
 	c := &checks{byName: cs, patterns: map[string][]restorePattern{}, runner: r, namer: n}
 	for name, ck := range cs {
@@ -159,49 +162,59 @@ type checkRun struct {
 	trees  []workspace.RepoTree
 	res    workspace.RunResult
 	plan   workspace.Plan
+	at     time.Time
+	seq    int // the order attempts were recorded in
 }
 
-// checkState is the session's record of its checks.
+// checkState is the session's record of its checks. For each check it keeps
+// the last run (numbered, passed or failed) and the last attempt that made no
+// run (refused or cancelled) apart, so an attempt that made no run does not
+// erase what the last run showed.
 type checkState struct {
-	mu       sync.Mutex
-	counter  int
-	last     map[string]*checkRun // the last attempt of each check
-	inflight map[string]int
-	runs     map[int]*checkRun // the runs the session remembers
+	mu          sync.Mutex
+	counter     int
+	seq         int
+	lastRun     map[string]*checkRun
+	lastAttempt map[string]*checkRun
+	inflight    map[string]int
+	runs        map[int]*checkRun // the runs the session remembers
 }
 
 func newCheckState() *checkState {
-	return &checkState{last: map[string]*checkRun{}, inflight: map[string]int{}, runs: map[int]*checkRun{}}
+	return &checkState{lastRun: map[string]*checkRun{}, lastAttempt: map[string]*checkRun{}, inflight: map[string]int{}, runs: map[int]*checkRun{}}
 }
 
-// record keeps r as its check's last attempt, and gives a run that has a
-// result the next number.
+// record keeps r: a run (numbered) as its check's last run, and gives it the
+// next run number; any other attempt as its check's last attempt.
 func (st *checkState) record(r *checkRun, numbered bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	st.seq++
+	r.seq, r.at = st.seq, time.Now().UTC()
 	if numbered {
 		st.counter++
 		r.number = st.counter
 		st.runs[r.number] = r
 		delete(st.runs, r.number-maxRemembered)
+		st.lastRun[r.check] = r
+		return
 	}
-	st.last[r.check] = r
+	st.lastAttempt[r.check] = r
 }
 
 // snapshot copies the state a reader needs, under the lock.
-func (st *checkState) snapshot() (last map[string]*checkRun, running map[string]bool) {
+func (st *checkState) snapshot() (last, attempt map[string]*checkRun, running map[string]bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	last, running = map[string]*checkRun{}, map[string]bool{}
-	for k, v := range st.last {
-		last[k] = v
-	}
+	last, attempt, running = map[string]*checkRun{}, map[string]*checkRun{}, map[string]bool{}
+	maps.Copy(last, st.lastRun)
+	maps.Copy(attempt, st.lastAttempt)
 	for k, n := range st.inflight {
 		if n > 0 {
 			running[k] = true
 		}
 	}
-	return last, running
+	return last, attempt, running
 }
 
 func (st *checkState) run(n int) (r *checkRun, counter int) {
@@ -222,13 +235,9 @@ func (st *checkState) finish(name string) {
 	st.mu.Unlock()
 }
 
-// keptRuns is how many runs the maker keeps.
-func (s *Server) keptRuns() int {
-	if s.o.KeptRuns > 0 {
-		return s.o.KeptRuns
-	}
-	return defaultKeptRuns
-}
+// keptRuns is how many runs the maker keeps, as the caller says (NewServer
+// requires it when checks are offered).
+func (s *Server) keptRuns() int { return s.o.KeptRuns }
 
 func (s *Server) clipBytes() int {
 	if s.o.ClipBytes > 0 {
@@ -261,7 +270,7 @@ func (s *Server) checkList() string {
 			b.WriteString(": " + ck.Description)
 		}
 		if ck.RefuseWrites {
-			b.WriteString(" (writes to the paths it restores are refused)")
+			b.WriteString(" (write and edit of the paths it restores are refused; the guard does not follow symlinked directories)")
 		}
 	}
 	return b.String()
@@ -283,7 +292,7 @@ type outputArgs struct {
 
 func (s *session) checkTool() agenttool.Tool {
 	return tool(toolCheck,
-		"Run a named check over a snapshot of this place: the person's tests, with the paths the check restores laid back from the pin, run by the maker outside your control. A pass is definitive for the tree it names (tracked files and untracked files not ignored when the place was made). The result gives the run's number and each command's status and the end of its output; check_output reads the rest. You name a check; you never give its plan. The checks:"+s.srv.checkList(),
+		"Run a named check over a snapshot of this place: the person's tests, with the paths the check restores laid back from the pin, run by the maker outside your control. A pass is definitive for the tree it names (tracked files and untracked files not ignored when the place was made). A command can still change the files a check restores; the run lays the person's version back and lists them in restored. The result gives the run's number and each command's status and the end of its output; check_output reads the rest. You name a check; you never give its plan. The checks:"+s.srv.checkList(),
 		func(ctx context.Context, a checkArgs) (agenttool.Result, error) {
 			if _, ok := s.srv.checks.byName[a.Name]; !ok {
 				return failed(fmt.Errorf("no check named %q; the checks are: %s", a.Name, strings.Join(s.srv.checks.names, ", ")), nil)
@@ -340,8 +349,8 @@ func (s *session) runCheck(ctx context.Context, id, name string) (agenttool.Resu
 	defer s.cs.finish(name)
 	res, err := c.runner.Run(ctx, id, ck.Plan)
 	if err != nil {
-		state, why := stateRefused, refusal(err)
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		state, why := s.srv.explain(err)
+		if ctx.Err() != nil && state == stateRefused {
 			state, why = stateCancelled, "the run was cancelled; nothing of it is kept"
 		}
 		s.cs.record(&checkRun{check: name, state: state, why: why, plan: ck.Plan}, false)
@@ -393,24 +402,68 @@ func judge(p workspace.Plan, r workspace.RunResult) (state, why string) {
 	return statePassed, ""
 }
 
-// hostPath finds what looks like an absolute path in a maker's words, which a
-// result must not carry: the model cannot open a host path.
-var hostPath = regexp.MustCompile(`(^|[\s"'(=:])/[^\s"')]*`)
-
-// scrub replaces host paths in text the maker wrote.
-func scrub(s string) string { return hostPath.ReplaceAllString(s, "${1}<host path>") }
-
-// refusal is why a run could not be made, with what would clear it.
-func refusal(err error) string {
+// explain is the state and the sentence a maker's error from Run becomes. The
+// maker's own words are never shown: a known sentinel gets a sentence of ours
+// that says what would clear it, and anything else one fixed sentence with a
+// reference, under which the maker's full text goes to OnError (the server's
+// own log), because it may name host paths the model cannot open.
+func (s *Server) explain(err error) (state, why string) {
 	switch {
+	case errors.Is(err, context.Canceled):
+		return stateCancelled, "the run was cancelled; nothing of it is kept"
+	case errors.Is(err, context.DeadlineExceeded):
+		return stateCancelled, "the time allowed for the call ran out; nothing of the run is kept; call check again"
 	case errors.Is(err, workspace.ErrTooManyPlaces):
-		return "the maker already holds as many places as its cap allows; end one (sweep removes places a crashed run left) and call check again"
+		return stateRefused, "the maker already holds as many places as its cap allows; end one (sweep removes places a crashed run left) and call check again"
 	case errors.Is(err, workspace.ErrNoPin):
-		return "this place has no pin of the person's tree to restore from or build a baseline at, such as a place resumed from a branch; make a place from the person's own tree"
+		return stateRefused, "this place has no pin of the person's tree to restore from or build a baseline at, such as a place resumed from a branch; make a place from the person's own tree"
 	case errors.Is(err, workspace.ErrNotDerivable):
-		return "this place cannot be snapshotted (it is in mode rw, derived, not running, or made before pins were kept); make a clone-mode place"
+		return stateRefused, "this place cannot be snapshotted (it is in mode rw, derived, not running, or made before pins were kept); make a clone-mode place"
+	case errors.Is(err, workspace.ErrNoTreeName):
+		return stateRefused, "this place was made before the maker recorded ignore rules, so its tree has no name and it cannot be checked; make a new place"
+	case errors.Is(err, workspace.ErrTreeTooLarge):
+		return stateRefused, "naming the place's tree took longer than the maker's time bound; ignore or remove large untracked files and call check again"
 	}
-	return "the maker could not run the check: " + scrub(err.Error())
+	ref := newRef()
+	if s.o.OnError != nil {
+		s.o.OnError(ref, err)
+	}
+	return stateRefused, "the maker could not run the check (reference " + ref + "); the details are in the server's log, which the person can read"
+}
+
+// newRef is a short random reference that ties a result to a log line.
+func newRef() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "noref"
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// knownNotes are the forms of the notes agentworkspace's checkout writes to a
+// RunResult that a result may carry. Anything else is dropped and counted: a
+// note is the maker's free text and may name a host path.
+var knownNotes = []*regexp.Regexp{
+	regexp.MustCompile(`^the place was made before trees had names, so the run has no tree name$`),
+	regexp.MustCompile(`^[^/\x00-\x1f][^\x00-\x1f]* has no tree name: its exclude rules are over the \d+ bytes the maker records$`),
+	regexp.MustCompile(`^the baseline build did not finish cleanly: (command \d+ exited -?\d+|its output passed the bound|it timed out|its exit statuses are not known|\d+ commands did not run)(, (command \d+ exited -?\d+|its output passed the bound|it timed out|its exit statuses are not known|\d+ commands did not run))*; what was built is kept$`),
+	regexp.MustCompile(`^the build container ended during build command \d+, so the commands after it did not run$`),
+	regexp.MustCompile(`^the plan's time was spent in the build step, so the run step did not run$`),
+	regexp.MustCompile(`^the output of \{out\} was dropped because the place ended$`),
+	regexp.MustCompile(`^out/[^/\x00-\x1f][^\x00-\x1f]* (is not a regular file, so it was not kept|could not be opened, so it was not kept|would pass the \d+ bytes kept in all, so it was not kept)$`),
+}
+
+// keepNotes are the notes of a run a result may carry, and how many were
+// dropped.
+func keepNotes(notes []string) (kept []string, dropped int) {
+	for _, n := range notes {
+		if slices.ContainsFunc(knownNotes, func(re *regexp.Regexp) bool { return re.MatchString(n) }) {
+			kept = append(kept, n)
+		} else {
+			dropped++
+		}
+	}
+	return kept, dropped
 }
 
 // cmdOut is one command of a step as a result gives it.
@@ -432,21 +485,22 @@ type stepOut struct {
 
 // checkReport is a check's result.
 type checkReport struct {
-	Check      string               `json:"check"`
-	Run        int                  `json:"run"`
-	State      string               `json:"state"`
-	Why        string               `json:"why,omitempty"`
-	Definitive bool                 `json:"definitive"`
-	Trees      []workspace.RepoTree `json:"trees,omitempty"`
-	Covers     string               `json:"covers"`
-	Restored   []string             `json:"restored,omitempty"`
-	Removed    []string             `json:"removed,omitempty"`
-	Changed    []string             `json:"changed,omitempty"`
-	Unsplit    bool                 `json:"unsplit,omitempty"`
-	NoPin      bool                 `json:"no_pin,omitempty"`
-	Notes      []string             `json:"notes,omitempty"`
-	KeptRuns   int                  `json:"kept_runs"`
-	Steps      steps                `json:"steps"`
+	Check        string               `json:"check"`
+	Run          int                  `json:"run"`
+	State        string               `json:"state"`
+	Why          string               `json:"why,omitempty"`
+	Definitive   bool                 `json:"definitive"`
+	Trees        []workspace.RepoTree `json:"trees,omitempty"`
+	Covers       string               `json:"covers"`
+	Restored     []string             `json:"restored,omitempty"`
+	Removed      []string             `json:"removed,omitempty"`
+	Changed      []string             `json:"changed,omitempty"`
+	Unsplit      bool                 `json:"unsplit,omitempty"`
+	NoPin        bool                 `json:"no_pin,omitempty"`
+	Notes        []string             `json:"notes,omitempty"`
+	NotesDropped int                  `json:"notes_dropped,omitempty"`
+	KeptRuns     int                  `json:"kept_runs"`
+	Steps        steps                `json:"steps"`
 }
 
 // steps are a run's two steps.
@@ -466,9 +520,7 @@ func (s *session) checkResult(r *checkRun) checkReport {
 		Restored: r.res.Restored, Removed: r.res.Removed, Changed: r.res.Changed,
 		Unsplit: r.res.Unsplit, NoPin: r.res.NoPin, KeptRuns: s.srv.keptRuns(),
 	}
-	for _, n := range r.res.Notes {
-		out.Notes = append(out.Notes, scrub(n))
-	}
+	out.Notes, out.NotesDropped = keepNotes(r.res.Notes)
 	clip := s.srv.clipBytes()
 	step := func(name string, want []workspace.PlanCommand, got workspace.StepResult) stepOut {
 		so := stepOut{Ran: got.Ran}
@@ -664,15 +716,29 @@ func (s *session) checkOutput(a outputArgs) (agenttool.Result, error) {
 
 // statusEntry is one check in check_status.
 type statusEntry struct {
-	Check       string               `json:"check"`
-	Description string               `json:"description,omitempty"`
-	Run         int                  `json:"run,omitempty"`
-	State       string               `json:"state"`
-	Why         string               `json:"why,omitempty"`
-	Running     bool                 `json:"running,omitempty"`
-	Trees       []workspace.RepoTree `json:"trees,omitempty"`
-	TreeIsRun   string               `json:"tree_is_run"`
-	Reason      string               `json:"reason,omitempty"`
+	Check       string `json:"check"`
+	Description string `json:"description,omitempty"`
+	Running     bool   `json:"running,omitempty"`
+	// LastRun is the last run that was made, passed or failed; nil before one.
+	LastRun *lastRunInfo `json:"last_run,omitempty"`
+	// LastAttempt is the last attempt that made no run (refused or cancelled),
+	// only when it is newer than the last run.
+	LastAttempt *attemptInfo `json:"last_attempt,omitempty"`
+}
+
+type lastRunInfo struct {
+	Run       int                  `json:"run"`
+	State     string               `json:"state"`
+	Why       string               `json:"why,omitempty"`
+	Trees     []workspace.RepoTree `json:"trees,omitempty"`
+	TreeIsRun string               `json:"tree_is_run"`
+	Reason    string               `json:"reason,omitempty"`
+}
+
+type attemptInfo struct {
+	State string `json:"state"`
+	Why   string `json:"why"`
+	At    string `json:"at"`
 }
 
 type statusReport struct {
@@ -680,14 +746,16 @@ type statusReport struct {
 	Done   []string      `json:"done"`
 }
 
-// checkStatus compares the place's tree now with each check's last run.
+// checkStatus compares the place's tree now with each check's last run. An
+// attempt that made no run does not change it: done comes from the last runs
+// only.
 func (s *session) checkStatus(ctx context.Context, id string) statusReport {
-	last, running := s.cs.snapshot()
+	last, attempt, running := s.cs.snapshot()
 	var now []workspace.RepoTree
 	var nameErr error
 	named := false
 	for _, r := range last {
-		if r.number > 0 && len(r.trees) > 0 {
+		if len(r.trees) > 0 {
 			named = true
 		}
 	}
@@ -696,26 +764,25 @@ func (s *session) checkStatus(ctx context.Context, id string) statusReport {
 	}
 	rep := statusReport{Checks: []statusEntry{}, Done: []string{}}
 	for _, n := range s.srv.checks.names {
-		e := statusEntry{Check: n, Description: s.srv.checks.byName[n].Description, State: "none", TreeIsRun: "unknown", Running: running[n]}
-		r := last[n]
-		switch {
-		case r == nil:
-			e.Reason = "no run yet"
-		case r.number == 0:
-			e.State, e.Why, e.Reason = r.state, r.why, "no run was made"
-		default:
-			e.Run, e.State, e.Why, e.Trees = r.number, r.state, r.why, r.trees
+		e := statusEntry{Check: n, Description: s.srv.checks.byName[n].Description, Running: running[n]}
+		r, a := last[n], attempt[n]
+		if r != nil {
+			li := &lastRunInfo{Run: r.number, State: r.state, Why: r.why, Trees: r.trees, TreeIsRun: "unknown"}
 			switch {
 			case len(r.trees) == 0:
-				e.Reason = "the run has no tree name"
+				li.Reason = "the run has no tree name"
 			case nameErr != nil:
-				e.Reason = treeReason(nameErr)
+				li.Reason = treeReason(nameErr)
 			default:
-				e.TreeIsRun = triState(sameTrees(r.trees, now))
+				li.TreeIsRun = triState(sameTrees(r.trees, now))
+			}
+			e.LastRun = li
+			if li.TreeIsRun == "true" && r.state == statePassed {
+				rep.Done = append(rep.Done, n)
 			}
 		}
-		if e.TreeIsRun == "true" && e.State == statePassed {
-			rep.Done = append(rep.Done, n)
+		if a != nil && (r == nil || a.seq > r.seq) {
+			e.LastAttempt = &attemptInfo{State: a.state, Why: a.why, At: a.at.Format(time.RFC3339)}
 		}
 		rep.Checks = append(rep.Checks, e)
 	}
@@ -771,7 +838,7 @@ type unnamedRef struct {
 // is the tree its last run was of. No snapshot is taken: it compares what the
 // return named. Unnamed heads are passed through, as carried and not covered.
 func (s *session) returnedChecks(ret workspace.Returned) []returnedEntry {
-	last, _ := s.cs.snapshot()
+	last, _, _ := s.cs.snapshot()
 	var unnamed []unnamedRef
 	for _, r := range ret.Repos {
 		if len(r.Unnamed) > 0 {
@@ -860,13 +927,19 @@ func (s *session) guardWrite(tool string, args []byte) error {
 		return nil
 	}
 	if n := s.srv.restoredBy(rel); n != "" {
-		return fmt.Errorf("%s is restored from the pin by the check %q, so an edit to it does not count: the check runs the person's version. Change the source instead", rel, n)
+		return fmt.Errorf("%s is in a set the check %q restores from the person's version: if the file exists there, the run uses that version and an edit here does not count; a new file is kept", rel, n)
 	}
 	return nil
 }
 
-// locationRel is the path p relative to the location, for a relative path or
-// an absolute one inside the place's root; false for any other.
+// locationRel is the path p of a write or edit as a restore pattern names it:
+// relative to the location. The tools' paths are relative to the workspace
+// root, which is the place's work directory, the location's own directory
+// below the made place's Workdir (the maker starts the place in
+// location/workdir, and the offering serves that directory), or absolute inside
+// it. So a relative path is joined to the Workdir, and an absolute one is taken
+// below the root (the descriptor's Root) first. A path that leaves the root,
+// or the location, is not named by any pattern: false.
 func (s *session) locationRel(p string) (string, bool) {
 	s.mu.Lock()
 	m, made := s.m, s.made
@@ -874,19 +947,23 @@ func (s *session) locationRel(p string) (string, bool) {
 	if !made {
 		return "", false
 	}
+	workdir := ""
+	if w := m.Workdir; w != "" && filepath.IsLocal(w) && path.Clean(w) == w && w != "." {
+		workdir = w
+	}
 	if path.IsAbs(p) {
 		root := path.Clean(m.Descriptor.Root)
 		p = path.Clean(p)
 		if root == "." || root == "/" || !strings.HasPrefix(p, root+"/") {
 			return "", false
 		}
-		return strings.TrimPrefix(p, root+"/"), true
+		p = strings.TrimPrefix(p, root+"/")
 	}
 	p = path.Clean(p)
 	if p == "." || p == ".." || strings.HasPrefix(p, "../") {
 		return "", false
 	}
-	return p, true
+	return path.Join(workdir, p), true
 }
 
 // checkNotes are the place statement's notes for the configured checks.
@@ -902,10 +979,11 @@ func (s *Server) checkNotes() []workspace.Note {
 			t += ": " + ck.Description
 		}
 		if ck.RefuseWrites {
-			t += " (writes to the paths it restores are refused)"
+			t += " (write and edit of the paths it restores are refused; the guard does not follow symlinked directories)"
 		} else {
-			t += " (writes to the paths it restores are not refused, and the run restores them)"
+			t += " (write and edit of the paths it restores are not refused)"
 		}
+		t += "; a command can still change these files: the run lays the person's version back and lists it in restored"
 		out = append(out, workspace.Note{Source: workspace.SourceMade, Text: t})
 	}
 	return out

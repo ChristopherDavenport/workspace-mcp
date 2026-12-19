@@ -38,6 +38,9 @@ type checkMaker struct {
 
 	// sem lets one Run in at a time, as the maker does.
 	sem chan struct{}
+	// workdir is the Workdir Make echoes; logged is what OnError was told.
+	workdir string
+	logged  []string
 	// retRepos are the repositories Return answers.
 	retRepos []workspace.ReturnedRepo
 }
@@ -154,9 +157,24 @@ func testChecks() map[string]Check {
 	}
 }
 
+func (m *checkMaker) Make(ctx context.Context, req workspace.MakeRequest) (workspace.Made, error) {
+	made, err := m.fakeMaker.Make(ctx, req)
+	// A real maker echoes the request's relative Workdir, and its place's work
+	// directory is the descriptor's root.
+	made.Workdir = m.workdir
+	made.Descriptor.Root = m.dir
+	return made, err
+}
+
 func (m *checkMaker) options() Options {
 	o := testOptions(m.fakeMaker)
 	o.Maker = m
+	o.KeptRuns = 8
+	o.OnError = func(ref string, err error) {
+		m.cmu.Lock()
+		defer m.cmu.Unlock()
+		m.logged = append(m.logged, ref+": "+err.Error())
+	}
 	return o
 }
 
@@ -335,7 +353,10 @@ func TestARefusedRunHasNoNumberAndSaysWhatClearsIt(t *testing.T) {
 		{fmt.Errorf("%w: five", workspace.ErrTooManyPlaces), "sweep"},
 		{fmt.Errorf("%w: resumed", workspace.ErrNoPin), "person's own tree"},
 		{fmt.Errorf("%w: rw", workspace.ErrNotDerivable), "clone-mode"},
-		{errors.New("baseline failed in /home/someone/.state/places/x"), "<host path>"},
+		{errors.New("baseline failed in /home/someone/.state/places/x"), "reference "},
+		{fmt.Errorf("it failed [/home/some one/with spaces/x] and %q", "/home/some one/y z"), "reference "},
+		{fmt.Errorf("%w: and /home/someone/leaks", workspace.ErrNoTreeName), "made before the maker recorded ignore rules"},
+		{fmt.Errorf("%w: /home/someone/leaks", workspace.ErrTreeTooLarge), "time bound"},
 	} {
 		eachMode(t, func(t *testing.T, tasks bool) {
 			t.Run(tc.want, func(t *testing.T) {
@@ -353,13 +374,21 @@ func TestARefusedRunHasNoNumberAndSaysWhatClearsIt(t *testing.T) {
 					t.Fatal("the first check failed")
 				}
 				text, isErr := c.do(toolCheck, `{"name":"test"}`)
-				if !isErr || !strings.Contains(text, "refused") || !strings.Contains(text, tc.want) || strings.Contains(text, "/home/someone") {
+				if !isErr || !strings.Contains(text, "refused") || !strings.Contains(text, tc.want) || strings.Contains(text, "/home/") || strings.Contains(text, "some one") {
 					t.Errorf("a refused run gave %q, %v; want a refusal saying %q", text, isErr, tc.want)
 				}
 				st := decodeAs[statusReport](t, mustOK(t, c, toolCheckStatus))
 				e := st.Checks[1]
-				if e.Check != "test" || e.State != stateRefused || e.Run != 0 || len(st.Done) != 0 {
+				if e.Check != "test" || e.LastAttempt == nil || e.LastAttempt.State != stateRefused || strings.Contains(e.LastAttempt.Why, "/home/") || e.LastRun == nil || e.LastRun.Run != 1 {
 					t.Errorf("status after a refusal: %+v", st)
+				}
+				if strings.Contains(tc.want, "reference ") {
+					m.cmu.Lock()
+					logged := slices.Clone(m.logged)
+					m.cmu.Unlock()
+					if len(logged) != 1 || !strings.Contains(logged[0], "/home/") {
+						t.Errorf("the log holds %v; want the maker's full text under the reference", logged)
+					}
 				}
 				// The refusal took no number: the next run is 2.
 				m.setRun(nil)
@@ -402,7 +431,7 @@ func TestACancelledRunIsCancelledAndKeepsNothing(t *testing.T) {
 	}
 	c.tasks = false
 	st := decodeAs[statusReport](t, mustOK(t, c, toolCheckStatus))
-	if e := st.Checks[1]; e.State != stateCancelled || e.Run != 0 || e.Running {
+	if e := st.Checks[1]; e.LastAttempt == nil || e.LastAttempt.State != stateCancelled || e.LastRun != nil || e.Running {
 		t.Errorf("status after a cancel: %+v", e)
 	}
 }
@@ -426,7 +455,7 @@ func TestARunningCheckIsVisibleAndASecondWaitsItsTurn(t *testing.T) {
 	<-m.hook.entered
 	inline := cli{t: t, r: c.r}
 	st := decodeAs[statusReport](t, mustOK(t, inline, toolCheckStatus))
-	if !st.Checks[1].Running || !st.Checks[0].Running || st.Checks[1].State != "none" || len(st.Done) != 0 {
+	if !st.Checks[1].Running || !st.Checks[0].Running || st.Checks[1].LastRun != nil || len(st.Done) != 0 {
 		t.Errorf("status while a run blocks: %+v", st)
 	}
 	close(m.hook.release)
@@ -439,7 +468,7 @@ func TestARunningCheckIsVisibleAndASecondWaitsItsTurn(t *testing.T) {
 	}
 	st = decodeAs[statusReport](t, mustOK(t, inline, toolCheckStatus))
 	for _, e := range st.Checks {
-		if e.Running || e.State != statePassed || e.Run == 0 {
+		if e.Running || e.LastRun == nil || e.LastRun.State != statePassed || e.LastRun.Run == 0 || e.LastAttempt != nil {
 			t.Errorf("status after both ran: %+v", e)
 		}
 	}
@@ -449,8 +478,8 @@ func TestARunningCheckIsVisibleAndASecondWaitsItsTurn(t *testing.T) {
 	if peak != 1 {
 		t.Errorf("%d runs ran at once; want them in turn", peak)
 	}
-	if st.Checks[0].Run == st.Checks[1].Run {
-		t.Errorf("two runs share the number %d", st.Checks[0].Run)
+	if st.Checks[0].LastRun.Run == st.Checks[1].LastRun.Run {
+		t.Errorf("two runs share the number %d", st.Checks[0].LastRun.Run)
 	}
 }
 
@@ -461,24 +490,24 @@ func TestTreeIsRunAndDone(t *testing.T) {
 		status := func() statusReport {
 			return decodeAs[statusReport](t, mustOK(t, c, toolCheckStatus))
 		}
-		if e := status().Checks[1]; e.State != "none" || e.TreeIsRun != "unknown" {
+		if e := status().Checks[1]; e.LastRun != nil || e.LastAttempt != nil {
 			t.Errorf("before a run: %+v", e)
 		}
 		mustOK(t, c, toolCheck, `{"name":"test"}`)
-		if st := status(); st.Checks[1].TreeIsRun != "true" || !slices.Equal(st.Done, []string{"test"}) {
+		if st := status(); st.Checks[1].LastRun.TreeIsRun != "true" || !slices.Equal(st.Done, []string{"test"}) {
 			t.Errorf("tree unchanged: %+v", st)
 		}
 		m.setTrees(workspace.RepoTree{Path: ".", Tree: "tree-two"})
-		if st := status(); st.Checks[1].TreeIsRun != "false" || len(st.Done) != 0 {
+		if st := status(); st.Checks[1].LastRun.TreeIsRun != "false" || len(st.Done) != 0 {
 			t.Errorf("tree changed: %+v", st)
 		}
 		m.failTrees(fmt.Errorf("%w: repo /host/x", workspace.ErrTreeTooLarge))
 		st := status()
-		if e := st.Checks[1]; e.TreeIsRun != "unknown" || !strings.Contains(e.Reason, "too large") || strings.Contains(e.Reason, "/host") || len(st.Done) != 0 {
+		if e := st.Checks[1].LastRun; e.TreeIsRun != "unknown" || !strings.Contains(e.Reason, "too large") || strings.Contains(e.Reason, "/host") || len(st.Done) != 0 {
 			t.Errorf("tree too large: %+v", e)
 		}
 		m.failTrees(fmt.Errorf("%w: old place", workspace.ErrNoTreeName))
-		if e := status().Checks[1]; e.TreeIsRun != "unknown" || !strings.Contains(e.Reason, "no tree name") {
+		if e := status().Checks[1].LastRun; e.TreeIsRun != "unknown" || !strings.Contains(e.Reason, "no tree name") {
 			t.Errorf("no tree name: %+v", e)
 		}
 		// A failed run is not done, whatever the tree.
@@ -487,7 +516,7 @@ func TestTreeIsRunAndDone(t *testing.T) {
 			return m.result(p, func(r *workspace.RunResult) { r.Run.Commands[0].Exit = 1 }), nil
 		})
 		mustOK(t, c, toolCheck, `{"name":"test"}`)
-		if st := status(); st.Checks[1].TreeIsRun != "true" || st.Checks[1].State != stateFailed || len(st.Done) != 0 {
+		if st := status(); st.Checks[1].LastRun.TreeIsRun != "true" || st.Checks[1].LastRun.State != stateFailed || len(st.Done) != 0 {
 			t.Errorf("a failed run: %+v", st)
 		}
 	})
@@ -874,7 +903,7 @@ func TestTheToolDescriptionsListTheChecks(t *testing.T) {
 	m := newCheckMaker(t)
 	c := madeCheckBox(t, m, false, nil)
 	d := descriptionOf(t, c.r, toolCheck)
-	for _, want := range []string{"- lint: vet", "- test: the person's tests (writes to the paths it restores are refused)"} {
+	for _, want := range []string{"- lint: vet", "- test: the person's tests (write and edit of the paths it restores are refused; the guard does not follow symlinked directories)", "lays the person's version back and lists them in restored"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("the check description lacks %q: %s", want, d)
 		}
@@ -893,7 +922,7 @@ func TestThePlaceStatementListsTheChecks(t *testing.T) {
 		texts = append(texts, n.Text)
 	}
 	joined := strings.Join(texts, "\n")
-	for _, want := range []string{"check lint: vet (writes to the paths it restores are not refused", "check test: the person's tests (writes to the paths it restores are refused)"} {
+	for _, want := range []string{"check lint: vet (write and edit of the paths it restores are not refused); a command can still change these files: the run lays the person's version back and lists it in restored", "check test: the person's tests (write and edit of the paths it restores are refused; the guard does not follow symlinked directories); a command can still change these files"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("the statement lacks %q: %v", want, texts)
 		}
@@ -973,5 +1002,140 @@ func TestReturnWithoutChecksIsUnchanged(t *testing.T) {
 	}
 	if strings.Contains(tools.Text(res), "checks") {
 		t.Errorf("return answered %q; want no checks member", tools.Text(res))
+	}
+}
+
+// A refused or cancelled attempt made no run, so it does not erase the last
+// run: the check is still done, and return says the returned tree is the
+// run's.
+func TestAnAttemptThatMadeNoRunKeepsTheLastRun(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		state string
+	}{
+		{"refused by the cap", fmt.Errorf("%w: five", workspace.ErrTooManyPlaces), stateRefused},
+		{"cancelled", context.Canceled, stateCancelled},
+	} {
+		eachMode(t, func(t *testing.T, tasks bool) {
+			t.Run(tc.name, func(t *testing.T) {
+				m := newCheckMaker(t)
+				m.retRepos = []workspace.ReturnedRepo{{Path: ".", Tree: "tree-one"}}
+				c := madeCheckBox(t, m, tasks, nil)
+				mustOK(t, c, toolCheck, `{"name":"test"}`)
+				m.setRun(func(context.Context, workspace.Plan) (workspace.RunResult, error) {
+					return workspace.RunResult{}, tc.err
+				})
+				if _, isErr := c.do(toolCheck, `{"name":"test"}`); !isErr {
+					t.Fatal("the attempt did not fail")
+				}
+				st := decodeAs[statusReport](t, mustOK(t, c, toolCheckStatus))
+				e := st.Checks[1]
+				if e.LastRun == nil || e.LastRun.Run != 1 || e.LastRun.State != statePassed || e.LastRun.TreeIsRun != "true" || !slices.Equal(st.Done, []string{"test"}) {
+					t.Errorf("the last run after an attempt: %+v, done %v", e.LastRun, st.Done)
+				}
+				if e.LastAttempt == nil || e.LastAttempt.State != tc.state || e.LastAttempt.At == "" {
+					t.Errorf("the attempt: %+v", e.LastAttempt)
+				}
+				// A run made after the attempt takes the attempt's place.
+				m.setRun(nil)
+				mustOK(t, c, toolCheck, `{"name":"test"}`)
+				if e := decodeAs[statusReport](t, mustOK(t, c, toolCheckStatus)).Checks[1]; e.LastAttempt != nil || e.LastRun.Run != 2 {
+					t.Errorf("after a newer run: %+v", e)
+				}
+				m.setRun(func(context.Context, workspace.Plan) (workspace.RunResult, error) {
+					return workspace.RunResult{}, tc.err
+				})
+				c.do(toolCheck, `{"name":"test"}`)
+				res, err := runReturn(t, c.r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var ret struct {
+					Checks []returnedEntry `json:"checks"`
+				}
+				if err := json.Unmarshal([]byte(tools.Text(res)), &ret); err != nil {
+					t.Fatal(err)
+				}
+				if r := ret.Checks[1]; r.LastRun != 2 || r.State != statePassed || r.TreeIsRun != "true" {
+					t.Errorf("return after an attempt: %+v", r)
+				}
+			})
+		})
+	}
+}
+
+func TestOnlyTheNotesTheBoxKnowsAreShown(t *testing.T) {
+	known := []string{
+		"the place was made before trees had names, so the run has no tree name",
+		"sub/repo has no tree name: its exclude rules are over the 65536 bytes the maker records",
+		"the baseline build did not finish cleanly: command 1 exited 2, it timed out; what was built is kept",
+		"the build container ended during build command 2, so the commands after it did not run",
+		"the plan's time was spent in the build step, so the run step did not run",
+		"the output of {out} was dropped because the place ended",
+		"out/t.test is not a regular file, so it was not kept",
+		"out/a b.txt would pass the 1048576 bytes kept in all, so it was not kept",
+		"out/x could not be opened, so it was not kept",
+	}
+	unknown := []string{
+		"checkout: abandon x: failed in /home/someone/state",
+		"out/x is not a regular file, so it was not kept /home/someone/state",
+		"out//etc/passwd could not be opened, so it was not kept",
+		"/home/someone/state has no tree name: its exclude rules are over the 1 bytes the maker records",
+		"the baseline build did not finish cleanly: /home/x; what was built is kept",
+		"something new the maker learned [/tmp/a b]",
+	}
+	m := newCheckMaker(t)
+	m.runFn = func(_ context.Context, p workspace.Plan) (workspace.RunResult, error) {
+		return m.result(p, func(r *workspace.RunResult) { r.Notes = append(slices.Clone(known), unknown...) }), nil
+	}
+	c := madeCheckBox(t, m, false, nil)
+	text := mustOK(t, c, toolCheck, `{"name":"test"}`)
+	rep := decodeAs[checkReport](t, text)
+	if !slices.Equal(rep.Notes, known) || rep.NotesDropped != len(unknown) {
+		t.Errorf("notes %q, dropped %d; want the known ones and %d dropped", rep.Notes, rep.NotesDropped, len(unknown))
+	}
+	if strings.Contains(text, "/home/") || strings.Contains(text, "/tmp/a") {
+		t.Errorf("a result holds a host path: %s", text)
+	}
+}
+
+// The tools' paths are relative to the workspace root, which is the place's
+// work directory: the location's directory below the Workdir. The patterns are
+// relative to the location.
+func TestTheGuardReadsPathsRelativeToTheWorkdir(t *testing.T) {
+	plan := workspace.Plan{
+		Run:     []workspace.PlanCommand{{Argv: []string{"x"}}},
+		Restore: []string{"repoA/tests/**", "repoB/x_test.go", "top_test.go"},
+	}
+	for _, tc := range []struct {
+		name, workdir, path string
+		refused             bool
+	}{
+		{"a folder of repositories: the pattern's own path", "", "repoA/tests/f", true},
+		{"a folder of repositories: another repository", "", "repoC/tests/f", false},
+		{"a folder of repositories: a literal", "", "repoB/x_test.go", true},
+		{"the location's top", "", "top_test.go", true},
+		{"a workdir: a relative path is below it", "repoA", "tests/f", true},
+		{"a workdir: the same relative path names another file", "repoB", "tests/f", false},
+		{"a workdir: a literal below it", "repoB", "x_test.go", true},
+		{"a workdir: the location's top is not the root", "repoA", "top_test.go", false},
+		{"a workdir: a path with .. that stays in the root", "repoA", "tests/../tests/f", true},
+		{"a workdir: a path that leaves the root names nothing", "repoA", "../repoB/x_test.go", false},
+		{"a workdir: an absolute path in the root", "repoA", "@/tests/f", true},
+		{"a workdir: an absolute path outside the root", "repoA", "/elsewhere/tests/f", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newCheckMaker(t)
+			m.workdir = tc.workdir
+			c := madeCheckBox(t, m, false, func(o *Options) {
+				o.Checks = map[string]Check{"t": {Plan: plan, RefuseWrites: true}}
+			})
+			p := strings.Replace(tc.path, "@", m.dir, 1)
+			text, isErr := c.do("write", fmt.Sprintf(`{"path":%q,"content":"x"}`, p))
+			if got := isErr && strings.Contains(text, `check "t"`); got != tc.refused {
+				t.Errorf("write %s with workdir %q: refused = %v (%q, error %v); want %v", tc.path, tc.workdir, got, text, isErr, tc.refused)
+			}
+		})
 	}
 }
