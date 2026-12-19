@@ -122,7 +122,8 @@ until it is switched to this one.
   through an `os.Root`, never following a link). A check's `reader` reads the run's
   output here (agentecosystem's `reader`), and `derived.go` derives checks from a
   tree's projects (agentecosystem's `checks`), added to an engine made `Late` at `make`
-  (box) or at start (serve). Project text is cleaned by `internal/clean`, which
+  (box) or at start (serve). `project.go` reads a project's `workspace.md` files (agentecosystem's
+  `project`, read by its nested module `workspacemd`, which brings only `go.yaml.in/yaml/v3`) into checks. Project text is cleaned by `internal/clean`, which
   `language` shares. It imports `tools` and `toolset`.
 - `box`: a made place as one MCP server (`docs/plans/box-offering.md`), with
   the units it offers beside the place (`Options.Units`, an interface, so

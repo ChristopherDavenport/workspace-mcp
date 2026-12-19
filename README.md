@@ -171,7 +171,8 @@ The config is one JSON object, and an unknown field is refused:
 | `language_servers` | the ecosystems whose language servers a session may start in its place, or `["all"]` (see [Language servers in a box](#language-servers-in-a-box)); none offers no language tools |
 | `peers_max` | how many derived places a parent's session holds at once (offered, working or resting); zero is 4 (see [A peer's place](#a-peers-place)) |
 | `language_servers_max` | the most language servers running at once in a place; zero is the library's default |
-| `services` | containers that run beside each place, from the person's compose file: `{"file", "images", "ready_seconds", "volume_bytes", "max"}` (see [Services](#services)); absent offers none |
+| `services` | containers that run beside each place, from the person's compose file: `{"file", "images", "ready_seconds", "volume_bytes", "max"}` (see [Services](#services)); `file` may be left out when the project's `workspace.md` names it; absent offers none |
+| `project_file` | `"on"` (default) or `"off"`: whether a project's `workspace.md` is read (see [A project's own file](#a-projects-own-file-workspacemd)) |
 | `check_kept_runs` | how many runs' output the maker keeps for each place; zero is the maker's default (8). The box reads the number back from the maker, which the result reports and `check_output` expires by |
 | `check_clip_bytes` | how much of the end of a command's output a check's result carries; zero is 4096 |
 
@@ -671,6 +672,39 @@ stay in the box process, whose `/proc/<pid>/environ` still shows the
 environment it began with to your user.
 
 Not yet: serving over HTTP.
+
+### A project's own file: workspace.md
+
+A project can say its own rules in a `workspace.md` at its root (and one lower in the tree for a directory
+of its own): Markdown with front matter that declares checks (`description`, `build`, `run`, `dir`, `env`,
+`timeout`, `reader`, `restore`, `remove`, `services`), the compose file its services come from
+(`services.file`, root file only), and a body of context. The format, its closed list of keys and the
+readers' words are agentecosystem's `docs/workspace-md.md`; the design is "Where a machine's rules come from"
+in agentworkspace's `docs/proposals/behaviours.md`.
+
+- **Who wins, by name.** Your configuration replaces anything of the same name. A project adds checks and
+  may not take a name an ecosystem ships (its `go-test` is refused, with a note in the statement). A
+  project check that restores nothing is not definitive, and `check`, `check_status` and the statement say
+  so ("restores nothing: the files it runs against are the working tree's"); it still runs in a throwaway
+  place. `check_status` and the statement say which checks come from which file.
+- **Where it is in force.** In a place cloned from your directory, the file the place's pin holds (your
+  working tree as you left it, uncommitted edits included), read at `make`; the agent cannot change what was
+  read, and a run restores every `workspace.md` from the pin. Not in force, with a note saying why, in mode
+  `rw` (the file in your own directory may be an earlier session's), in a place resumed with `from`, and in a
+  place that starts below its location. Its body is still shown. A place found again uses what was recorded
+  at its first make.
+- **Services.** With `services.images` and no `services.file` in the box config, the root `workspace.md`
+  names the compose file, read from your directory on disk (not through a link) as you left it; the images
+  stay your list. Your own `services.file` wins and keeps its rule. With no `services` member the project's
+  services are not started and the statement says so.
+- **The body** is shown in the statement under a line that says it is the project's text, each line prefixed
+  so it cannot pass for the statement's own (at most 14 lines of notes; the rest is in the file).
+- **Switch.** The box config `project_file` is `"on"` (the default) or `"off"` (nothing is read: no checks,
+  no services file, no body); `box.Options.ProjectFileOff` is the same for a Go program.
+- **In place.** `serve --project-file=on` (off by default: a served directory has no one to ask, so the
+  setting is the consent) reads the served directory's files at start. Their checks run in place, are
+  never definitive, claim `check:project:<first 16 hex of the file's hash>` beside `check:run:<name>`, and
+  start no service (a check naming one is left out); the body goes in the statement.
 
 ## Language servers
 

@@ -40,6 +40,8 @@ deps:
 	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/lsp' \
 	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/checks' \
 	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/reader' \
+	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/project' \
+	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/workspacemd' \
 	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/internal/' \
 	  | grep -v '^github.com/ChristopherDavenport/agentpolicy' \
 	  | grep -v '^github.com/ChristopherDavenport/openresponses' \

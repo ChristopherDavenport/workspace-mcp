@@ -5,6 +5,14 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: a project's own file, `workspace.md` (agentecosystem's `project` and `workspacemd`). A box reads the root file and those lower in the tree from the place's pin at `make`: its checks are added after the configured and shipped ones (the person's configuration wins by name, a project may not take a shipped name), a check that restores nothing reports `definitive: false`, a command the image lacks is named, and the body is shown in the statement as project text. Not in force in mode `rw`, for resumed work or below the location; a place found again uses what was recorded at its first make. `check_status` entries have an `origin`.
+- Added: services from the root `workspace.md`: with `services.images` and no `services.file`, a clone make reads the person's `workspace.md` and the compose file it names from disk, not through a link, as the person left them (`box.Services.Project`); a change between that read and the place's copy is told in the statement.
+- Added: the box config `project_file` (`on`, the default, or `off`) and `box.Options.ProjectFileOff`; `services.file` is optional when `images` is given.
+- Added: `serve --project-file=on` (off by default) reads the served directory's `workspace.md` files: checks run in place, never definitive, claim `check:project:<hash>`, start no service.
+- Changed: requires agentecosystem's workspace-md commit 56b069a (a pseudo-version until its release).
+
 ## v0.0.14 - 2026-12-19
 
 - Added: services (agentworkspace's machine 4). The box config's `services` member (`file`, `images`, `ready_seconds`, `volume_bytes`, `max`) names the person's compose file, read at each make (from committed `HEAD` in clone mode, from disk when outside `--dir`, refused inside `--dir` in mode rw), checked against the image allow-list and handed to the maker (`box.Options.Services`). A make that had services reports its failures in fixed sentences. The place statement renders the `internal` network and lists the services. The set `workspace-mcp/service` (`services`, `service_logs`, `service_restart`) is offered when the maker is a `workspace.ServiceRunner`.
