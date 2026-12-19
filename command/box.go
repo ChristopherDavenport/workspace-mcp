@@ -167,6 +167,11 @@ type boxConfig struct {
 	// EcosystemChecks says which ecosystems' checks the box derives from the place's projects:
 	// a list of names (go, rust, typescript, python), "all" (the default when absent) or "off".
 	EcosystemChecks ecoChecks `json:"ecosystem_checks,omitempty"`
+	// ProjectFile is "on" (the default) or "off": whether a project's own file, workspace.md, is
+	// read: the checks it declares, the compose file its services come from and its body of
+	// context. In a place cloned from the person's directory the file is the one the pin holds;
+	// where an agent could have written it (mode rw, resumed work) it is not in force.
+	ProjectFile string `json:"project_file,omitempty"`
 	// PeersMax is how many derived places a parent's session holds at once (offered,
 	// working or resting); zero is 4.
 	PeersMax int `json:"peers_max,omitempty"`
@@ -254,6 +259,9 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 		return boxConfig{}, err
 	}
 	if err := cfg.EcosystemChecks.check(); err != nil {
+		return boxConfig{}, err
+	}
+	if err := checkProjectFile(cfg.ProjectFile); err != nil {
 		return boxConfig{}, err
 	}
 	if cfg.PeersMax < 0 {
@@ -383,13 +391,20 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 	maxRead := f.maxRead
 	var services box.Services
 	if cfg.Services != nil {
-		services = box.Services{Read: cfg.Services.Reader(f.dir), Caps: cfg.Services.Caps()}
+		services = box.Services{Caps: cfg.Services.Caps()}
+		if cfg.Services.File != "" {
+			services.Read = cfg.Services.Reader(f.dir)
+		}
+		if cfg.ProjectFile != projectFileOff {
+			services.Project = projectServices(f.dir)
+		}
 	}
 	return box.Options{
-		Services: services,
-		Name:     defaultName,
-		Version:  o.version(),
-		Maker:    m,
+		Services:       services,
+		ProjectFileOff: cfg.ProjectFile == projectFileOff,
+		Name:           defaultName,
+		Version:        o.version(),
+		Maker:          m,
 		ExecArgv: func(ctx context.Context, id string, argv []string) ([]string, error) {
 			return m.ExecArgv(ctx, id, checkout.ExecRequest{Argv: argv, Interactive: true})
 		},

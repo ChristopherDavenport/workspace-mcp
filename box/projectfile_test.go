@@ -1,6 +1,7 @@
 package box
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -118,3 +119,77 @@ func TestAPlaceWithNoProjectFileHasNoProjectNotes(t *testing.T) {
 }
 
 var _ = workspace.ModeRW
+
+func projectReader(calls *int, hash string) ProjectServiceReader {
+	return func(context.Context) (ProjectServices, error) {
+		*calls++
+		return ProjectServices{Hash: hash, File: "compose.yaml", Services: []workspace.Service{{Name: "db", Image: "postgres:16"}}, Notes: []string{"a key was overridden"}}, nil
+	}
+}
+
+func TestTheProjectsServicesAreReadForACloneMakeWhenTheConfigNamesNoFile(t *testing.T) {
+	m := newSvcFake(t)
+	var calls int
+	o := svcOptions(m, nil)
+	o.Services.Project = projectReader(&calls, "x")
+	r := client(t, newBox(t, o))
+	ans, err := mk(t, r, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || len(m.reqs) != 1 || len(m.reqs[0].Services) != 1 || m.reqs[0].Services[0].Name != "db" {
+		t.Errorf("calls %d, requests %+v", calls, m.reqs)
+	}
+	var note bool
+	for _, n := range ans.Place.Notes {
+		note = note || strings.Contains(n.Text, "workspace.md's services file: a key was overridden")
+	}
+	if !note {
+		t.Errorf("the notes: %+v", ans.Place.Notes)
+	}
+}
+
+func TestThePersonsOwnServicesFileWinsAndTheProjectIsOffInRWOrWhenOff(t *testing.T) {
+	var calls int
+	m := newSvcFake(t)
+	o := svcOptions(m, goodReader(nil))
+	o.Services.Project = projectReader(&calls, "x")
+	if _, err := mk(t, client(t, newBox(t, o)), `{}`); err != nil || calls != 0 {
+		t.Errorf("the person's file did not win: %d %v", calls, err)
+	}
+	m = newSvcFake(t)
+	o = svcOptions(m, nil)
+	o.Services.Project, o.Allow.RW = projectReader(&calls, "x"), true
+	if _, err := mk(t, client(t, newBox(t, o)), `{"mode":"rw"}`); err != nil || calls != 0 || len(m.reqs[0].Services) != 0 {
+		t.Errorf("rw read the project's services: %d %v", calls, err)
+	}
+	m = newSvcFake(t)
+	o = svcOptions(m, nil)
+	o.Services.Project, o.ProjectFileOff = projectReader(&calls, "x"), true
+	if _, err := mk(t, client(t, newBox(t, o)), `{}`); err != nil || calls != 0 {
+		t.Errorf("project_file off read it: %d %v", calls, err)
+	}
+}
+
+func TestAFileChangedWhileThePlaceWasMadeIsSaid(t *testing.T) {
+	m := newCheckMaker(t)
+	writeTree(t, m.dir, map[string]string{"workspace.md": "---\nservices:\n  file: compose.yaml\n---\n"})
+	var calls int
+	o := checkOptions(m)
+	o.Maker = svcCheckMaker{m}
+	o.Services = Services{Project: projectReader(&calls, "not-the-hash"), Caps: workspace.ServiceCaps{MaxServices: 8, Images: []string{"postgres:*"}}}
+	c := cli{t: t, r: client(t, newBox(t, o))}
+	if _, err := mk(t, c.r, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if text := statementText(t, c); !strings.Contains(text, "workspace.md changed while the place was made: the checks are from the place's copy, the services from the earlier one") {
+		t.Errorf("the statement:\n%s", text)
+	}
+}
+
+func TestServicesNamedWithNoImageListAreSaid(t *testing.T) {
+	c := projectKit(t, map[string]string{"workspace.md": "---\nservices:\n  file: compose.yaml\n---\n"}, nil)
+	if text := statementText(t, c); !strings.Contains(text, "workspace.md names services (compose.yaml), but this box lists no images for services (services.images), so none were started") {
+		t.Errorf("the statement:\n%s", text)
+	}
+}

@@ -66,6 +66,9 @@ type session struct {
 	ecoNotes      []string          // what deriving the ecosystem checks left out or could not read
 	projNotes     []string          // what reading the project's workspace.md files left out, or why they are not in force
 	projBody      []string          // the lines of the project's own text that the statement shows
+	preProject    bool              // the person's root workspace.md was read from disk before the make, for its services
+	preHash       string            // that file's hash, "" when there was none
+	preFile       string            // the services file it names
 	svcNotes      []string          // what reading the services file honoured or overrode
 	adopted       int               // the derived places this session adopted when it took its place over
 	renamed       []string          // the adopted handles that were renumbered

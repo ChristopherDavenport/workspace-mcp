@@ -10,6 +10,8 @@ package box
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -73,7 +75,21 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 		kp = *rec.Project
 		kp.Notes = append(slices.Clone(kp.Notes), "workspace.md: this place was found again, so the files are as they were when it was first made, not as they are now")
 	} else {
-		kp = s.readProject(ctx, made, mode)
+		var rootHash string
+		kp, rootHash = s.readProject(ctx, made, mode)
+		s.mu.Lock()
+		pre, preHash := s.preProject, s.preHash
+		s.mu.Unlock()
+		if pre && preHash != rootHash {
+			kp.Notes = append(kp.Notes, "workspace.md changed while the place was made: the checks are from the place's copy, the services from the earlier one")
+		}
+		if kp.InForce && o.Services.Read == nil && o.Services.Project == nil {
+			for _, f := range kp.Files {
+				if f.Path == project.FileName && f.ServicesFile != "" {
+					kp.Notes = append(kp.Notes, fmt.Sprintf("workspace.md names services (%s), but this box lists no images for services (services.images), so none were started", one1(clean.Text(f.ServicesFile))))
+				}
+			}
+		}
 		if b, _ := json.Marshal(kp); len(b) > maxKeptProject {
 			// Too large to keep whole: the bodies stay, the checks do not survive a find.
 			for i := range kp.Files {
@@ -83,7 +99,8 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 		}
 		s.srv.keepProject(made.ID, &kp)
 		if kp.Dropped {
-			kp = s.readProject(ctx, made, mode) // this make still has them
+			again, _ := s.readProject(ctx, made, mode) // this make still has them
+			kp.Files = again.Files
 		}
 	}
 	notes := slices.Clone(kp.Notes)
@@ -121,7 +138,7 @@ func (s *session) setProject(notes, body []string) {
 
 // readProject finds and reads the workspace.md files of the place's tree and decides whether
 // their checks are in force. Nothing runs and nothing outside the place's files is read.
-func (s *session) readProject(ctx context.Context, made workspace.Made, mode workspace.MakeMode) keptProject {
+func (s *session) readProject(ctx context.Context, made workspace.Made, mode workspace.MakeMode) (keptProject, string) {
 	kp := keptProject{InForce: true}
 	switch {
 	case mode == workspace.ModeRW:
@@ -135,7 +152,7 @@ func (s *session) readProject(ctx context.Context, made workspace.Made, mode wor
 	paths, rep, err := project.Find(ctx, fsys, project.FindOptions{})
 	if err != nil {
 		kp.Notes = append(kp.Notes, "workspace.md: not read: the place's files could not be searched")
-		return kp
+		return kp, ""
 	}
 	for _, sk := range rep.Skipped {
 		kp.Notes = append(kp.Notes, fmt.Sprintf("workspace.md: %q was not read: %s", one1(clean.Text(sk.Path)), one1(clean.Text(sk.Reason))))
@@ -143,8 +160,13 @@ func (s *session) readProject(ctx context.Context, made workspace.Made, mode wor
 	if rep.DirsCut || rep.EntriesCut {
 		kp.Notes = append(kp.Notes, "workspace.md: the search for files stopped short, so one may be missing")
 	}
+	rootHash := ""
 	for _, p := range paths {
 		data, err := readBounded(fsys, p)
+		if p == project.FileName && err == nil {
+			sum := sha256.Sum256(data)
+			rootHash = hex.EncodeToString(sum[:])
+		}
 		if err != nil {
 			kp.Notes = append(kp.Notes, fmt.Sprintf("workspace.md: %q was not read", one1(clean.Text(p))))
 			continue
@@ -159,7 +181,7 @@ func (s *session) readProject(ctx context.Context, made workspace.Made, mode wor
 		}
 		kp.Files = append(kp.Files, f)
 	}
-	return kp
+	return kp, rootHash
 }
 
 // readBounded reads name from fsys, at most workspacemd.MaxInputBytes (a larger file is

@@ -50,11 +50,30 @@ const (
 // of the person's file and never a host path.
 type ServiceReader func(ctx context.Context, mode workspace.MakeMode) ([]workspace.Service, []string, error)
 
+// ProjectServices is what a ProjectServiceReader found: the SHA-256 (hex) of the person's root
+// workspace.md as read from disk ("" when there is none or it cannot be read), and, when it
+// names a services file, the services that file declares, read the same way, with the reader's notes.
+type ProjectServices struct {
+	Hash     string
+	File     string
+	Services []workspace.Service
+	Notes    []string
+}
+
+// ProjectServiceReader reads the person's own root workspace.md, from their directory as it
+// is at the make and without following a link, and the services file it names. The host
+// program supplies it, since box reads no file of the host. A file the reader refuses is an
+// error whose text names the file and never a host path.
+type ProjectServiceReader func(ctx context.Context) (ProjectServices, error)
+
 // Services is what a box offers of services. The set is offered only when Read is set
 // and the maker is a workspace.ServiceRunner.
 type Services struct {
 	// Read reads the services at each make. nil offers none.
 	Read ServiceReader
+	// Project reads the services a project's own root workspace.md names, for a make in clone mode
+	// when Read is nil (the person's own file wins). nil reads none. The caps still bound them.
+	Project ProjectServiceReader
 	// Caps are the maker's caps for the services, which a make checks the services
 	// against first, so that an image outside the program's list is named to the model.
 	Caps workspace.ServiceCaps
@@ -62,7 +81,7 @@ type Services struct {
 
 // serviceRunner is the maker's ServiceRunner, when it is one and the box offers services.
 func (s *Server) serviceRunner() (workspace.ServiceRunner, bool) {
-	if s.o.Services.Read == nil {
+	if s.o.Services.Read == nil && s.o.Services.Project == nil {
 		return nil, false
 	}
 	r, ok := s.o.Maker.(workspace.ServiceRunner)
@@ -83,14 +102,31 @@ func (e *safeError) Unwrap() error { return e.err }
 // the reader's notes. A refusal is an error whose text is safe for the model.
 func (s *session) readServices(ctx context.Context, mode workspace.MakeMode) ([]workspace.Service, []string, error) {
 	cfg := s.srv.o.Services
-	if cfg.Read == nil {
+	fromProject := cfg.Read == nil && cfg.Project != nil && !s.srv.o.ProjectFileOff && mode == workspace.ModeClone && len(s.srv.o.Request.From) == 0
+	if cfg.Read == nil && !fromProject {
 		return nil, nil, nil
 	}
 	if _, ok := s.srv.o.Maker.(workspace.ServiceRunner); !ok {
 		return nil, nil, errors.New("this server's maker cannot run services, though a services file is configured")
 	}
-	svcs, notes, err := cfg.Read(ctx, mode)
-	if err != nil {
+	var (
+		svcs  []workspace.Service
+		notes []string
+		err   error
+	)
+	if fromProject {
+		var ps ProjectServices
+		if ps, err = cfg.Project(ctx); err != nil {
+			return nil, nil, fmt.Errorf("the services file workspace.md names is refused: %w", err)
+		}
+		s.mu.Lock()
+		s.preProject, s.preHash, s.preFile = true, ps.Hash, ps.File
+		s.mu.Unlock()
+		svcs = ps.Services
+		for _, n := range ps.Notes {
+			notes = append(notes, "workspace.md's services file: "+n)
+		}
+	} else if svcs, notes, err = cfg.Read(ctx, mode); err != nil {
 		return nil, nil, fmt.Errorf("the services file is refused: %w", err)
 	}
 	if len(svcs) == 0 {

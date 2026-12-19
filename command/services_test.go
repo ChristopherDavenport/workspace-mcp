@@ -19,7 +19,7 @@ func TestDecodeBoxConfigServices(t *testing.T) {
 	}{
 		{"absent", `{"image":"i"}`, ""},
 		{"full", `{"image":"i","services":{"file":"compose.yaml","images":["postgres:*"],"ready_seconds":300,"volume_bytes":1048576,"max":3}}`, ""},
-		{"no file", `{"image":"i","services":{}}`, "file is required"},
+		{"no file", `{"image":"i","services":{}}`, "file or images is required"},
 		{"empty image", `{"image":"i","services":{"file":"c.yaml","images":[""]}}`, "empty image"},
 		{"ready over", `{"image":"i","services":{"file":"c.yaml","ready_seconds":301}}`, "ready_seconds"},
 		{"ready negative", `{"image":"i","services":{"file":"c.yaml","ready_seconds":-1}}`, "ready_seconds"},
