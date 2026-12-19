@@ -61,6 +61,11 @@ func projectServices(dir string) box.ProjectServiceReader {
 		if !filepath.IsLocal(filepath.FromSlash(rel)) || rel == "." || strings.HasPrefix(f.ServicesFile, "/") {
 			return out, fmt.Errorf("services.file %q is not a path inside the directory", clean.Text(f.ServicesFile))
 		}
+		for _, part := range strings.Split(rel, "/") {
+			if strings.EqualFold(part, ".git") {
+				return out, errors.New("services.file may not go through a .git directory")
+			}
+		}
 		cdata, err := readNoFollow(dir, rel, compose.MaxInputBytes)
 		if err != nil {
 			return out, fmt.Errorf("%s %w", clean.Text(rel), err)

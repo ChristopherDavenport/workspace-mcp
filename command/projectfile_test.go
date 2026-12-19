@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const projectCompose = "services:\n  web:\n    image: busybox:latest\n    command: [\"sleep\", \"1000\"]\n"
@@ -82,5 +84,66 @@ func TestProjectFileValues(t *testing.T) {
 	}
 	if err := checkProjectFile("maybe"); err == nil {
 		t.Error("maybe is accepted")
+	}
+}
+
+func TestProjectServicesRefuseAGitElementALinkedDirectoryAndAFIFO(t *testing.T) {
+	for _, file := range []string{".git/config", "sub/.GIT/compose.yaml", ".Git"} {
+		dir := writeProject(t, map[string]string{
+			"workspace.md":          "---\nservices:\n  file: " + file + "\n---\n",
+			".git/config":           projectCompose,
+			"sub/.GIT/compose.yaml": projectCompose,
+		})
+		ps, err := projectServices(dir)(context.Background())
+		if len(ps.Services) != 0 || ps.File != "" {
+			t.Errorf("%s: services were read: %+v", file, ps)
+		}
+		if err != nil && (strings.Contains(err.Error(), file) || strings.Contains(err.Error(), "config")) {
+			t.Errorf("%s: the error names the value: %v", file, err)
+		}
+	}
+	// A file the reader allows but the box must refuse: the error names the key only.
+	dir := writeProject(t, map[string]string{"workspace.md": "---\nservices:\n  file: a/.git/c.yaml\n---\n", "a/.git/c.yaml": projectCompose})
+	if ps, err := projectServices(dir)(context.Background()); len(ps.Services) != 0 || err == nil || !strings.Contains(err.Error(), ".git directory") || strings.Contains(err.Error(), "c.yaml") {
+		t.Errorf("a .git element: %+v %v", ps, err)
+	}
+
+	// A compose path through a linked directory.
+	outside := writeProject(t, map[string]string{"c.yaml": projectCompose})
+	dir = writeProject(t, map[string]string{"workspace.md": "---\nservices:\n  file: linked/c.yaml\n---\n"})
+	if err := os.Symlink(outside, filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if ps, err := projectServices(dir)(context.Background()); err == nil || !strings.Contains(err.Error(), "link") || len(ps.Services) != 0 || strings.Contains(err.Error(), outside) {
+		t.Errorf("a linked directory: %+v %v", ps, err)
+	}
+
+	// A FIFO as workspace.md or as the compose file is refused and never blocks.
+	within := func(name string, fn func() error) error {
+		done := make(chan error, 1)
+		go func() { done <- fn() }()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s blocked on a FIFO", name)
+			return nil
+		}
+	}
+	dir = t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "workspace.md"), 0o600); err != nil {
+		t.Skipf("no FIFOs here: %v", err)
+	}
+	err := within("workspace.md", func() error { _, err := projectServices(dir)(context.Background()); return err })
+	if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("a FIFO workspace.md: %v", err)
+	}
+	dir = writeProject(t, map[string]string{"workspace.md": "---\nservices:\n  file: compose.yaml\n---\n"})
+	if err := syscall.Mkfifo(filepath.Join(dir, "compose.yaml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = within("compose.yaml", func() error { _, err := projectServices(dir)(context.Background()); return err })
+	if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("a FIFO compose file: %v", err)
 	}
 }
