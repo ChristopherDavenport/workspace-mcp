@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
+	"path"
 	"slices"
 	"strings"
 	"unicode"
@@ -22,11 +24,15 @@ import (
 // NotRestoredReason is why a project's check that restores nothing is not definitive.
 const NotRestoredReason = "restores nothing: the files it runs against are the working tree's"
 
-// FromProject is the Check a project's workspace.md names. Its plan is the file's plan
+// FromProject is the Check a project's workspace.md names. derived are the checks the
+// ecosystems have for the tree: where a command runs in (or under) a detected project's
+// directory, the environment the shipped check sets for that project wins over the
+// file's own env for the same key (see LayerEcosystemEnv). Its plan is the file's plan
 // with the services moved to Check.Services (a plan in a config names none); its origin
 // names the file; and a check with no restore patterns is never definitive.
-func FromProject(n project.Named) Check {
+func FromProject(n project.Named, derived []Derived) Check {
 	plan := n.Check.Plan(n.Dir)
+	LayerEcosystemEnv(&plan, derived)
 	svcs := plan.Services
 	plan.Services = nil
 	desc := one(n.Check.Description)
@@ -52,8 +58,8 @@ func FromProject(n project.Named) Check {
 // FromProjectInPlace is the Check a project's workspace.md names, as it runs in a served
 // directory: the restore, remove and baseline are dropped (nothing there can honour them), so
 // a run is never definitive, and the run claims check:project:<file hash>.
-func FromProjectInPlace(n project.Named) Check {
-	ck := FromProject(n)
+func FromProjectInPlace(n project.Named, derived []Derived) Check {
+	ck := FromProject(n, derived)
 	ck.Plan.Restore, ck.Plan.Remove, ck.Plan.Baseline = nil, nil, nil
 	ck.InPlace = true
 	ck.NotDefinitive = ""
@@ -169,4 +175,50 @@ func bodyText(body string, max int) (string, bool) {
 		return "", false
 	}
 	return body, clipped
+}
+
+// LayerEcosystemEnv sets, on each command of plan that runs in or under the directory of a
+// derived (shipped) check, the environment that check's plan sets, over the command's own
+// for the same key: a project's env cannot undo what the ecosystem fixes (the Go checks
+// pin GOTOOLCHAIN, GOFLAGS and GOENV). The deepest matching project is used. Keys the
+// ecosystem does not set stay as the file wrote them.
+func LayerEcosystemEnv(plan *workspace.Plan, derived []Derived) {
+	shipped := func(d Derived) map[string]string {
+		out := map[string]string{}
+		for _, list := range [][]workspace.PlanCommand{d.Default.Plan.Build, d.Default.Plan.Run} {
+			for _, c := range list {
+				maps.Copy(out, c.Env)
+			}
+		}
+		return out
+	}
+	under := func(dir, root string) bool {
+		dir, root = path.Clean("/"+dir), path.Clean("/"+root)
+		return dir == root || root == "/" || strings.HasPrefix(dir, root+"/")
+	}
+	layer := func(list []workspace.PlanCommand) {
+		for i := range list {
+			best := -1
+			for j, d := range derived {
+				if under(list[i].Dir, d.Dir) && (best < 0 || len(path.Clean("/"+d.Dir)) > len(path.Clean("/"+derived[best].Dir))) {
+					best = j
+				}
+			}
+			if best < 0 {
+				continue
+			}
+			env := shipped(derived[best])
+			if len(env) == 0 {
+				continue
+			}
+			merged := maps.Clone(list[i].Env)
+			if merged == nil {
+				merged = map[string]string{}
+			}
+			maps.Copy(merged, env)
+			list[i].Env = merged
+		}
+	}
+	layer(plan.Build)
+	layer(plan.Run)
 }

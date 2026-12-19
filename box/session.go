@@ -217,7 +217,7 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 	}
 	configured := s.engineNames()
 	ds := s.deriveChecks(ctx, made, found)
-	s.projectFile(ctx, made, found, mode, derivedNames(ds), configured)
+	s.projectFile(ctx, made, found, mode, ds, configured)
 	s.srv.noteEngine(s.engine)
 	// The place is made and attached, so the answer is success. A statement
 	// that cannot be read now is not cached: the place resource reads it again.

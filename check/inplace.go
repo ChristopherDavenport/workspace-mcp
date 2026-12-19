@@ -414,7 +414,7 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 	checks, _ = Merge(checks, o.Derived, true)
 	var projectNotes []string
 	for _, n := range o.Project {
-		ck := FromProjectInPlace(n)
+		ck := FromProjectInPlace(n, o.Derived)
 		if _, dup := checks[n.Name]; dup {
 			continue
 		}

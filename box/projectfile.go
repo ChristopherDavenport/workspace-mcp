@@ -46,7 +46,8 @@ type keptProject struct {
 // (at a place found again), adds the checks they declare to the engine and prepares the body and
 // the notes of the statement. derived and configured are the names the shipped checks and the
 // person's configuration have: a project may take neither.
-func (s *session) projectFile(ctx context.Context, made workspace.Made, found bool, mode workspace.MakeMode, derived, configured []string) {
+func (s *session) projectFile(ctx context.Context, made workspace.Made, found bool, mode workspace.MakeMode, derivedChecks []check.Derived, configured []string) {
+	derived := derivedNames(derivedChecks)
 	o := s.srv.o
 	if o.ProjectFileOff || s.engine == nil || s.child != nil {
 		return
@@ -102,7 +103,7 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 		}
 		add := map[string]check.Check{}
 		for _, n := range named {
-			ck := check.FromProject(n)
+			ck := check.FromProject(n, derivedChecks)
 			if err := check.CheckChecks(map[string]check.Check{n.Name: ck}); err != nil {
 				notes = append(notes, fmt.Sprintf("workspace.md: check %q is left out: it is not a valid check here", one1(clean.Text(n.Name))))
 				continue

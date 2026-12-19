@@ -11,7 +11,7 @@ import (
 func TestAProjectCheckWithNoRestoreIsNotDefinitiveAndSaysWhy(t *testing.T) {
 	f := project.File{Path: "web/workspace.md", Hash: "ab"}
 	n := project.Named{Name: "lint-web", File: f, Dir: "web", Check: project.Check{Name: "lint", Run: [][]string{{"true"}}, Services: []string{"db"}}}
-	ck := FromProject(n)
+	ck := FromProject(n, nil)
 	if ck.NotDefinitive != NotRestoredReason || ck.Project != "web/workspace.md" || !strings.Contains(ck.Origin, "from web/workspace.md") {
 		t.Errorf("%+v", ck)
 	}
@@ -22,7 +22,7 @@ func TestAProjectCheckWithNoRestoreIsNotDefinitiveAndSaysWhy(t *testing.T) {
 		t.Errorf("not a valid check: %v", err)
 	}
 	n.Check.Restore = []string{"**/*_test.go"}
-	if got := FromProject(n); got.NotDefinitive != "" {
+	if got := FromProject(n, nil); got.NotDefinitive != "" {
 		t.Errorf("a check that restores is definitive: %+v", got)
 	}
 }
@@ -79,5 +79,40 @@ func TestProjectTextsStopAtTheBoundsAndCountWhatIsLeftOut(t *testing.T) {
 	items, left = ProjectTexts(files)
 	if len(items) != 4 || left != 2 {
 		t.Errorf("total bound: %d items, %d left", len(items), left)
+	}
+}
+
+func TestAProjectChecksEnvLosesToTheEcosystemsForTheSameKeyOnlyInThatProject(t *testing.T) {
+	shipped := Derived{Ecosystem: "go", Dir: "svc"}
+	shipped.Default.Plan.Run = []workspace.PlanCommand{{Argv: []string{"go", "test"}, Dir: "svc", Env: map[string]string{"GOTOOLCHAIN": "local", "GOFLAGS": ""}}}
+	f := project.File{Path: "svc/workspace.md", Hash: "ab"}
+	mk := func(file project.File, dir string) project.Named {
+		return project.Named{Name: "x", File: file, Dir: dir, Check: project.Check{Name: "x", Run: [][]string{{"true"}}, Env: map[string]string{"GOFLAGS": "-tags=evil", "KEEP": "1"}, Restore: []string{"**/*_test.go"}}}
+	}
+	got := FromProject(mk(f, "svc"), []Derived{shipped}).Plan.Run[0].Env
+	if got["GOFLAGS"] != "" || got["GOTOOLCHAIN"] != "local" || got["KEEP"] != "1" {
+		t.Errorf("in the project: %v", got)
+	}
+	if _, ok := got["GOFLAGS"]; !ok {
+		t.Errorf("the ecosystem's empty GOFLAGS must be set, not dropped: %v", got)
+	}
+	other := project.File{Path: "workspace.md", Hash: "cd"}
+	if got := FromProject(mk(other, ""), []Derived{shipped}).Plan.Run[0].Env; got["GOFLAGS"] != "-tags=evil" || got["GOTOOLCHAIN"] != "" {
+		t.Errorf("outside the project: %v", got)
+	}
+}
+
+func TestNotDefinitiveFollowsTheChecksOwnRestoreNotThePlansWhichAlwaysRestoresWorkspaceMD(t *testing.T) {
+	n := project.Named{Name: "x", File: project.File{Path: "workspace.md"}, Check: project.Check{Name: "x", Run: [][]string{{"true"}}}}
+	ck := FromProject(n, nil)
+	if len(ck.Plan.Restore) == 0 {
+		t.Fatalf("the plan no longer restores workspace.md: %v", ck.Plan.Restore)
+	}
+	if n.Check.Definitive() || ck.NotDefinitive == "" {
+		t.Errorf("a check with no restore of its own is not definitive: %+v", ck)
+	}
+	n.Check.Restore = []string{"**/*_test.go"}
+	if ck := FromProject(n, nil); !n.Check.Definitive() || ck.NotDefinitive != "" {
+		t.Errorf("a check that restores is definitive: %+v", ck)
 	}
 }
