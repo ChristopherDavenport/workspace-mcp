@@ -69,7 +69,7 @@ func (l *listenFlags) check(dir string, mounted ...string) error {
 	roots := append([]string{dir}, slices.DeleteFunc(slices.Clone(mounted), func(p string) bool { return p == "" })...)
 	if a.unix {
 		for _, root := range roots {
-			if in, err := insideDir(a.path, root); err != nil || in {
+			if in, err := insideRoot(a.path, root); err != nil || in {
 				if err == nil {
 					err = fmt.Errorf("it is inside %s, where the tools could reach it", root)
 				}
@@ -81,7 +81,7 @@ func (l *listenFlags) check(dir string, mounted ...string) error {
 	}
 	if l.tokenFile != "" {
 		for _, root := range roots {
-			if in, err := insideDir(l.tokenFile, root); err != nil || in {
+			if in, err := insideRoot(l.tokenFile, root); err != nil || in {
 				if err == nil {
 					err = fmt.Errorf("it is inside %s, where the tools could read it", root)
 				}
@@ -398,6 +398,23 @@ func unbroughtLine(name string, n int) string {
 		return ""
 	}
 	return fmt.Sprintf("%s: %d peer place(s) held work that was not brought; it is lost with this process (the secrets that reopen a place were in memory)", name, n)
+}
+
+// insideRoot is insideDir for a root that may not exist yet (a state directory the
+// maker makes later): then the paths are compared as written, made absolute.
+func insideRoot(path, root string) (bool, error) {
+	if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
+		pa, err := filepath.Abs(path)
+		if err != nil {
+			return false, err
+		}
+		ra, err := filepath.Abs(root)
+		if err != nil {
+			return false, err
+		}
+		return lies(pa, ra), nil
+	}
+	return insideDir(path, root)
 }
 
 // insideDir is within for a file that may not exist yet: then its directory is asked.

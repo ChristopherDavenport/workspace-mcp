@@ -387,6 +387,16 @@ func TestTheSocketAndTheTokenAreRefusedUnderAnyMountedPath(t *testing.T) {
 			t.Errorf("%s: taken", name)
 		}
 	}
+	// A state directory that is not made yet is compared as written.
+	missing := filepath.Join(out, "later")
+	under := listenFlags{addr: "127.0.0.1:0", tokenFile: filepath.Join(missing, "t"), idle: time.Minute, maxSessions: 1}
+	beside := listenFlags{addr: "127.0.0.1:0", tokenFile: filepath.Join(out, "t"), idle: time.Minute, maxSessions: 1}
+	if err := under.check(dir, missing); err == nil {
+		t.Error("a token under a state directory not made yet was taken")
+	}
+	if err := beside.check(dir, missing); err != nil {
+		t.Errorf("a token beside a state directory not made yet: %v", err)
+	}
 	ok := listenFlags{addr: "unix:" + filepath.Join(out, "s"), tokenFile: filepath.Join(out, "t"), idle: time.Minute, maxSessions: 1}
 	if err := ok.check(dir, state, lock, ""); err != nil {
 		t.Errorf("outside every mounted path: %v", err)
