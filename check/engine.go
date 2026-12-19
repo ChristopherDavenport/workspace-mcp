@@ -190,11 +190,10 @@ func (e *Engine) list() string {
 func (e *Engine) facts(action, name string) agenttool.Facts {
 	var calls []agenttool.FactCall
 	if e.o.Subjects != nil {
-		subs := e.o.Subjects()
-		if len(subs) == 0 {
-			return noSubjects()
-		}
-		for _, s := range subs {
+		// A source with nothing to name yet (a place not made) leaves its subjects out:
+		// the claim still says what the call is, and the call itself says why it
+		// cannot run. An empty claim is read as one that could not say.
+		for _, s := range e.o.Subjects() {
 			calls = append(calls, subject(s))
 		}
 	}
@@ -355,8 +354,6 @@ func runningAs(tool string) func(agenttool.Task) agenttool.Result {
 		return agenttool.Text(fmt.Sprintf("%s is running as task %s. Its result comes to you by itself as a message when it ends; go on with other work.", tool, t.ID()))
 	}
 }
-
-func noSubjects() agenttool.Facts { return agenttool.Facts{Calls: []agenttool.FactCall{}} }
 
 func subject(s string) agenttool.FactCall {
 	a, _ := json.Marshal(map[string]string{"subject": s})

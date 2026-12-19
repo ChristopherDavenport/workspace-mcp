@@ -484,7 +484,12 @@ are kept by the workspace's kind and root, so one root has one manager whatever
 workspace value a session holds, and the first value's workspace runs the servers),
 so `stop` and `start` act for every session.
 
-Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing). A query claims the file it reads, and, when the server that covers the
+Claims never say nothing (a policy reads an empty claim as one that could not say):
+`language_server` claims `language_server:status`, `language_server:rescan` or
+`language_server:<start|stop>:<ecosystem>:<dir>` for each server (or the bare action
+when there is none, or the action is not ours), and the check tools claim
+`check:run:<name>`, `check:status` and `check:output`, beside `place:<id>` once a
+box's place is made. Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing). A query claims the file it reads, and, when the server that covers the
 file is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
 policy that allows reads does not thereby allow a start; `language_server` claims
 `language_server:<action>:<ecosystem>:<dir>` (dir `.` is the root), for each pair
@@ -577,7 +582,14 @@ is not interactive (`ssh host command -v workspace-mcp` shows it).
 `SSHOptions` gives them, and `--servers` when the remote has
 `~/.config/workspace-mcp/servers.json` (see [Declared MCP
 servers](#declared-mcp-servers); it must lie outside the served directory, so
-serving a home that holds it is refused).
+serving a home that holds it is refused). `SSHOptions.LanguageServers` and
+`LanguageServersMax` add `--language-servers` and `--language-servers-max`: each
+name is checked as an ecosystem name (`[a-z0-9-]+`, or `all`), and naming one is the
+consent to start its server on the remote. The serve script first runs the remote
+program's `serve -h`, which serves nothing, and a program whose flags do not name
+`language-servers` is not run: the dial's error says the remote program does not
+serve language tools. A checks file is not passed this way: it is the remote
+machine's own (`serve --checks`, which it reads there).
 
 **How it ends.** Closing the connection closes the server's standard input,
 which ends it and the processes it started; an ssh that does not then exit is

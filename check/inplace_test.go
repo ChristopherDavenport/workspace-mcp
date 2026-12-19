@@ -372,3 +372,16 @@ func TestPlansThatOnlyAMadePlaceCanHonourAreRefused(t *testing.T) {
 		t.Errorf("a plan with every member honoured: %v", err)
 	}
 }
+
+func TestNoCallOfTheCheckSetClaimsNothing(t *testing.T) {
+	k := newKit(t, map[string]string{"a": "a"}, false, plans(), 0, 0)
+	for _, c := range []struct{ tool, args string }{
+		{"check", `{"name":"ok"}`}, {"check", `{"name":"nope"}`}, {"check_status", `{}`},
+		{"check_output", `{"run":1,"step":"run","command":0}`}, {"check_output", `{"run":0,"step":"x","command":0}`},
+	} {
+		f, err := k.r.Facts(context.Background(), connect.Call{Tool: c.tool, Call: agenttool.Call{ID: "x", Args: json.RawMessage(c.args)}})
+		if err != nil || len(f.Calls) == 0 {
+			t.Errorf("%s %s claims %+v, %v", c.tool, c.args, f.Calls, err)
+		}
+	}
+}

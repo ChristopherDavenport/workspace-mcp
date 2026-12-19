@@ -475,7 +475,7 @@ func TestTheClaimNamesTheFileAndTheStampIsChecked(t *testing.T) {
 		t.Errorf("language_server facts: %+v, %v", f, err)
 	}
 	f, err = k.r.Facts(k.bounded(), connect.Call{Tool: "language_server", Call: agenttool.Call{ID: "s", Args: json.RawMessage(`{"action":"status"}`)}})
-	if err != nil || len(f.Calls) != 0 {
+	if err != nil || len(f.Calls) != 1 || f.Calls[0].Text != "language_server:status" {
 		t.Errorf("status facts: %+v, %v", f, err)
 	}
 }
@@ -718,7 +718,7 @@ func TestAQueryClaimsTheStartItWouldMake(t *testing.T) {
 	if got := subjects("language_server", `{"action":"stop"}`); !has(got, "language_server:stop:go:.") || !has(got, "language_server:stop:rust:.") {
 		t.Errorf("stop of all claims %v", got)
 	}
-	if got := subjects("language_server", `{"action":"status"}`); len(got) != 0 {
+	if got := subjects("language_server", `{"action":"status"}`); len(got) != 1 || got[0] != "language_server:status" {
 		t.Errorf("status claims %v", got)
 	}
 }
@@ -1120,5 +1120,98 @@ func TestRescanRefusalNamesAreCleaned(t *testing.T) {
 	text, isErr := k.do("language_server", `{"action":"rescan"}`)
 	if !isErr || !strings.Contains(text, "the language server go in a is ready") {
 		t.Errorf("rescan refusal: %q", text)
+	}
+}
+
+// A policy reads an empty claim as one that could not say, so no call of the set
+// claims nothing.
+func TestNoCallOfTheSetClaimsNothing(t *testing.T) {
+	for _, withPairs := range []bool{true, false} {
+		files := map[string]string{"a.go": aGo, "go.mod": "module m\n"}
+		if !withPairs {
+			files = map[string]string{"x.txt": "x"}
+		}
+		k := newKitFiles(t, files, discovering)
+		for _, c := range []struct{ tool, args string }{
+			{"language_server", `{"action":"status"}`},
+			{"language_server", `{"action":"start"}`},
+			{"language_server", `{"action":"start","ecosystem":"go"}`},
+			{"language_server", `{"action":"start","ecosystem":"nope","dir":"x"}`},
+			{"language_server", `{"action":"stop"}`},
+			{"language_server", `{"action":"stop","ecosystem":"go"}`},
+			{"language_server", `{"action":"rescan"}`},
+			{"language_server", `{"action":"restart"}`},
+			{"language_server", `{"action":""}`},
+			{"definition", `{"file":"a.go","line":2,"column":1}`},
+			{"references", `{"file":"a.go","line":2,"column":1}`},
+			{"hover", `{"file":"a.go","line":2,"symbol":"Hello"}`},
+			{"symbols", `{"file":"a.go"}`},
+			{"symbols", `{"query":"x"}`},
+			{"symbols", `{}`},
+			{"rename", `{"file":"a.go","line":2,"column":1,"new_name":"y"}`},
+			{"diagnostics", `{}`},
+			{"diagnostics", `{"file":"a.go"}`},
+			{"definition", `{"file":"notes.txt","line":1,"column":1}`},
+		} {
+			f, err := k.r.Facts(k.bounded(), connect.Call{Tool: c.tool, Call: agenttool.Call{ID: "x", Args: json.RawMessage(c.args)}})
+			if err != nil {
+				continue // a claim that is refused outright is not an empty one
+			}
+			if len(f.Calls) == 0 {
+				t.Errorf("%s %s (pairs %v) claims no subject", c.tool, c.args, withPairs)
+			}
+		}
+	}
+	k := newKit(t, nil)
+	f, err := k.r.Facts(k.bounded(), connect.Call{Tool: "language_server", Call: agenttool.Call{ID: "x", Args: json.RawMessage(`{"action":"status"}`)}})
+	if err != nil || len(f.Calls) != 1 || f.Calls[0].Text != "language_server:status" {
+		t.Errorf("status claims %+v, %v", f.Calls, err)
+	}
+	f, err = k.r.Facts(k.bounded(), connect.Call{Tool: "language_server", Call: agenttool.Call{ID: "x", Args: json.RawMessage(`{"action":"stop"}`)}})
+	if err != nil || len(f.Calls) == 0 || !strings.HasPrefix(f.Calls[0].Text, "language_server:stop:") {
+		t.Errorf("stop claims %+v, %v", f.Calls, err)
+	}
+}
+
+// An executor that owns the Provider closes it with the executor.
+func TestAnOwnedBuilderEndsTheServersWithTheExecutor(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte(aGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	prov, err := New(Options{Enabled: []string{"go"}, pairs: fakePairs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := connect.InProcess(toolset.Env{Workspace: ws}, prov.OwnedBuilder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prov.manager(context.Background(), ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prov.manager(context.Background(), ws); !errors.Is(err, lsp.ErrClosed) {
+		t.Errorf("after the executor closed: %v; want the provider closed", err)
+	}
+	// Builder leaves the provider to its owner.
+	prov2, _ := New(Options{Enabled: []string{"go"}, pairs: fakePairs})
+	defer prov2.Close()
+	y, err := connect.InProcess(toolset.Env{Workspace: ws}, prov2.Builder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := y.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prov2.manager(context.Background(), ws); err != nil {
+		t.Errorf("Builder's executor closed the provider: %v", err)
 	}
 }

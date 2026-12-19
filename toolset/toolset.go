@@ -66,6 +66,13 @@ type Set struct {
 	Tools []agenttool.Tool
 	// ReadOnly are the names of the set's tools that only look.
 	ReadOnly []string
+	// Close, when set, is called once when the executor that built the set closes,
+	// after its tools are closed, and when a set is refused. It is for what the set
+	// owns alone. A builder that serves each session of a server (offer builds the
+	// sets again for each session) must not set it for what the sessions share;
+	// language.Provider.OwnedBuilder is the builder that sets it, for a harness that
+	// builds the language set in process.
+	Close func() error
 }
 
 // Builder makes a set for an Env. It is called once for each session, so

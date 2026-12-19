@@ -58,7 +58,8 @@ until it is switched to this one.
   model about work that runs as a task (the background tool's results).
 - `toolset`: what a set of tools is, apart from any harness: `Env` (what
   a set is built for), `Set` and `Builder`, and `Standard`, the standard
-  set (`StandardID`, `StandardVersion`). It imports `tools` only, and
+  set (`StandardID`, `StandardVersion`). A `Set` may carry a `Close`, which the
+  executor that built it calls once at its own close. It imports `tools` only, and
   `tools` never imports it.
 - `language`: the language server tools, machine 3 of agentworkspace's
   `docs/proposals/behaviours.md`, over agentecosystem's `lsp.Manager`: the set

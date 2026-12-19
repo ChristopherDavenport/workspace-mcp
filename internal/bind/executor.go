@@ -176,7 +176,14 @@ func (x *Local) add(set toolset.Set) error {
 				held = append(held, t)
 			}
 		}
-		return errors.Join(err, agenttool.Set(held).Close())
+		cerr := agenttool.Set(held).Close()
+		if set.Close != nil {
+			cerr = errors.Join(cerr, set.Close())
+		}
+		return errors.Join(err, cerr)
+	}
+	if set.Close != nil {
+		x.closes = append(x.closes, set.Close)
 	}
 	x.sets = append(x.sets, handshake.SetID{ID: set.ID, Version: set.Version})
 	for _, t := range set.Tools {
@@ -228,6 +235,7 @@ type Local struct {
 	inner  []agenttool.Tool
 	byName map[string]agenttool.Tool
 	owner  map[string]string // the set ID of each tool's name
+	closes []func() error    // the sets' own closes, in the order the sets were added
 
 	once     sync.Once
 	closeErr error
@@ -297,6 +305,12 @@ func (x *Local) Inner() []agenttool.Tool { return slices.Clone(x.inner) }
 
 // Close closes the tools that hold something, once.
 func (x *Local) Close() error {
-	x.once.Do(func() { x.closeErr = agenttool.Set(x.inner).Close() })
+	x.once.Do(func() {
+		x.closeErr = agenttool.Set(x.inner).Close()
+		// The sets' own closes, last added first.
+		for _, c := range slices.Backward(x.closes) {
+			x.closeErr = errors.Join(x.closeErr, c())
+		}
+	})
 	return x.closeErr
 }
