@@ -259,6 +259,77 @@ func TestAProbeBeforeInitializeDoesNotSpendTheSecret(t *testing.T) {
 	}
 }
 
+func (k *httpKit) postBody(body, secret string) int {
+	k.t.Helper()
+	req, err := http.NewRequest(http.MethodPost, k.ts.URL, strings.NewReader(body))
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set(RedeemHeader, secret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestOnlyASingleInitializeRedeemsAndTwoRacingOneSecretGiveOnePlace(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	parent := k.parent()
+	d := k.derive(parent)
+	for name, body := range map[string]string{
+		"garbage":      `not json`,
+		"batch":        `[` + initBody + `]`,
+		"notification": `{"jsonrpc":"2.0","method":"initialize","params":{}}`,
+		"other":        `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+	} {
+		k.postBody(body, d.Secret)
+		k.h.mu.Lock()
+		live := k.h.live
+		k.h.mu.Unlock()
+		if live != 0 {
+			t.Errorf("%s: made %d box sessions", name, live)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	k.m.pmu.Lock()
+	rested, reopened := len(k.m.rested), len(k.m.reopened)
+	k.m.pmu.Unlock()
+	if rested != 0 || reopened != 0 {
+		t.Fatalf("a request that was no initialize touched the place: %d rests, %d reopens", rested, reopened)
+	}
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = k.postBody(initBody, d.Secret)
+		}()
+	}
+	wg.Wait()
+	ok, refused := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusOK:
+			ok++
+		case http.StatusForbidden:
+			refused++
+		}
+	}
+	if ok != 1 || refused != 1 {
+		t.Errorf("two initializes with one secret gave %v, want one 200 and one 403", codes)
+	}
+	if v := k.views(parent)["p1"]; v.State != "working" {
+		t.Errorf("the child is %+v, want working in one session", v)
+	}
+}
+
 func TestAWrongSecretIsRefusedAndTooManyAreBlocked(t *testing.T) {
 	k := newHTTPKit(t, HTTPOptions{}, nil)
 	parent := k.parent()

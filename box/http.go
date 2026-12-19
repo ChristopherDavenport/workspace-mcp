@@ -23,13 +23,15 @@ const (
 	// session: the session is then opened as that derived place.
 	RedeemHeader = "X-Workspace-Redeem"
 
-	sessionHeader     = "Mcp-Session-Id"
-	tooManySessions   = "this server holds as many connections as it may"
-	tooManySecrets    = "too many wrong secrets: try again later"
-	redeemFailed      = "the derived place could not be opened"
-	closingServer     = "the server is closing"
-	maxRequestBytes   = 16 << 20
-	failuresPerMinute = 16
+	sessionHeader   = "Mcp-Session-Id"
+	tooManySessions = "this server holds as many connections as it may"
+	tooManySecrets  = "too many wrong secrets: try again later"
+	redeemFailed    = "the derived place could not be opened"
+	closingServer   = "the server is closing"
+	maxRequestBytes = 16 << 20
+	// maxInitializeBytes is the most of a body that is read to tell an initialize.
+	maxInitializeBytes = 1 << 20
+	failuresPerMinute  = 16
 )
 
 // HTTPOptions say how Server.HTTPHandler serves.
@@ -129,15 +131,19 @@ func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
 	secret := r.Header.Get(RedeemHeader)
 	r.Header.Del(RedeemHeader)
 	// Only an initialize opens a session. A client may first probe with another
-	// request (server/discover) that names no session: it must not spend the
-	// secret or hold a place, so it is served by the probe server alone.
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	// request (server/discover) that names no session, or send garbage: it must not
+	// spend the secret or hold a place, so it is served by the probe server alone,
+	// with no redeem header. The first MiB is read to tell; the SDK gets all of it.
+	head, err := io.ReadAll(io.LimitReader(r.Body, maxInitializeBytes+1))
 	if err != nil {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	if !startsSession(body) {
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(head), r.Body), r.Body}
+	if len(head) > maxInitializeBytes || !isInitialize(head) {
 		h.next.ServeHTTP(w, r)
 		return
 	}
@@ -176,27 +182,17 @@ func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
 	_ = conn.Attach()
 }
 
-// startsSession says whether a request body is an initialize (or a batch holding one).
-func startsSession(body []byte) bool {
-	var one struct {
-		Method string `json:"method"`
+// isInitialize says whether a request body is one JSON-RPC request whose method is
+// initialize (not a batch, not a notification without an id).
+func isInitialize(body []byte) bool {
+	var m struct {
+		Method string          `json:"method"`
+		ID     json.RawMessage `json:"id"`
 	}
-	if json.Unmarshal(body, &one) == nil {
-		return one.Method == "initialize"
-	}
-	var many []struct {
-		Method string `json:"method"`
-	}
-	if json.Unmarshal(body, &many) == nil {
-		for _, m := range many {
-			if m.Method == "initialize" {
-				return true
-			}
-		}
+	if json.Unmarshal(body, &m) != nil {
 		return false
 	}
-	// Unparsable: let a session's server answer it as it always has.
-	return true
+	return m.Method == "initialize" && len(m.ID) > 0 && string(m.ID) != "null"
 }
 
 func (h *connHandler) reserve() bool {
