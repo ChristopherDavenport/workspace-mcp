@@ -111,6 +111,14 @@ until it is switched to this one.
   `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool
   tools whose calls go through the executor (`executor.go`, `set.go`). Only
   this module may import it.
+- `check`: machine 1 of agentworkspace's `docs/proposals/behaviours.md`: the
+  engine of the checks and their three tools (`check`, `check_status`,
+  `check_output`, the set `workspace-mcp/check`), over a `Source` that runs a
+  plan and names the tree. The box's source is the maker; serve's is `InPlace`
+  (`inplace.go`), which runs the plan's commands through the workspace and
+  refuses what only a made place can honour (`ValidateInPlace`). Every result says
+  whether it is definitive, and none holds a host path (output files are read
+  through an `os.Root`, never following a link). It imports `tools` and `toolset`.
 - `box`: a made place as one MCP server (`docs/plans/box-offering.md`), with
   the units it offers beside the place (`Options.Units`, an interface, so
   that `box` imports no docker code and not `unit`). Its checks (`checks.go`,

@@ -1,0 +1,315 @@
+package check
+
+// Checks in place: the plan's commands run, in order, through the served
+// workspace's Exec in the served directory, with no snapshot, no restore and no
+// overlay. What a made place can honour and a place in place cannot is refused when
+// the checks load (ValidateInPlace); what is honoured exactly is listed there.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/workspace-mcp/tools"
+)
+
+const (
+	// DefaultPlanTimeout bounds both steps of a plan together when it gives no
+	// timeout_seconds.
+	DefaultPlanTimeout = 10 * time.Minute
+	// MaxPlanTimeout is the longest timeout_seconds a plan in place may ask.
+	MaxPlanTimeout = time.Hour
+	// DefaultStepOutput bounds the output of a step, its commands together, when a
+	// plan gives no max_output_bytes.
+	DefaultStepOutput = 4 << 20
+	// MaxStepOutput is the most max_output_bytes a plan in place may ask.
+	MaxStepOutput = 64 << 20
+)
+
+// ValidateInPlace is CheckChecks and the rules of running in place. A plan's
+// members are honoured exactly where they mean the same in place: the build and run
+// steps (the commands of both run in order through the workspace, the build step
+// stopping at its first failure), the commands' dir and env, timeout_seconds and
+// max_output_bytes (each within its bound), and {out}, a directory of the run's own
+// that every command can write. Refused, by the member's name, are restore and
+// remove (nothing in place is out of the session's reach to restore from), a
+// baseline (it fills a made place's caches) and refuse_writes (no tool of serve
+// guards the files): the checks would claim a protection they do not give.
+func ValidateInPlace(cs map[string]Check) error {
+	if err := CheckChecks(cs); err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(cs)) {
+		ck := cs[name]
+		p := ck.Plan
+		switch {
+		case len(p.Restore) > 0:
+			return fmt.Errorf("check %q: restore is for a made place, which can lay the person's files back from its pin; in place every file is one this session can write", name)
+		case len(p.Remove) > 0:
+			return fmt.Errorf("check %q: remove is for a made place, which runs over a copy of the tree; in place nothing is taken out of it", name)
+		case p.Baseline != nil:
+			return fmt.Errorf("check %q: baseline fills the caches of a made place; in place the caches are the ones the directory has", name)
+		case ck.RefuseWrites:
+			return fmt.Errorf("check %q: refuse_writes needs a place whose writes the box guards; serve guards none", name)
+		case time.Duration(p.TimeoutSeconds)*time.Second > MaxPlanTimeout:
+			return fmt.Errorf("check %q: timeout_seconds %d is over the bound of %d", name, p.TimeoutSeconds, int(MaxPlanTimeout/time.Second))
+		case p.MaxOutputBytes > MaxStepOutput:
+			return fmt.Errorf("check %q: max_output_bytes %d is over the bound of %d", name, p.MaxOutputBytes, int64(MaxStepOutput))
+		}
+	}
+	return nil
+}
+
+// InPlace is a Source that runs plans in the served directory.
+type InPlace struct {
+	files    *tools.Files
+	stateDir string
+	kept     int
+
+	mu  sync.Mutex // runs go in turn
+	seq int
+}
+
+// InPlaceStateDir is the directory a served directory's runs keep their output in:
+// under the user's cache directory, keyed by the directory, outside what the
+// workspace serves.
+func InPlaceStateDir(dir string) (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(abs))
+	return filepath.Join(cache, "workspace-mcp", "checks", hex.EncodeToString(sum[:8])), nil
+}
+
+// NewInPlace is a Source over f's workspace, keeping the output of the last kept
+// runs in stateDir (made private, and refused when it is not a directory of this
+// user's). The workspace must be this machine's: the commands' {out} is a path on
+// it.
+func NewInPlace(f *tools.Files, stateDir string, kept int) (*InPlace, error) {
+	if kept <= 0 {
+		return nil, errors.New("check: kept runs must be positive")
+	}
+	if !filepath.IsAbs(stateDir) {
+		return nil, fmt.Errorf("check: the state directory %q is not absolute", stateDir)
+	}
+	runs := filepath.Join(stateDir, "runs")
+	if err := os.MkdirAll(runs, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		return nil, err
+	}
+	p := &InPlace{files: f, stateDir: stateDir, kept: kept}
+	ents, err := os.ReadDir(runs)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range ents {
+		if n, err := strconv.Atoi(e.Name()); err == nil && n > p.seq {
+			p.seq = n
+		}
+	}
+	return p, nil
+}
+
+// Tree names the served directory's git work tree, as the runs are named.
+func (p *InPlace) Tree(ctx context.Context) ([]workspace.RepoTree, error) {
+	name, err := tools.GitTreeName(ctx, p.files, ".")
+	if err != nil {
+		return nil, err
+	}
+	return []workspace.RepoTree{{Path: ".", Tree: name}}, nil
+}
+
+// Run runs the plan in the served directory. Runs go in turn.
+func (p *InPlace) Run(ctx context.Context, plan workspace.Plan) (workspace.RunResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return workspace.RunResult{}, err
+	}
+	p.seq++
+	dir := filepath.Join(p.stateDir, "runs", strconv.Itoa(p.seq))
+	out := filepath.Join(dir, "out")
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		return workspace.RunResult{}, err
+	}
+	res := workspace.RunResult{Dir: dir, Unsplit: len(plan.Build) == 0}
+	// The tree the run is of is named before it starts: what the commands write is
+	// not part of what they ran over.
+	if trees, err := p.Tree(ctx); err != nil {
+		switch {
+		case errors.Is(err, tools.ErrNotRepo):
+			res.Notes = append(res.Notes, "the directory is not a git repository, so the run has no tree name")
+		case errors.Is(err, tools.ErrTreeWithheld):
+			res.Notes = append(res.Notes, "the repository's configuration would run a program, so the run has no tree name")
+		default:
+			res.Notes = append(res.Notes, "the run has no tree name: the tree could not be named")
+		}
+	} else {
+		res.Trees = trees
+	}
+
+	timeout := DefaultPlanTimeout
+	if plan.TimeoutSeconds > 0 {
+		timeout = time.Duration(plan.TimeoutSeconds) * time.Second
+	}
+	bound := int64(DefaultStepOutput)
+	if plan.MaxOutputBytes > 0 {
+		bound = plan.MaxOutputBytes
+	}
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	deadline, _ := rctx.Deadline()
+
+	step := func(name string, cmds []workspace.PlanCommand, stopOnFailure bool) workspace.StepResult {
+		sr := workspace.StepResult{Ran: len(cmds) > 0}
+		used := int64(0)
+		stopped := false
+		for i, c := range cmds {
+			cr := workspace.CommandResult{}
+			if !stopped && rctx.Err() == nil {
+				file := filepath.Join(dir, fmt.Sprintf("%s-%d.out", name, i))
+				cr = p.command(rctx, deadline, c, out, file, bound, &used)
+				if cr.Ran && (cr.TimedOut || cr.Overflow || (stopOnFailure && cr.Exit != 0)) {
+					stopped = true
+				}
+			}
+			sr.Commands = append(sr.Commands, cr)
+		}
+		return sr
+	}
+	res.Build = step("build", plan.Build, true)
+	// A build step that did not finish cleanly ends the plan: the run step does not run.
+	buildOK := true
+	for _, c := range res.Build.Commands {
+		if !c.Ran || c.Exit != 0 || c.TimedOut || c.Overflow {
+			buildOK = false
+		}
+	}
+	if buildOK {
+		res.Run = step("run", plan.Run, false)
+	} else {
+		res.Run = workspace.StepResult{Commands: make([]workspace.CommandResult, len(plan.Run))}
+	}
+	if err := ctx.Err(); err != nil {
+		// The caller's own end: nothing of the run is kept.
+		_ = os.RemoveAll(dir)
+		return workspace.RunResult{}, err
+	}
+	p.evict()
+	return res, nil
+}
+
+// command runs one command of a plan, its output going to file, bounded by what
+// is left of the step's bound.
+func (p *InPlace) command(ctx context.Context, deadline time.Time, c workspace.PlanCommand, out, file string, bound int64, used *int64) workspace.CommandResult {
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return workspace.CommandResult{}
+	}
+	defer f.Close()
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	w := &boundedWriter{w: f, used: used, bound: bound, cancel: cancel}
+	args := make([]string, len(c.Argv))
+	for i, a := range c.Argv {
+		args[i] = strings.ReplaceAll(a, workspace.PlanOut, out)
+	}
+	var env []string
+	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
+		env = append(env, k+"="+strings.ReplaceAll(c.Env[k], workspace.PlanOut, out))
+	}
+	o, err := p.files.Workspace().Exec(cctx, workspace.Command{
+		Args: args, Dir: c.Dir, Env: env, Stream: w, Timeout: time.Until(deadline),
+	})
+	cr := workspace.CommandResult{Output: file, Bytes: w.n.Load()}
+	switch {
+	case err != nil && o == nil:
+		// It did not start: no such program, a directory outside the workspace.
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, tools.ErrOutside) || errors.Is(err, workspace.ErrOutside) || errors.Is(err, fs.ErrInvalid) {
+			return workspace.CommandResult{}
+		}
+		return workspace.CommandResult{}
+	case w.overflow.Load():
+		cr.Ran, cr.Overflow = true, true
+	case o != nil && o.TimedOut, ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		cr.Ran, cr.TimedOut = true, true
+	case o != nil:
+		cr.Ran, cr.Exit = true, o.ExitCode
+	}
+	return cr
+}
+
+// boundedWriter writes what a command prints to its file, up to the step's bound,
+// and then ends the command: the output past the bound is not kept and the step is
+// over.
+type boundedWriter struct {
+	w        io.Writer
+	used     *int64
+	bound    int64
+	cancel   context.CancelFunc
+	n        atomicInt64
+	overflow atomicBool
+}
+
+func (b *boundedWriter) Write(p []byte) (int, error) {
+	room := b.bound - *b.used
+	if room <= 0 {
+		b.overflow.Store(true)
+		b.cancel()
+		return len(p), nil
+	}
+	keep := p
+	if int64(len(keep)) > room {
+		keep = keep[:room]
+		b.overflow.Store(true)
+		b.cancel()
+	}
+	n, err := b.w.Write(keep)
+	*b.used += int64(n)
+	b.n.Add(int64(n))
+	if err != nil {
+		return n, err
+	}
+	return len(p), nil
+}
+
+// evict removes the output of the runs older than the last kept.
+func (p *InPlace) evict() {
+	runs := filepath.Join(p.stateDir, "runs")
+	ents, err := os.ReadDir(runs)
+	if err != nil {
+		return
+	}
+	var nums []int
+	for _, e := range ents {
+		if n, err := strconv.Atoi(e.Name()); err == nil {
+			nums = append(nums, n)
+		}
+	}
+	slices.Sort(nums)
+	for len(nums) > p.kept {
+		_ = os.RemoveAll(filepath.Join(runs, strconv.Itoa(nums[0])))
+		nums = nums[1:]
+	}
+}

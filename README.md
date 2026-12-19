@@ -295,6 +295,45 @@ and `returned_tree_is_run` (the tree the return carried against the last run's,
 no new snapshot), and any `unnamed` heads the return carried, "carried, not
 covered by the check". The place statement lists the checks in its notes.
 
+### Checks in place
+
+`workspace-mcp serve --checks=FILE` offers the same three tools (`check`,
+`check_status`, `check_output`, the set `workspace-mcp/check`) for a served directory,
+with the same result shapes. FILE is a JSON object of the box config's shape:
+`{"checks": {name: {"plan": ..., "description": ...}}, "check_kept_runs": N,
+"check_clip_bytes": N}`, with no unknown member. It is read once at start, from this
+machine's file system and not through the workspace, and it must lie outside `--dir`,
+where the tools could rewrite it (no exception). A Go program passes the same in
+`command.Options` (`Checks`, `CheckKeptRuns`, `CheckClipBytes`, and `CheckStateDir`);
+a name may not be given by both.
+
+A check runs in place: the plan's commands, the build step's and then the run step's,
+run in order through the workspace in the served directory, with the plan's
+`timeout_seconds` (default 10 minutes, at most an hour) and `max_output_bytes` (the
+step's commands together; default 4 MiB). A build step that fails ends the plan. There
+is no snapshot, restore or overlay, so every result says `definitive: false` and why in
+`not_definitive`: the files the check ran over are ones the session can write. Plan
+members only a made place can honour are refused at load, naming the member:
+`restore`, `remove`, `baseline` and `refuse_writes` (an in-place pass would claim a
+protection it does not give). Honoured exactly: the build and run steps, each
+command's `dir` and `env`, the two bounds, and `{out}`, a directory of the run's own
+that every command may write.
+
+The state is named by a tree name of the directory when it is a git repository:
+the commit HEAD is on and the content of every file `git status` shows (changes and
+untracked files the ignore rules do not hide), read through the workspace under the
+auto-allow git environment, writing nothing. So `tree_is_run` flips when a file is
+written between the run and the status, and a mode change alone is not seen. A
+repository whose own configuration would run a program (a filter, a fsmonitor) is
+not read, and a directory that is not a repository has no tree name: `tree_is_run` is
+`unknown`, with the reason, and nothing is guessed. The tree is named before the run
+starts, so a check that writes untracked files into the tree changes the name it is
+compared with. Each run's output is kept in a private directory under the user's cache
+directory keyed by the served directory, outside it, the last `check_kept_runs` runs
+(default 8), and is read back by `check_output` through an `os.Root`; no result holds a
+host path. A `check` is a task for a client that takes tasks. The tools claim
+`check:run:<name>`, `check:status` and `check:output` (in a box, beside `place:<id>`).
+
 ### Language servers in a box
 
 `language_servers` in the config offers the set `workspace-mcp/language` (see

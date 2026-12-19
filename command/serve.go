@@ -1,6 +1,7 @@
 package command
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,8 +16,10 @@ import (
 	"unicode"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+	"github.com/ChristopherDavenport/agentworkspace/checkout"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	lang "github.com/ChristopherDavenport/workspace-mcp/language"
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
@@ -53,6 +56,7 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 	project := fs.String("project", "", "the project's identity where --ref is not it, such as a box's name beside its image's digest; the default is the ref")
 	serversFile := fs.String("servers", "", "a JSON file declaring MCP servers a client may start, each run in --dir ({\"servers\":[{\"name\",\"description\",\"command\",\"args\",\"env\"}]}); needs --processes; outside --dir, owned by this user and writable by no other; each command an absolute path or a bare name, of a program outside --dir; no secrets, since the client can run commands here")
 	languageServers := fs.String("language-servers", "", "the language servers a query or language_server start may start, as a comma list of ecosystems ("+strings.Join(languageNames(), ", ")+") or all; empty offers no language tools. A language server runs the project's code to analyse it, so naming an ecosystem here is the consent to start its server; nothing starts one but a query or language_server start; needs a workspace that starts processes")
+	checksFile := fs.String("checks", "", "a JSON file naming checks the model may run in place ({\"checks\":{name:{plan,description}},\"check_kept_runs\":N,\"check_clip_bytes\":N}, the box config's shape): read once at start from this machine, outside --dir; each runs its plan's commands in --dir through the workspace, so its result says definitive:false; restore, remove, baseline and refuse_writes are refused")
 	languageMax := fs.Int("language-servers-max", 0, "the most language servers that run at once (0 is the library's default, 4): a start past it stops the one idle longest, and says so")
 	var passEnv []string
 	fs.Func("pass-env", "a variable to pass to the tools' processes although it looks like a credential (repeat for each); it reaches every command the model runs, so it is for what is not secret", func(v string) error {
@@ -161,6 +165,50 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 		fmt.Fprintf(std.Err, "%s: --language-servers-max %d is negative\n", name, *languageMax)
 		return 2
 	}
+	checks := o.Checks
+	checkKept, checkClip := o.CheckKeptRuns, o.CheckClipBytes
+	if *checksFile != "" {
+		if in, err := within(*checksFile, *dir); err != nil || in {
+			if err == nil {
+				err = errors.New("it must be outside the served directory, where the tools could rewrite it")
+			}
+			fmt.Fprintf(std.Err, "%s: --checks %s: %v\n", name, *checksFile, err)
+			return 2
+		}
+		f, err := loadChecks(*checksFile)
+		if err != nil {
+			fmt.Fprintf(std.Err, "%s: --checks %s: %v\n", name, *checksFile, err)
+			return 2
+		}
+		merged := map[string]check.Check{}
+		for n, c := range o.Checks {
+			merged[n] = c
+		}
+		for n, c := range f.Checks {
+			if _, dup := merged[n]; dup {
+				fmt.Fprintf(std.Err, "%s: --checks %s: the check %q is also given by the program's own options\n", name, *checksFile, n)
+				return 2
+			}
+			merged[n] = c
+		}
+		checks = merged
+		if f.CheckKeptRuns > 0 {
+			checkKept = f.CheckKeptRuns
+		}
+		if f.CheckClipBytes > 0 {
+			checkClip = f.CheckClipBytes
+		}
+	}
+	if len(checks) > 0 {
+		if err := check.ValidateInPlace(checks); err != nil {
+			fmt.Fprintf(std.Err, "%s: checks: %v\n", name, err)
+			return 2
+		}
+		if checkKept < 0 || checkClip < 0 {
+			fmt.Fprintf(std.Err, "%s: checks: check_kept_runs and check_clip_bytes are not negative\n", name)
+			return 2
+		}
+	}
 	var language []string
 	if *languageServers != "" {
 		l, err := lang.Resolve(strings.Split(*languageServers, ","))
@@ -178,6 +226,7 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 		processes: *processes, maxRead: *maxRead, place: made, observe: *observe, env: env,
 		kind: *kind, ref: *ref, host: *host, instance: *instance, project: *project,
 		servers: servers, programs: programs, language: language, languageMax: *languageMax,
+		checks: checks, checkKept: checkKept, checkClip: checkClip, checkState: o.CheckStateDir, stderr: std.Err,
 	}); err != nil {
 		fmt.Fprintf(std.Err, "%s: %v\n", o.name(), err)
 		return 1
@@ -198,6 +247,10 @@ type serveOptions struct {
 	programs                           []string                   // what each server's command names
 	language                           []string                   // the ecosystems whose language servers may start, resolved; none offers no language tools
 	languageMax                        int                        // the most language servers running at once; 0 is the library's default
+	checks                             map[string]check.Check     // the checks that run in place; none offers no check tools
+	checkKept, checkClip               int                        // the kept runs and the clip of their results; 0 is the default
+	checkState                         string                     // where the runs keep their output; "" is under the user's cache directory
+	stderr                             io.Writer                  // where what a result does not show is logged
 }
 
 // hasControl reports whether v holds a control character, which nothing a
@@ -326,6 +379,18 @@ func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so se
 		sets = append(sets, prov.Builder())
 		made = withNotes(made, prov.Notes(ctx, ws))
 	}
+	if len(so.checks) > 0 {
+		eng, err := inPlaceChecks(dir, files, so)
+		if err != nil {
+			var perr error
+			if prov != nil {
+				perr = prov.Close()
+			}
+			return errors.Join(err, perr, ws.Close())
+		}
+		sets = append(sets, func(toolset.Env) (toolset.Set, error) { return eng.Set(), nil })
+		made = withNotes(made, eng.Notes())
+	}
 	env := toolset.Env{Workspace: ws, Files: files, MaxReadBytes: so.maxRead}
 	srv, err := offer.NewServer(offer.ServeOptions{
 		Name:         defaultName,
@@ -368,4 +433,76 @@ func withNotes(made *workspace.Place, notes []workspace.Note) *workspace.Place {
 func languageNames() []string {
 	names, _ := lang.Resolve([]string{"all"})
 	return names
+}
+
+// checksFile is the file --checks names: the box config's checks, kept runs and
+// clip.
+type checksFile struct {
+	Checks         map[string]check.Check `json:"checks"`
+	CheckKeptRuns  int                    `json:"check_kept_runs,omitempty"`
+	CheckClipBytes int                    `json:"check_clip_bytes,omitempty"`
+}
+
+// loadChecks reads the file at path, from this machine, once: one JSON object
+// with no unknown field and no data after it.
+func loadChecks(path string) (checksFile, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return checksFile{}, err
+	}
+	var f checksFile
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil {
+		return checksFile{}, fmt.Errorf("not a checks file: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return checksFile{}, errors.New("not a checks file: data after the object")
+	}
+	if len(f.Checks) == 0 {
+		return checksFile{}, errors.New("the file names no check")
+	}
+	return f, nil
+}
+
+// inPlaceChecks is the checks of serve: the check engine over the served directory,
+// whose runs keep their output outside it.
+func inPlaceChecks(dir string, files *tools.Files, so serveOptions) (*check.Engine, error) {
+	state := so.checkState
+	if state == "" {
+		var err error
+		if state, err = check.InPlaceStateDir(dir); err != nil {
+			return nil, fmt.Errorf("checks: the state directory: %w", err)
+		}
+	}
+	kept := so.checkKept
+	if kept == 0 {
+		kept = checkout.DefaultMaxKeptRuns
+	}
+	src, err := check.NewInPlace(files, state, kept)
+	if err != nil {
+		return nil, fmt.Errorf("checks: %w", err)
+	}
+	return check.New(check.Options{
+		Checks:    so.checks,
+		Source:    src,
+		KeptRuns:  kept,
+		ClipBytes: so.checkClip,
+		OnError: func(ref string, err error) {
+			if so.stderr != nil {
+				fmt.Fprintf(so.stderr, "workspace-mcp: check %s: %v\n", ref, err)
+			}
+		},
+		Intro:  "Run a named check in this directory: the person's commands, run in place through the workspace with the plan the server's own configuration gives. You name a check; you never give its plan. The result says definitive:false: the check ran over files this session can write, so a pass is not proof against edits to the tests or what they run. The result gives the run's number and each command's status and the end of its output; check_output reads the rest. The checks:",
+		Covers: "tracked files and untracked files git does not ignore in the served repository, as they were when the run began; a file outside that was in neither the run nor the tree it names",
+		Definitive: func(workspace.RunResult) (bool, string) {
+			return false, "the check ran in place, over files this session can write"
+		},
+		Mark: func(_ string, _ check.Check, note bool) string {
+			if note {
+				return " (runs in place over files this session can write: not definitive)"
+			}
+			return ""
+		},
+	})
 }

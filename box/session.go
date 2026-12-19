@@ -12,6 +12,7 @@ import (
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
@@ -33,11 +34,11 @@ var errMadeAlready = errors.New("this session's place is made already")
 // (pl). Its place is made by its make call and ended by return, abandon or
 // the session's end.
 type session struct {
-	srv *Server
-	l   *lazy
-	v   *view
-	pl  *place
-	cs  *checkState
+	srv    *Server
+	l      *lazy
+	v      *view
+	pl     *place
+	engine *check.Engine // the session's checks; nil when none is offered
 
 	// endMu serialises the ends of the place: return, abandon, and the
 	// session's settlement (end, and a make that settles its own place). Only
@@ -61,13 +62,19 @@ type session struct {
 }
 
 // newSession is a session with no place.
-func (s *Server) newSession() *session {
+func (s *Server) newSession() (*session, error) {
 	l := s.rel.lazy()
 	v := newView()
-	sess := &session{srv: s, l: l, v: v, pl: newPlace(l, v), cs: newCheckState()}
+	sess := &session{srv: s, l: l, v: v, pl: newPlace(l, v)}
+	if s.checks != nil {
+		var err error
+		if sess.engine, err = sess.newEngine(); err != nil {
+			return nil, err
+		}
+	}
 	l.guard = sess.guardWrite
 	l.unavailable = sess.guardLanguage
-	return sess
+	return sess, nil
 }
 
 // makePlace is the make tool: the server's request with the mode and
@@ -311,7 +318,7 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 	if observed != nil {
 		st = workspace.MergePlace(m.Place, *observed)
 	}
-	st.Notes = append(slices.Clone(st.Notes), s.srv.checkNotes()...)
+	st.Notes = append(slices.Clone(st.Notes), s.checkNotes()...)
 	s.mu.Lock()
 	missing := s.languageMissing
 	s.mu.Unlock()

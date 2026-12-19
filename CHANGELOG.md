@@ -7,6 +7,8 @@ versions may break the API.
 
 ## Unreleased
 
+- Added: `check` in `serve`: `serve --checks=FILE` (and `command.Options.Checks`) offers `check`, `check_status` and `check_output` for the served directory, run in place through the workspace and always `definitive: false`, saying why. Plan members only a made place can honour (`restore`, `remove`, `baseline`, `refuse_writes`) are refused at load. The tree is named with `tools.GitTreeName` (the HEAD commit and the content of every file `git status` shows, read through the workspace and writing nothing), so `tree_is_run` is `unknown`, with the reason, outside a git repository. The engine is package `check`, shared with the box.
+- Changed: the check tools claim `check:run:<name>`, `check:status` and `check:output` (the box adds `place:<id>` as before; the run was `check:<name>`, and status and output claimed only the place).
 - Added: the box offers the language tools. The config's `language_servers` (ecosystems or `["all"]`) and `language_servers_max` pass `--language-servers` and `--language-servers-max` to the place's own program, which runs the servers inside the place, and the box relays the set `workspace-mcp/language` with parity. The config is the consent. A place whose program does not serve the set does not fail the make: its statement says so and a language tool answers that it is not available there. `box.Options.Language` carries the same.
 
 ## v0.0.12 - 2026-12-18

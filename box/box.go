@@ -178,7 +178,10 @@ func NewServer(o Options) (*Server, error) {
 // session's place stands. The session's place is settled when the session
 // ends. Server.Close waits for that.
 func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSession, error) {
-	sess := s.newSession()
+	sess, err := s.newSession()
+	if err != nil {
+		return nil, err
+	}
 	first := []toolset.Builder{sess.lifecycle(), sess.fetchSet()}
 	if s.checks != nil {
 		first = append(first, sess.checkSet())
