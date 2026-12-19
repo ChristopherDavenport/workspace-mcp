@@ -482,13 +482,9 @@ func derivedNames(ds []check.Derived) []string {
 	return out
 }
 
-// projectBodyNotes are the lines of the project's own text, as notes of the statement.
-func (s *session) projectBodyNotes() []workspace.Note {
+// projectTexts are the project's own text, as the statement's project_text member.
+func (s *session) projectTexts() []workspace.ProjectText {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []workspace.Note
-	for _, l := range s.projBody {
-		out = append(out, workspace.Note{Source: workspace.SourceMade, Text: l})
-	}
-	return out
+	return slices.Clone(s.projText)
 }

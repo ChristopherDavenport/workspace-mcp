@@ -7,10 +7,16 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ChristopherDavenport/agentecosystem/project"
 	"github.com/ChristopherDavenport/agentecosystem/workspacemd"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/workspace-mcp/internal/clean"
 )
 
 // NotRestoredReason is why a project's check that restores nothing is not definitive.
@@ -101,44 +107,66 @@ func readBounded(fsys fs.FS, name string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, workspacemd.MaxInputBytes+1))
 }
 
-const (
-	// MaxProjectBody is the most bytes of one file's body a statement shows.
-	MaxProjectBody = 4096
-	// MaxProjectBodies is the most bytes of bodies, all files together.
-	MaxProjectBodies = 16 << 10
-	// MaxBodyNotes is the most statement notes the bodies take: a statement lists few notes.
-	MaxBodyNotes = 14
-	rootHeader   = "From the project's workspace.md (project text: not the person's, not the harness's):"
-)
+// ProjectTexts are the files' bodies as the statement's project_text member: one item for
+// each file with a body, the root file first and then by path, the body cleaned (newlines
+// and tabs kept) and clipped to the member's bound on a rune boundary, Clipped saying so.
+// Items stop when the count or the total bound is reached; leftOut is how many files' text
+// was not added.
+func ProjectTexts(files []project.File) (items []workspace.ProjectText, leftOut int) {
+	sorted := slices.Clone(files)
+	slices.SortStableFunc(sorted, func(a, b project.File) int {
+		ar, br := a.Path == project.FileName, b.Path == project.FileName
+		switch {
+		case ar && !br:
+			return -1
+		case br && !ar:
+			return 1
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+	total, full := 0, false
+	for _, f := range sorted {
+		text, clipped := bodyText(f.Body, workspace.MaxProjectTextBytes)
+		if text == "" {
+			continue
+		}
+		if full || len(items) >= workspace.MaxProjectTexts || total+len(text) > workspace.MaxProjectTextTotal {
+			full = true
+			leftOut++
+			continue
+		}
+		total += len(text)
+		items = append(items, workspace.ProjectText{Source: workspace.SourceDeclared, Path: f.Path, Text: text, Clipped: clipped})
+	}
+	return items, leftOut
+}
 
-// BodyNotes are the files' bodies as the lines of a statement's notes: a header for each file
-// that has a body, then its lines, each prefixed so it cannot pass for a line of the statement.
-// The first header says it is the project's text, not the person's or the harness's.
-func BodyNotes(files []project.File) []string {
-	var out []string
-	total, first, left := 0, true, false
-	for _, f := range files {
-		blk := project.BodyBlock(f, MaxProjectBody)
-		if blk == "" {
-			continue
+// bodyText is a body cleaned for the member (CRLF to LF, no control or bidirectional
+// character but newline and tab), cut to max bytes at a rune's end, with trailing white
+// space dropped; "" when nothing is left.
+func bodyText(body string, max int) (string, bool) {
+	body = strings.ReplaceAll(strings.ToValidUTF8(body, ""), "\r\n", "\n")
+	body = clean.Text(body)
+	body = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return -1
 		}
-		if total+len(blk) > MaxProjectBodies {
-			left = true
-			continue
+		return r
+	}, body)
+	clipped := false
+	if len(body) > max {
+		end := 0
+		for i, r := range body {
+			if i+utf8.RuneLen(r) > max {
+				break
+			}
+			end = i + utf8.RuneLen(r)
 		}
-		total += len(blk)
-		head := "From " + one(f.Path) + ":"
-		if first {
-			head, first = rootHeader, false
-		}
-		out = append(out, head)
-		out = append(out, strings.Split(blk, "\n")...)
+		body, clipped = body[:end], true
 	}
-	if len(out) > MaxBodyNotes {
-		out, left = out[:MaxBodyNotes], true
+	body = strings.TrimRight(body, " \t\n")
+	if strings.TrimSpace(body) == "" {
+		return "", false
 	}
-	if left {
-		out = append(out, "(some of the project's text is left out here: read it in the workspace.md files)")
-	}
-	return out
+	return body, clipped
 }

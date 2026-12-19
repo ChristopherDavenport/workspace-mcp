@@ -113,12 +113,16 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 			notes = append(notes, "workspace.md: its checks are not in force: "+one1(clean.Text(err.Error())))
 		}
 	}
-	s.setProject(notes, check.BodyNotes(kp.Files))
+	texts, leftOut := check.ProjectTexts(kp.Files)
+	if leftOut > 0 {
+		notes = append(notes, fmt.Sprintf("workspace.md: the text of %d more files is left out of this statement: read the files", leftOut))
+	}
+	s.setProject(notes, texts)
 }
 
-func (s *session) setProject(notes, body []string) {
+func (s *session) setProject(notes []string, texts []workspace.ProjectText) {
 	s.mu.Lock()
-	s.projNotes, s.projBody = notes, body
+	s.projNotes, s.projText = notes, texts
 	s.mu.Unlock()
 }
 

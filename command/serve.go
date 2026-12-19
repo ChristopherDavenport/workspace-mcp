@@ -434,8 +434,17 @@ func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so se
 		for _, n := range mnotes {
 			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: "workspace.md: " + strings.Join(strings.Fields(n), " ")}})
 		}
-		for _, l := range check.BodyNotes(files) {
-			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: l}})
+		texts, leftOut := check.ProjectTexts(files)
+		if len(texts) > 0 {
+			var p workspace.Place
+			if made != nil {
+				p = *made
+			}
+			p.ProjectText = append(slices.Clone(p.ProjectText), texts...)
+			made = &p
+		}
+		if leftOut > 0 {
+			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: fmt.Sprintf("workspace.md: the text of %d more files is left out of this statement: read the files", leftOut)}})
 		}
 	}
 	if len(so.checks) > 0 || len(derived) > 0 || len(so.projectChecks) > 0 {

@@ -34,3 +34,50 @@ func TestAProjectChecksMissingCommandIsNamedBySentence(t *testing.T) {
 		t.Errorf("%v", notes)
 	}
 }
+
+func TestProjectTextsAreTheBodiesRootFirstCleanedAndBounded(t *testing.T) {
+	files := []project.File{
+		{Path: "web/workspace.md", Body: "web\r\nline\x1b[2J\u202e\ttab\n\n"},
+		{Path: "a/workspace.md", Body: " \n"},
+		{Path: "workspace.md", Body: "root body\n"},
+		{Path: "api/workspace.md", Body: strings.Repeat("é", 3000)},
+	}
+	items, left := ProjectTexts(files)
+	if left != 0 || len(items) != 3 {
+		t.Fatalf("%d items, %d left out: %+v", len(items), left, items)
+	}
+	if items[0].Path != "workspace.md" || items[0].Text != "root body" || items[0].Source != workspace.SourceDeclared || items[0].Clipped {
+		t.Errorf("root: %+v", items[0])
+	}
+	if items[1].Path != "api/workspace.md" || !items[1].Clipped || len(items[1].Text) > workspace.MaxProjectTextBytes || strings.ContainsRune(items[1].Text, '\uFFFD') {
+		t.Errorf("api: clipped %v, %d bytes", items[1].Clipped, len(items[1].Text))
+	}
+	if items[2].Path != "web/workspace.md" || items[2].Text != "web\nline(2J\ttab" && items[2].Text != "web\nline[2J\ttab" {
+		t.Errorf("web: %q", items[2].Text)
+	}
+	for _, it := range items {
+		p := workspace.Place{ProjectText: []workspace.ProjectText{it}}
+		if err := p.Validate(); err != nil {
+			t.Errorf("%s: %v", it.Path, err)
+		}
+	}
+}
+
+func TestProjectTextsStopAtTheBoundsAndCountWhatIsLeftOut(t *testing.T) {
+	var files []project.File
+	for i := 0; i < 20; i++ {
+		files = append(files, project.File{Path: string(rune('a'+i)) + "/workspace.md", Body: "x"})
+	}
+	items, left := ProjectTexts(files)
+	if len(items) != workspace.MaxProjectTexts || left != 4 {
+		t.Errorf("count bound: %d items, %d left", len(items), left)
+	}
+	files = nil
+	for i := 0; i < 6; i++ {
+		files = append(files, project.File{Path: string(rune('a'+i)) + "/workspace.md", Body: strings.Repeat("y", 4000)})
+	}
+	items, left = ProjectTexts(files)
+	if len(items) != 4 || left != 2 {
+		t.Errorf("total bound: %d items, %d left", len(items), left)
+	}
+}
