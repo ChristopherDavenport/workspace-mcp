@@ -330,3 +330,68 @@ func TestServiceToolErrors(t *testing.T) {
 		t.Errorf("other: %v, logged %v", err, logged)
 	}
 }
+
+// svcCheckMaker is the check maker made to run services: its place has the requested ones.
+type svcCheckMaker struct{ *checkMaker }
+
+func (m svcCheckMaker) Make(ctx context.Context, req workspace.MakeRequest) (workspace.Made, error) {
+	made, err := m.checkMaker.Make(ctx, req)
+	for _, s := range req.Services {
+		made.Place.Services = append(made.Place.Services, workspace.PlaceService{Name: s.Name, State: workspace.ServiceStateReady})
+	}
+	return made, err
+}
+
+func TestACheckNamesServicesOfThePlace(t *testing.T) {
+	m := newCheckMaker(t)
+	sm := svcCheckMaker{m}
+	run := workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"go", "test"}}}}
+	c := madeCheckBox(t, m, false, func(o *Options) {
+		o.Maker = sm
+		o.Services = Services{Read: goodReader(nil), Caps: workspace.ServiceCaps{AnyImage: true}}
+		o.Checks = map[string]Check{
+			"svc": {Plan: run, Services: []string{"db"}},
+			"bad": {Plan: run, Services: []string{"web"}},
+		}
+	})
+	if text, isErr := c.do(toolCheck, `{"name":"svc"}`); isErr {
+		t.Fatalf("check svc: %s", text)
+	}
+	m.cmu.Lock()
+	plans := slices.Clone(m.plans)
+	m.cmu.Unlock()
+	if len(plans) != 1 || !slices.Equal(plans[0].Services, []string{"db"}) {
+		t.Errorf("the maker ran %+v; want the plan with the service db", plans)
+	}
+	text, isErr := c.do(toolCheck, `{"name":"bad"}`)
+	if !isErr || !strings.Contains(text, `names the service "web", which this place does not have; the services are: db`) {
+		t.Errorf("check bad = %q, %v", text, isErr)
+	}
+	if m.planCount() != 1 {
+		t.Errorf("the refused check reached the maker: %d plans", m.planCount())
+	}
+	st, err := c.r.Place(bounded(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs, cannot bool
+	for _, n := range st.Notes {
+		runs = runs || strings.Contains(n.Text, "check svc") && strings.Contains(n.Text, "runs with the services db")
+		cannot = cannot || strings.Contains(n.Text, "check bad cannot run")
+	}
+	if !runs || !cannot {
+		t.Errorf("notes = %+v", st.Notes)
+	}
+}
+
+func (svcCheckMaker) Services(context.Context, string) ([]workspace.ServiceStatus, error) {
+	return nil, nil
+}
+
+func (svcCheckMaker) ServiceLogs(context.Context, string, string, workspace.ServiceLogOptions) (workspace.ServiceLog, error) {
+	return workspace.ServiceLog{}, workspace.ErrNoService
+}
+
+func (svcCheckMaker) RestartService(context.Context, string, string) (workspace.ServiceStatus, error) {
+	return workspace.ServiceStatus{}, workspace.ErrNoService
+}

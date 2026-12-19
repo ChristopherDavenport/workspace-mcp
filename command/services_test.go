@@ -187,3 +187,17 @@ func TestTheServicesFileOutsideTheDirectoryIsReadFromDisk(t *testing.T) {
 		t.Error("an oversize file was read")
 	}
 }
+
+func TestAChecksServicesNeedTheServicesMember(t *testing.T) {
+	check := `"checks":{"t":{"plan":{"run":[{"argv":["go","test"]}]},"services":["db"]}}`
+	if _, err := decodeBoxConfig(strings.NewReader(`{"image":"i",` + check + `}`)); err == nil || !strings.Contains(err.Error(), "no services member") {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := decodeBoxConfig(strings.NewReader(`{"image":"i","services":{"file":"c.yaml"},` + check + `}`)); err != nil {
+		t.Errorf("with the member: %v", err)
+	}
+	inPlan := `"checks":{"t":{"plan":{"run":[{"argv":["go","test"]}],"services":["db"]}}}`
+	if _, err := decodeBoxConfig(strings.NewReader(`{"image":"i","services":{"file":"c.yaml"},` + inPlan + `}`)); err == nil || !strings.Contains(err.Error(), "own services member") {
+		t.Errorf("plan.services: %v", err)
+	}
+}

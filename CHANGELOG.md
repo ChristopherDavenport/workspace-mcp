@@ -8,6 +8,7 @@ versions may break the API.
 ## Unreleased
 
 - Added: services (agentworkspace's machine 4). The box config's `services` member (`file`, `images`, `ready_seconds`, `volume_bytes`, `max`) names the person's compose file, read at each make (from committed `HEAD` in clone mode, from disk when outside `--dir`, refused inside `--dir` in mode rw), checked against the image allow-list and handed to the maker (`box.Options.Services`). A make that had services reports its failures in fixed sentences. The place statement renders the `internal` network and lists the services. The set `workspace-mcp/service` (`services`, `service_logs`, `service_restart`) is offered when the maker is a `workspace.ServiceRunner`.
+- Added: a check may name services (`services` on the check, never inside `plan`): each run gets its own instances, and the `check` result lists them (state, exit code, out of memory, a note for one not ready); a check that names a service the place lacks cannot run, and the statement says so. `serve --checks` refuses a check with services. `service_restart` runs as a task for a client that takes tasks.
 - Changed: requires agentworkspace at the `services` branch (a pseudo-version until it is released) and its `compose` module.
 
 ## v0.0.13 - 2026-12-19

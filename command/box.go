@@ -23,6 +23,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -276,6 +277,13 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	}
 	if err := box.CheckChecks(cfg.Checks); err != nil {
 		return boxConfig{}, err
+	}
+	if cfg.Services == nil {
+		for _, n := range slices.Sorted(maps.Keys(cfg.Checks)) {
+			if len(cfg.Checks[n].Services) > 0 {
+				return boxConfig{}, fmt.Errorf("check %q names services, but the config has no services member", n)
+			}
+		}
 	}
 	return cfg, nil
 }

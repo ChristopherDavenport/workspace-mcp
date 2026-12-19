@@ -34,6 +34,7 @@ import (
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/internal/clean"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -87,6 +88,11 @@ type Options struct {
 	// Subjects are the subjects every call also claims, such as the place; none
 	// from a non-nil Subjects means the call claims nothing yet and is refused.
 	Subjects func() []string
+	// Services are the names of the services the source's place has, and whether they are
+	// known yet (false before a place is made). A check that names a service the place
+	// lacks is refused when run, and the place statement says so. nil knows none, so no
+	// check is held to a list.
+	Services func() ([]string, bool)
 }
 
 // Engine is the checks of one session: its state, and the tools over it.
@@ -225,7 +231,13 @@ func (e *Engine) Notes() []workspace.Note {
 		if e.o.Mark != nil {
 			t += e.o.Mark(n, ck, true)
 		}
+		if len(ck.Services) > 0 {
+			t += " (runs with the services " + strings.Join(cleanAll(ck.Services), ", ") + ")"
+		}
 		out = append(out, workspace.Note{Source: workspace.SourceMade, Text: t})
+		if err := e.servicesExist(n, ck); err != nil {
+			out = append(out, workspace.Note{Source: workspace.SourceMade, Text: "check " + n + " cannot run: " + err.Error()})
+		}
 	}
 	return out
 }
@@ -245,6 +257,9 @@ func (e *Engine) list() string {
 		}
 		if e.o.Mark != nil {
 			b.WriteString(e.o.Mark(n, ck, false))
+		}
+		if len(ck.Services) > 0 {
+			b.WriteString(" (runs with the services " + strings.Join(cleanAll(ck.Services), ", ") + ")")
 		}
 	}
 	return b.String()
@@ -330,6 +345,11 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	ck, _ := e.get(name)
 	e.st.begin(name)
 	defer e.st.finish(name)
+	if err := e.servicesExist(name, ck); err != nil {
+		e.st.record(&checkRun{check: name, state: StateRefused, why: err.Error(), plan: ck.RunPlan()}, false)
+		return failed(fmt.Errorf("check %s %s: %s", name, StateRefused, err))
+	}
+	ck.Plan = ck.RunPlan()
 	res, err := e.o.Source.Run(ctx, ck.Plan)
 	if err != nil {
 		state, why := e.explain(err)
@@ -521,6 +541,11 @@ type Check struct {
 	// exit, go-test-json, tap or junit). Empty is exit: the status judges and no tests are
 	// read. The reader runs in this process, outside the place, over what project code wrote.
 	Reader string `json:"reader,omitempty"`
+	// Services are the names of the services (the box config's compose file) the run
+	// gets its own instances of, reachable by name from its commands. They are named
+	// here and not inside plan: plan.services in a config is refused, so there is one place
+	// to say it. A made place can start them; a check in place cannot, and is refused.
+	Services []string `json:"services,omitempty"`
 
 	// Ecosystem and Origin are set on a check derived from a project's ecosystem: its
 	// name (go) and the words that say where it comes from; Notes are what the derivation
@@ -538,6 +563,44 @@ type Check struct {
 	Notes   []string `json:"-"`
 }
 
+// RunPlan is the plan the source runs for the check: its plan with the check's services.
+func (c Check) RunPlan() workspace.Plan {
+	p := c.Plan
+	p.Services = slices.Clone(c.Services)
+	return p
+}
+
+// servicesExist is nil when every service the check names is a service of the place, or the
+// place's services are not known; else the fixed sentence that names the service and the
+// services there are.
+func (e *Engine) servicesExist(name string, ck Check) error {
+	if len(ck.Services) == 0 || e.o.Services == nil {
+		return nil
+	}
+	have, known := e.o.Services()
+	if !known {
+		return nil
+	}
+	for _, s := range ck.Services {
+		if !slices.Contains(have, s) {
+			return fmt.Errorf("the check names the service %q, which this place does not have; %s", clean.Text(s), servicesAre(have))
+		}
+	}
+	return nil
+}
+
+// servicesAre is the sentence that lists the services a place has.
+func servicesAre(have []string) string {
+	if len(have) == 0 {
+		return "this place has no services"
+	}
+	names := make([]string, len(have))
+	for i, h := range have {
+		names[i] = clean.Text(h)
+	}
+	return "the services are: " + strings.Join(names, ", ")
+}
+
 // CheckChecks reports the first fault of a config's checks: a name outside
 // [a-z][a-z0-9_-]{0,31}, a plan that does not Check, a restore pattern the
 // maker's grammar refuses, a check that refuses writes but restores nothing, or
@@ -548,7 +611,10 @@ func CheckChecks(cs map[string]Check) error {
 		if !checkNameRE.MatchString(name) {
 			return fmt.Errorf("check name %q is not [a-z][a-z0-9_-]{0,31}", name)
 		}
-		if err := ck.Plan.Check(); err != nil {
+		if len(ck.Plan.Services) > 0 {
+			return fmt.Errorf("check %q: the services of a check go in its own services member, not inside plan", name)
+		}
+		if err := ck.RunPlan().Check(); err != nil {
 			return fmt.Errorf("check %q: %w", name, err)
 		}
 		ps, err := parseRestore(name, ck.Plan.Restore)
@@ -859,7 +925,47 @@ type Report struct {
 	// Tests is what the check's reader read of the run step's output; absent with the exit
 	// reader. The verdict is the exit's.
 	Tests *Tests `json:"tests,omitempty"`
-	Steps steps  `json:"steps"`
+	// Services are the run's own instances of the services the check names, as the run
+	// steps left them. A service that was not ready at the end has a line in Notes.
+	Services []ServiceOut `json:"services,omitempty"`
+	Steps    steps        `json:"steps"`
+}
+
+// ServiceOut is one service of a run: its state when the run steps ended, and how it
+// ended when it did.
+type ServiceOut struct {
+	Name        string `json:"name"`
+	State       string `json:"state"`
+	ExitCode    *int   `json:"exit_code,omitempty"`
+	OutOfMemory bool   `json:"out_of_memory,omitempty"`
+}
+
+// serviceOuts are a run's services as a result gives them, with the notes for those that
+// were not ready at the end. What a service chose (its name) is cleaned.
+func serviceOuts(list []workspace.ServiceStatus) ([]ServiceOut, []string) {
+	var out []ServiceOut
+	var notes []string
+	for _, s := range list {
+		o := ServiceOut{Name: clean.Text(s.Name), State: clean.Text(string(s.State)), ExitCode: s.ExitCode, OutOfMemory: s.OutOfMemory}
+		out = append(out, o)
+		if s.State == workspace.ServiceStateReady {
+			continue
+		}
+		text := "service " + o.Name
+		switch {
+		case s.State == workspace.ServiceStateEnded && s.ExitCode != nil:
+			text += fmt.Sprintf(" ended during the run (exit %d)", *s.ExitCode)
+		case s.State == workspace.ServiceStateEnded:
+			text += " ended during the run"
+		default:
+			text += " was " + o.State + " at the end of the run"
+		}
+		if s.OutOfMemory {
+			text += ", out of memory"
+		}
+		notes = append(notes, text)
+	}
+	return out, notes
 }
 
 // steps are a run's two steps.
@@ -888,6 +994,9 @@ func (e *Engine) checkResult(r *checkRun) Report {
 		out.Notes = append(manifestNotes(r.manifests), out.Notes...)
 	}
 	out.Tests = r.tests
+	var svcNotes []string
+	out.Services, svcNotes = serviceOuts(r.res.Services)
+	out.Notes = append(out.Notes, svcNotes...)
 	clip := e.o.ClipBytes
 	step := func(name string, want []workspace.PlanCommand, got workspace.StepResult) stepOut {
 		so := stepOut{Ran: got.Ran}
@@ -1100,7 +1209,9 @@ type statusEntry struct {
 	Expects     int    `json:"expects,omitempty"`
 	Check       string `json:"check"`
 	Description string `json:"description,omitempty"`
-	Running     bool   `json:"running,omitempty"`
+	// Services are the services the check's runs get.
+	Services []string `json:"services,omitempty"`
+	Running  bool     `json:"running,omitempty"`
 	// LastRun is the last run that was made, passed or failed; nil before one.
 	LastRun *lastRunInfo `json:"last_run,omitempty"`
 	// LastAttempt is the last attempt that made no run (refused or cancelled),
@@ -1160,7 +1271,7 @@ func (e *Engine) checkStatus(ctx context.Context) StatusReport {
 	rep.Definitive, rep.NotDefinitive = e.o.Definitive(workspace.RunResult{})
 	cs, names := e.snapshot()
 	for _, n := range names {
-		ent := statusEntry{Check: n, Description: cs[n].Description, Running: running[n], Expects: countExpected(cs[n].Expect)}
+		ent := statusEntry{Check: n, Description: cs[n].Description, Services: cs[n].Services, Running: running[n], Expects: countExpected(cs[n].Expect)}
 		r, a := last[n], attempt[n]
 		if r != nil {
 			li := &lastRunInfo{Tests: r.tests.brief(), Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}

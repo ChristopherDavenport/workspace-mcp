@@ -540,6 +540,34 @@ and `service_restart` (`name`; the service starts EMPTY, since what it writes li
 and its dependents are not restarted). Nothing starts or restarts a service behind the model's
 back, and no event is made when one ends.
 
+#### A check with services
+
+A check names the services its runs need in its own `services` member (never inside `plan`, which
+is refused with `services`). Each run gets its OWN instances of them, on a network of its own, started
+before the run steps and removed after; the commands reach them by name. Without `services` a check
+has none, and the name does not resolve.
+
+```json
+{
+  "services": {"file": "compose.yaml", "images": ["postgres:*"]},
+  "checks": {
+    "go-test": {
+      "plan": {"run": [{"argv": ["go", "test", "-count=1", "./..."]}], "restore": ["**/*_test.go"]},
+      "services": ["db"],
+      "reader": "go-test-json"
+    }
+  }
+}
+```
+
+A configured check of the same name replaces the one derived from the ecosystem, so this is how
+`go-test` gets a database: derived checks name no services. A check that names a service the
+compose file lacks is listed in the place statement as one that cannot run, and running it answers
+with the services there are. The `check` result lists each service as the run steps left it (state,
+exit code, out of memory) and a note for one that was not ready ("service db ended during the run
+(exit 1)"); `check_status` lists a check's services. `serve --checks` refuses a check with `services`:
+a served directory starts nothing.
+
 ### Language servers in a box
 
 `box.Options.Language` is applied whole by `NewServer`: it adds the language set to the relayed
@@ -825,7 +853,7 @@ ssh's own `ServerAlive` bound.
 `return`, `abandon`, `discards`, `status` and `sweep`, in that order. Each takes
 the method's arguments (`make` the fields of a `MakeRequest`, `fetch` an id and
 a `FetchRequest`, the others an id, `sweep` none), and checks its request
-before the maker sees it. A method's value comes back as JSON text. An error is
+before the maker sees it. `make` carries no services (`MakeRequest.Services`) and the offering has no service tools: services are the box's (see [Services](#services)). A method's value comes back as JSON text. An error is
 an error result whose text is the error; a method's value beside an error (a
 partial result, when it is not zero: `return` and `abandon` return one, and so
 do `fetch`, `sweep` and the others) and the mode flag travel with it in the

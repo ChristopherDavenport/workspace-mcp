@@ -57,6 +57,8 @@ func ValidateInPlace(cs map[string]Check) error {
 		ck := cs[name]
 		p := ck.Plan
 		switch {
+		case len(ck.Services) > 0:
+			return fmt.Errorf("check %q: services need a made place, which can start them beside the run; a served directory starts nothing", name)
 		case len(p.Restore) > 0:
 			return fmt.Errorf("check %q: restore is for a made place, which can lay the person's files back from its pin; in place every file is one this session can write", name)
 		case len(p.Remove) > 0:

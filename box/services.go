@@ -251,17 +251,23 @@ func (s *session) serviceRestartTool() agenttool.Tool {
 	return tool(toolServiceRestart,
 		"Restart a service: it is ended and a new container started from the same image, EMPTY. Everything a service writes lives in memory, so what it held (a database's rows) is lost; services that depend on it are not restarted. The call returns when the service is ready again or has failed, within the maker's bound.",
 		func(ctx context.Context, a serviceNameArgs) (agenttool.Result, error) {
-			return s.serviceCall(ctx, func(r workspace.ServiceRunner, id string) (any, error) {
-				st, err := r.RestartService(ctx, id, a.Name)
-				if err != nil {
-					return nil, err
-				}
-				text := "restarted empty: everything a service writes is in memory"
-				if len(st.Dependents) > 0 {
-					text += "; services that depend on it were not restarted: " + strings.Join(cleanAll(st.Dependents), ", ")
-				}
-				return map[string]any{"service": cleanStatuses([]workspace.ServiceStatus{st})[0], "note": text}, nil
-			}, a.Name)
+			if _, err := s.livePlace(); err != nil {
+				return failed(err, nil)
+			}
+			// As return does: a client that takes tasks gets one, and one that does not waits.
+			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+				return s.serviceCall(tctx, func(r workspace.ServiceRunner, id string) (any, error) {
+					st, err := r.RestartService(tctx, id, a.Name)
+					if err != nil {
+						return nil, err
+					}
+					text := "restarted empty: everything a service writes is in memory"
+					if len(st.Dependents) > 0 {
+						text += "; services that depend on it were not restarted: " + strings.Join(cleanAll(st.Dependents), ", ")
+					}
+					return map[string]any{"service": cleanStatuses([]workspace.ServiceStatus{st})[0], "note": text}, nil
+				}, a.Name)
+			}, runningAs(toolServiceRestart))
 		},
 		func(a serviceNameArgs) agenttool.Facts { return s.serviceFacts("restart:" + oneToken(a.Name)) })
 }
@@ -330,4 +336,19 @@ func cleanAll(in []string) []string {
 		out[i] = clean.Text(v)
 	}
 	return out
+}
+
+// placeServiceNames are the names of the services the session's place was made with, and
+// whether the place is made: before that, a check's services are not held to a list.
+func (s *session) placeServiceNames() ([]string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.made {
+		return nil, false
+	}
+	var names []string
+	for _, p := range s.m.Place.Services {
+		names = append(names, p.Name)
+	}
+	return names, true
 }
