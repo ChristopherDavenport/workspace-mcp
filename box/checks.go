@@ -204,7 +204,7 @@ func (s *session) returnedChecks(ret workspace.Returned) []returnedEntry {
 	for _, n := range s.engine.Names() {
 		e := returnedEntry{Check: n, State: "none", TreeIsRun: "unknown"}
 		if r, ok := last[n]; ok {
-			e.LastRun, e.State = r.Number, r.State
+			e.LastRun, e.State, e.Manifests = r.Number, r.State, r.Manifests
 			if r.Number > 0 && len(r.Trees) > 0 {
 				e.TreeIsRun = sameReturned(r.Trees, ret.Repos)
 			}
@@ -213,6 +213,12 @@ func (s *session) returnedChecks(ret workspace.Returned) []returnedEntry {
 			e.Unnamed, e.Note = unnamed, "carried, not covered by the check"
 		}
 		out = append(out, e)
+	}
+	s.mu.Lock()
+	missing := slices.Clone(s.missingChecks)
+	s.mu.Unlock()
+	for _, n := range missing {
+		out = append(out, returnedEntry{Check: n, State: "missing", TreeIsRun: "unknown", Reason: "this check existed when the place was first made and its project marker is gone"})
 	}
 	return out
 }
@@ -233,6 +239,10 @@ type returnedEntry struct {
 	TreeIsRun string       `json:"returned_tree_is_run"`
 	Unnamed   []unnamedRef `json:"unnamed,omitempty"`
 	Note      string       `json:"unnamed_note,omitempty"`
+	// Manifests are the ecosystem's manifests (go.mod, go.sum) the last run found changed
+	// since the start: a pass may rest on them.
+	Manifests []string `json:"manifests_changed,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
 }
 
 type unnamedRef struct {

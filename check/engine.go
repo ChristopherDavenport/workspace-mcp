@@ -96,6 +96,7 @@ type Engine struct {
 	mu     sync.RWMutex
 	checks map[string]Check
 	names  []string
+	extra  []string        // notes of the engine's own: derived checks it left out
 	told   map[string]bool // the checks whose derivation notes a result has said
 }
 
@@ -178,6 +179,8 @@ type LastRun struct {
 	Number int
 	State  string
 	Trees  []workspace.RepoTree
+	// Manifests are the ecosystem's manifests the run found changed since the start.
+	Manifests []string
 }
 
 // Last are the last runs, by check name; a check that has not run is not in it.
@@ -185,7 +188,7 @@ func (e *Engine) Last() map[string]LastRun {
 	last, _, _ := e.st.snapshot()
 	out := map[string]LastRun{}
 	for n, r := range last {
-		out[n] = LastRun{Number: r.number, State: r.state, Trees: slices.Clone(r.trees)}
+		out[n] = LastRun{Number: r.number, State: r.state, Trees: slices.Clone(r.trees), Manifests: slices.Clone(r.manifests)}
 	}
 	return out
 }
@@ -206,6 +209,9 @@ func (e *Engine) Set() toolset.Set {
 func (e *Engine) Notes() []workspace.Note {
 	var out []workspace.Note
 	cs, names := e.snapshot()
+	for _, x := range e.extra {
+		out = append(out, workspace.Note{Source: workspace.SourceMade, Text: x})
+	}
 	for _, n := range names {
 		ck := cs[n]
 		t := "check " + n
@@ -340,10 +346,14 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 		r.readNotes = append(r.readNotes, "the tests were NOT restored: this place has no pin of the person's tree, so the run is over the tree as it is and is not definitive")
 	}
 	r.readNotes = append(r.readNotes, notFoundNotes(ck.Plan, res)...)
+	r.ecosystem = ck.Ecosystem
+	r.manifests = changedManifests(ck.Ecosystem, res.Changed)
 	if r.tests != nil {
 		switch {
 		case r.state == StatePassed && r.tests.Failed > 0:
-			r.readNotes = append(r.readNotes, "the commands exited 0 but the output reports failed tests; the exit's verdict stands: passed")
+			// A reader that reports failed tests fails the check, whatever the exit status.
+			r.state = StateFailed
+			r.why = fmt.Sprintf("the commands exited 0 but the output reports %d failed tests", r.tests.Failed)
 		case r.state == StateFailed && r.tests.Failed == 0 && r.tests.Passed > 0:
 			r.readNotes = append(r.readNotes, "the output reports no failed test but the run failed; the exit's verdict stands: failed")
 		}
@@ -581,6 +591,10 @@ type checkRun struct {
 	// reader. readNotes are ours: how the reader and the status disagree, or failed.
 	tests     *Tests
 	readNotes []string
+	// ecosystem is the derived check's, and manifests the ecosystem's manifests (go.mod,
+	// go.sum) the run found changed since the start.
+	ecosystem string
+	manifests []string
 }
 
 // checkState is the session's record of its checks. For each check it keeps
@@ -860,6 +874,9 @@ func (e *Engine) checkResult(r *checkRun) Report {
 	}
 	out.Notes, out.NotesDropped = KeepNotes(r.res.Notes)
 	out.Notes = append(out.Notes, r.readNotes...)
+	if len(r.manifests) > 0 {
+		out.Notes = append(manifestNotes(r.manifests), out.Notes...)
+	}
 	out.Tests = r.tests
 	clip := e.o.ClipBytes
 	step := func(name string, want []workspace.PlanCommand, got workspace.StepResult) stepOut {

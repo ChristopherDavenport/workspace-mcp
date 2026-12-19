@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -69,7 +70,7 @@ func TestAGoProjectGetsItsChecksWithNoConfig(t *testing.T) {
 		t.Fatalf("checks = %v", got)
 	}
 	text := statementText(t, c)
-	want := "check go-test: go test over every package of the module, judged by the tests as they were at the start (from the go project in .; your tests are restored from the commit you started at: **/*_test.go, **/testdata/**)"
+	want := "check go-test: go test over every package of the module, judged by the tests as they were at the start (from the go project in \".\"; your tests are restored from the commit you started at: **/*_test.go, **/testdata/**)"
 	if !strings.Contains(text, want) {
 		t.Errorf("the statement lacks %q:\n%s", want, text)
 	}
@@ -100,7 +101,7 @@ func TestAConfiguredCheckReplacesADerivedOne(t *testing.T) {
 		t.Fatalf("checks = %v", got)
 	}
 	text := statementText(t, c)
-	if !strings.Contains(text, "check go-test: mine") || strings.Contains(text, "from the go project in . ; ") {
+	if !strings.Contains(text, "check go-test: mine") || strings.Contains(text, "from the go project in \".\"; your") {
 		t.Errorf("the statement: %s", text)
 	}
 	if _, isErr := c.do("write", `{"path":"x_test.go","content":"package m"}`); !isErr {
@@ -184,5 +185,83 @@ func TestAPlaceStartedBelowItsLocationDerivesNothing(t *testing.T) {
 	})
 	if got := statusNames(t, c); len(got) != 0 || !strings.Contains(statementText(t, c), "starts below its location") {
 		t.Errorf("%v", got)
+	}
+}
+
+// A found persistent place whose project marker was deleted in an earlier session says the
+// derived check is gone, in the statement and in the return's check line.
+func TestADerivedCheckThatVanishedFromAFoundPlaceIsSaid(t *testing.T) {
+	m := newCheckMaker(t)
+	writeTree(t, m.dir, map[string]string{"go.mod": "module m\n"})
+	o := m.options()
+	o.KeptRuns = 8
+	o.Allow.Persistent = true
+	o.StateDir = t.TempDir()
+	o.EcosystemChecks = EcosystemChecks{Enabled: []string{"go"}}
+	var stored *workspace.Made
+	var mu sync.Mutex
+	o.Persistent = func(context.Context, string) (workspace.Made, bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if stored != nil {
+			return *stored, true, nil
+		}
+		return workspace.Made{}, false, nil
+	}
+	srv := newBox(t, o)
+	first := cli{t: t, r: client(t, srv)}
+	mustOK(t, first, "make", `{"persistent":true}`)
+	made, _, _ := m.recorded()
+	mu.Lock()
+	stored = &workspace.Made{ID: made[0], Descriptor: workspace.Descriptor{Root: m.dir}, Place: fakePlace(), Persistent: true}
+	mu.Unlock()
+	if got := statusNames(t, first); len(got) != 2 {
+		t.Fatalf("first: %v", got)
+	}
+	first.r.Close()
+	eventually(t, "the hold", func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.holds[o.Request.Location] == nil })
+	// The model deleted go.mod in that session.
+	if err := os.Remove(filepath.Join(m.dir, "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+	second := cli{t: t, r: client(t, srv)}
+	mustOK(t, second, "make", `{"persistent":true}`)
+	if got := statusNames(t, second); len(got) != 0 {
+		t.Errorf("second: %v", got)
+	}
+	text := statementText(t, second)
+	if !strings.Contains(text, `check "go-test" existed when this place was first made and its project marker is gone`) || !strings.Contains(text, `check "go-vet" existed`) {
+		t.Errorf("the statement: %s", text)
+	}
+	ret := mustOK(t, second, "return", `{}`)
+	var out struct {
+		Checks []returnedEntry `json:"checks"`
+	}
+	if err := json.Unmarshal([]byte(ret), &out); err != nil {
+		t.Fatal(err)
+	}
+	var missing []string
+	for _, e := range out.Checks {
+		if e.State == "missing" {
+			missing = append(missing, e.Check)
+		}
+	}
+	if !slices.Equal(missing, []string{"go-test", "go-vet"}) {
+		t.Errorf("the return's checks: %s", ret)
+	}
+}
+
+func TestAChangedGoModIsOnTheReturnLine(t *testing.T) {
+	m, c := ecoKit(t, map[string]string{"go.mod": "module m\n"}, []string{"go"}, nil)
+	m.setRun(func(_ context.Context, p workspace.Plan) (workspace.RunResult, error) {
+		return m.result(p, func(r *workspace.RunResult) { r.Changed = []string{"go.mod", "x.go"} }), nil
+	})
+	rep := decodeAs[check.Report](t, mustOK(t, c, toolCheck, `{"name":"go-test"}`))
+	if len(rep.Notes) == 0 || rep.Notes[0] != `"go.mod" changed since the start: a pass may rest on its replace or require lines` {
+		t.Errorf("notes %v", rep.Notes)
+	}
+	ret := mustOK(t, c, "return", `{}`)
+	if !strings.Contains(ret, `"manifests_changed":["go.mod"]`) {
+		t.Errorf("the return: %s", ret)
 	}
 }

@@ -61,14 +61,15 @@ type session struct {
 
 	languageMissing bool // the place's program serves no language tools, though they are configured
 
-	peers    *book             // the handles of the derived places this session's place has
-	ecoNotes []string          // what deriving the ecosystem checks left out or could not read
-	adopted  int               // the derived places this session adopted when it took its place over
-	renamed  []string          // the adopted handles that were renumbered
-	orphans  int               // the derived places dropped when this session took its place over
-	issued   map[string]string // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
-	child    *child            // the derived place this session opened, when it did
-	goneErr  error             // why every tool is refused: the place is over (dropped, or its parent ended)
+	peers         *book             // the handles of the derived places this session's place has
+	missingChecks []string          // derived checks the place had when first made and has no more
+	ecoNotes      []string          // what deriving the ecosystem checks left out or could not read
+	adopted       int               // the derived places this session adopted when it took its place over
+	renamed       []string          // the adopted handles that were renumbered
+	orphans       int               // the derived places dropped when this session took its place over
+	issued        map[string]string // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
+	child         *child            // the derived place this session opened, when it did
+	goneErr       error             // why every tool is refused: the place is over (dropped, or its parent ended)
 }
 
 // newSession is a session with no place.

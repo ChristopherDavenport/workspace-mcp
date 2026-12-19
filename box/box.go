@@ -107,6 +107,10 @@ type Options struct {
 	// rust, typescript, python), or all; none derives nothing. A configured check of the
 	// same name replaces a derived one.
 	EcosystemChecks EcosystemChecks
+	// StateDir is where the box keeps, across its own runs, what it knows of a place: the
+	// names of the checks derived when a persistent place was first made, so that a later
+	// session can say one is gone. Empty keeps it in memory, for as long as the server lives.
+	StateDir string
 	// Peers bound the derived places a parent's session holds, when the maker keeps
 	// them (workspace.Deriver, PeerPlaces and Bringer): how many at once, and how long
 	// one waits to be opened. Without those interfaces the peer tools are not offered
@@ -158,6 +162,7 @@ type Server struct {
 	statements map[string]workspace.Place
 	// langProv is the provider Options.Language made, closed with the server.
 	langProv *language.Provider
+	kept     map[string][]string // the derived check names of each place at its first make
 	// peerReg holds the redeem secrets and the derived places of every session.
 	peerReg *peerRegistry
 	// checks are the validated checks; nil when none is offered.

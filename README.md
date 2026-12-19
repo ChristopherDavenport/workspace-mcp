@@ -240,6 +240,17 @@ the reader and the status disagree, a note says so. If the place's image lacks t
 nothing, and says the tests were NOT restored and `definitive` is false. `serve --ecosystem-checks` does the same
 over the served directory, in place (see Checks in place).
 
+A check whose reader reports failed tests **fails**, whatever the exit status: `why` says the commands exited 0 but the
+output reports N failed tests (the exit reader is unchanged; a non-zero exit with no failure parsed stays failed). A
+derived check's directory and ecosystem are written as one quoted, cleaned line. When the ecosystem's manifest (`go.mod`,
+`go.sum`) is among a run's `changed`, the first note says so ("go.mod changed since the start: a pass may rest on its
+replace or require lines") and so does the return's check line (`manifests_changed`). For a persistent place found
+again, the box remembers the derived checks of its first make (in memory, and under `<state_dir>/box-kept` when the
+config has a `state_dir`); one that has gone (the model deleted `go.mod`) is said in the statement and appears in the
+return's checks with state `missing`. In `serve`, a derived check's program is resolved at start to an absolute path on this
+machine's `PATH` (serve is local, so the host's lookup is the one the commands use), the description says which program it
+runs, and a program that resolves inside the served directory, or is not found, leaves that check out with a note.
+
 ### Checks
 
 `checks` in the config names checks: `{ "<name>": {"plan": ..., "refuse_writes":

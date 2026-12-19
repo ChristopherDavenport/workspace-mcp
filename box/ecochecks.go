@@ -2,7 +2,12 @@ package box
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -50,6 +55,23 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 		notes = append(notes, "ecosystem checks: not derived: "+one1(err.Error()))
 		return
 	}
+	var derivedNames []string
+	for _, d := range ds {
+		derivedNames = append(derivedNames, d.Name)
+	}
+	if !found {
+		s.srv.keepChecks(made.ID, derivedNames)
+	} else if was, ok := s.srv.keptChecks(made.ID); ok {
+		have, _ := s.engine.Snapshot()
+		for _, n := range was {
+			if _, there := have[n]; !there {
+				notes = append(notes, fmt.Sprintf("ecosystem checks: check %q existed when this place was first made and its project marker is gone", n))
+				s.mu.Lock()
+				s.missingChecks = append(s.missingChecks, n)
+				s.mu.Unlock()
+			}
+		}
+	}
 	if len(ds) == 0 {
 		notes = append(notes, fmt.Sprintf("ecosystem checks: no project of the enabled ecosystems (%s) was found", strings.Join(eco.Enabled, ", ")))
 	}
@@ -68,3 +90,47 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 }
 
 func one1(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// keepChecks records the derived checks of a place made now, in memory and, when the box
+// has a state directory, on disk.
+func (r *Server) keepChecks(id string, names []string) {
+	r.mu.Lock()
+	if r.kept == nil {
+		r.kept = map[string][]string{}
+	}
+	r.kept[id] = slices.Clone(names)
+	r.mu.Unlock()
+	if r.o.StateDir == "" || !placeIDRE.MatchString(id) {
+		return
+	}
+	dir := filepath.Join(r.o.StateDir, "box-kept")
+	if os.MkdirAll(dir, 0o700) != nil {
+		return
+	}
+	b, _ := json.Marshal(names)
+	_ = os.WriteFile(filepath.Join(dir, id+".json"), b, 0o600)
+}
+
+// keptChecks are the derived check names recorded when the place was first made.
+func (r *Server) keptChecks(id string) ([]string, bool) {
+	r.mu.Lock()
+	n, ok := r.kept[id]
+	r.mu.Unlock()
+	if ok {
+		return n, true
+	}
+	if r.o.StateDir == "" || !placeIDRE.MatchString(id) {
+		return nil, false
+	}
+	b, err := os.ReadFile(filepath.Join(r.o.StateDir, "box-kept", id+".json"))
+	if err != nil {
+		return nil, false
+	}
+	var names []string
+	if json.Unmarshal(b, &names) != nil {
+		return nil, false
+	}
+	return names, true
+}
+
+var placeIDRE = regexp.MustCompile(`^[0-9a-f]{12}$`)

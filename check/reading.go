@@ -2,7 +2,10 @@ package check
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ChristopherDavenport/agentecosystem/reader"
@@ -153,6 +156,42 @@ func notFoundNotes(p workspace.Plan, r workspace.RunResult) []string {
 				}
 			}
 		}
+	}
+	return out
+}
+
+// changedManifests are the paths in changed that are a manifest of the ecosystem: the
+// files a pass may rest on (a go.mod's replace and require lines, a go.sum).
+// TODO: agentecosystem's Default.Manifests replaces this list.
+func changedManifests(ecosystem string, changed []string) []string {
+	var names []string
+	switch ecosystem {
+	case "go":
+		names = []string{"go.mod", "go.sum"}
+	default:
+		return nil
+	}
+	var out []string
+	for _, c := range changed {
+		if slices.Contains(names, path.Base(c)) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// manifestNotes say, for each changed manifest, what a pass may rest on.
+func manifestNotes(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		what := "its dependency lines"
+		switch path.Base(p) {
+		case "go.mod":
+			what = "its replace or require lines"
+		case "go.sum":
+			what = "the dependencies it lists"
+		}
+		out = append(out, fmt.Sprintf("%s changed since the start: a pass may rest on %s", strconv.Quote(one(p)), what))
 	}
 	return out
 }

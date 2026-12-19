@@ -88,8 +88,12 @@ func TestPassingOutputAndTheDisagreements(t *testing.T) {
 	}
 	// Exit 0 but the output reports failures: a note, and the exit's verdict stands.
 	rep, _ = runRecorded(t, "gotest-fail.jsonl", 0, "go-test-json")
-	if rep.State != StatePassed || !strings.Contains(strings.Join(rep.Notes, "\n"), "exit's verdict stands: passed") {
-		t.Errorf("exit 0 over failures: %v %v", rep.State, rep.Notes)
+	if rep.State != StateFailed || !strings.Contains(rep.Why, "exited 0 but the output reports") || rep.Tests.Failed == 0 {
+		t.Errorf("exit 0 over failures: %v %q", rep.State, rep.Why)
+	}
+	// The exit reader is unchanged: its verdict is the status's.
+	if rep, _ = runRecorded(t, "gotest-fail.jsonl", 0, ""); rep.State != StatePassed {
+		t.Errorf("the exit reader over failures: %v", rep.State)
 	}
 	// Exit 1 but the output reports only passes.
 	rep, _ = runRecorded(t, "gotest-pass.jsonl", 1, "go-test-json")
@@ -145,4 +149,31 @@ func TestAReaderMustBeKnown(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "reader") {
 		t.Errorf("%v", err)
 	}
+}
+
+func TestAChangedManifestIsTheFirstNote(t *testing.T) {
+	e, _ := New(Options{
+		Checks: map[string]Check{"t": {Ecosystem: "go", Plan: workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"go", "test"}}}}}},
+		Source: &changedSource{recorded{t: t, out: "gotest-pass.jsonl"}}, KeptRuns: 4, Intro: "i", Covers: "c",
+	})
+	res, err := e.run(context.Background(), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep Report
+	json.Unmarshal([]byte(res.Output.Text), &rep)
+	if len(rep.Notes) < 2 || rep.Notes[0] != `"go.mod" changed since the start: a pass may rest on its replace or require lines` || !strings.Contains(rep.Notes[1], "go.sum") {
+		t.Errorf("notes %v", rep.Notes)
+	}
+	if got := e.Last()["t"].Manifests; len(got) != 2 {
+		t.Errorf("last run's manifests %v", got)
+	}
+}
+
+type changedSource struct{ recorded }
+
+func (c *changedSource) Run(ctx context.Context, p workspace.Plan) (workspace.RunResult, error) {
+	r, err := c.recorded.Run(ctx, p)
+	r.Changed = []string{"go.mod", "go.sum", "main.go"}
+	return r, err
 }

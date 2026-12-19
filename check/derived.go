@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ChristopherDavenport/agentecosystem/checks"
@@ -44,13 +45,17 @@ func FromDerived(d Derived, inPlace bool) Check {
 	if dir == "" {
 		dir = "."
 	}
-	origin := fmt.Sprintf("from the %s project in %s", d.Ecosystem, dir)
+	// A directory and an ecosystem name come from the tree or a library: one line, cleaned,
+	// the directory quoted.
+	origin := fmt.Sprintf("from the %s project in %q", one(d.Ecosystem), one(dir))
 	var notes []string
 	if inPlace {
 		plan.Restore, plan.Remove, plan.Baseline = nil, nil, nil
 		origin += "; runs your tests as they are now; nothing is restored, so a pass is not definitive"
 	} else {
-		notes = d.Notes
+		for _, n := range d.Notes {
+			notes = append(notes, one(n))
+		}
 		if len(d.Default.Tests) > 0 {
 			origin += "; your tests are restored from the commit you started at: " + strings.Join(d.Default.Tests, ", ")
 		}
@@ -61,7 +66,7 @@ func FromDerived(d Derived, inPlace bool) Check {
 	}
 	return Check{
 		Plan: plan, Description: desc, Reader: d.Default.Reader,
-		Ecosystem: d.Ecosystem, Origin: origin, Notes: notes, InPlace: inPlace,
+		Ecosystem: one(d.Ecosystem), Origin: origin, Notes: notes, InPlace: inPlace,
 	}
 }
 
@@ -79,7 +84,7 @@ func Merge(configured map[string]Check, derived []Derived, inPlace bool) (merged
 		}
 		ck := FromDerived(d, inPlace)
 		if err := CheckChecks(map[string]Check{d.Name: ck}); err != nil {
-			skipped = append(skipped, d.Name)
+			skipped = append(skipped, strconv.Quote(one(d.Name)))
 			continue
 		}
 		merged[d.Name] = ck
