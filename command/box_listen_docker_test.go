@@ -80,6 +80,20 @@ func TestDockerBoxListen(t *testing.T) {
 		}
 		return string(out)
 	}
+	// The containers there are before the test: whatever else is listed after it ends is its own.
+	listed := func() map[string]bool {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, "docker", "ps", "-a", "--filter", "name=agentworkspace-checkout-", "--format", "{{.Names}}").Output()
+		if err != nil {
+			t.Fatalf("docker ps: %v", err)
+		}
+		m := map[string]bool{}
+		for _, n := range strings.Fields(string(out)) {
+			m[n] = true
+		}
+		return m
+	}
+	before := listed()
 	root := t.TempDir()
 	bin := filepath.Join(root, "workspace-mcp")
 	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/workspace-mcp")
@@ -245,12 +259,22 @@ func TestDockerBoxListen(t *testing.T) {
 	if err := parent.Close(); err != nil {
 		t.Logf("closing the parent: %v", err)
 	}
-	if err := cmd.Wait(); err != nil {
-		if _, ok := err.(*exec.ExitError); ok && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() != 0 {
-			t.Errorf("the box exited %v\nstderr: %s", err, stderr.String())
-		}
+	// Closing the parent closed the box's standard input and waited for it (the SDK's
+	// transport kills a process that has not exited after a few seconds): the box must
+	// have exited by itself, with its places settled, not been killed part way.
+	if ps := cmd.ProcessState; ps == nil {
+		_ = cmd.Process.Kill()
+		t.Error("the box had not exited when the parent closed")
+	} else if !ps.Success() {
+		t.Errorf("the box did not exit cleanly: %v\nstderr: %s", ps, stderr.String())
 	}
 	if strings.Contains(stderr.String(), "left") {
 		t.Errorf("a place was left behind:\n%s", stderr.String())
+	}
+	t.Logf("box stderr:\n%s", stderr.String())
+	for n := range listed() {
+		if !before[n] {
+			t.Errorf("the test left the container %s", n)
+		}
 	}
 }
