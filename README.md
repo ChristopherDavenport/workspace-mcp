@@ -240,6 +240,17 @@ the reader and the status disagree, a note says so. If the place's image lacks t
 nothing, and says the tests were NOT restored and `definitive` is false. `serve --ecosystem-checks` does the same
 over the served directory, in place (see Checks in place).
 
+A derived Go check holds a run to the tests the person's test files declare at the start (read from the tree as
+pinned by agentecosystem, not from anything the run wrote): the pass needs the exit to be 0, the reader to report no
+failure, and every one of those tests to have been reported as run. A test that did not run fails the check (`why`: "N
+of the tests you started with did not run"; `tests.missing` lists them, at most 20, `more_missing` counts the rest, with a
+note on the usual causes: a `TestMain` that does not run them, a test binary that exits early, a build that left the package
+out). If there is no list where there should be one (the note says why), or it could not be held to (more tests ran than are
+kept, or the output could not be read), the pass is `definitive: false` with that reason. In `serve` the list is read from the
+served directory at start, which the session can write later, and the reason says so. `go.work`, `go.work.sum` and a
+`vendor/` the person did not have are removed for the run, and a result says so when one was there; `check_status` shows
+`expects`, how many tests a check holds a run to. A check's manifests (`go.mod`, `go.sum`) come from the ecosystem.
+
 A check whose reader reports failed tests **fails**, whatever the exit status: `why` says the commands exited 0 but the
 output reports N failed tests (the exit reader is unchanged; a non-zero exit with no failure parsed stays failed). A
 derived check's directory and ecosystem are written as one quoted, cleaned line. When the ecosystem's manifest (`go.mod`,

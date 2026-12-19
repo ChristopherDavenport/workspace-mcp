@@ -120,7 +120,7 @@ func TestProjectTextIsCleanedAndFailuresAreCapped(t *testing.T) {
 	}
 	f := filepath.Join(dir, "o")
 	os.WriteFile(f, []byte(b.String()), 0o644)
-	tests, _ := readTests(Check{Reader: "go-test-json"}, workspace.RunResult{Dir: dir, Run: workspace.StepResult{Commands: []workspace.CommandResult{{Ran: true, Output: f}}}})
+	tests, _, _ := readTests(Check{Reader: "go-test-json"}, workspace.RunResult{Dir: dir, Run: workspace.StepResult{Commands: []workspace.CommandResult{{Ran: true, Output: f}}}})
 	if tests == nil || len(tests.Failures) != maxFailuresShown || tests.MoreFailures != 10 || tests.Failed != 30 {
 		t.Fatalf("%+v", tests)
 	}
@@ -153,7 +153,7 @@ func TestAReaderMustBeKnown(t *testing.T) {
 
 func TestAChangedManifestIsTheFirstNote(t *testing.T) {
 	e, _ := New(Options{
-		Checks: map[string]Check{"t": {Ecosystem: "go", Plan: workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"go", "test"}}}}}},
+		Checks: map[string]Check{"t": {Ecosystem: "go", Manifests: []string{"go.mod", "go.sum"}, Plan: workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"go", "test"}}}}}},
 		Source: &changedSource{recorded{t: t, out: "gotest-pass.jsonl"}}, KeptRuns: 4, Intro: "i", Covers: "c",
 	})
 	res, err := e.run(context.Background(), "t")

@@ -60,13 +60,15 @@ func FromDerived(d Derived, inPlace bool) Check {
 			origin += "; your tests are restored from the commit you started at: " + strings.Join(d.Default.Tests, ", ")
 		}
 	}
+	notes = append(notes, cleanAll(d.Default.ExpectNotes)...)
 	desc := d.Default.Description
 	if len(desc) > maxDescription {
 		desc = desc[:maxDescription]
 	}
 	return Check{
 		Plan: plan, Description: desc, Reader: d.Default.Reader,
-		Ecosystem: one(d.Ecosystem), Origin: origin, Notes: notes, InPlace: inPlace,
+		Ecosystem: one(d.Ecosystem), Origin: origin,
+		Expect: d.Default.Expect, ExpectNotes: cleanAll(d.Default.ExpectNotes), Manifests: d.Default.Manifests, Notes: notes, InPlace: inPlace,
 	}
 }
 
@@ -91,4 +93,12 @@ func Merge(configured map[string]Check, derived []Derived, inPlace bool) (merged
 	}
 	slices.Sort(skipped)
 	return merged, skipped
+}
+
+func cleanAll(in []string) []string {
+	var out []string
+	for _, n := range in {
+		out = append(out, one(n))
+	}
+	return out
 }

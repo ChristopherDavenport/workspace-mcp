@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ChristopherDavenport/agentecosystem/checks"
 	"github.com/ChristopherDavenport/agentecosystem/reader"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
@@ -29,10 +30,14 @@ type Tests struct {
 	Failed  int `json:"failed"`
 	Skipped int `json:"skipped"`
 	// Failures are the first failing tests, at most 20; MoreFailures counts the rest.
-	Failures     []TestFailure `json:"failures,omitempty"`
-	MoreFailures int           `json:"more_failures,omitempty"`
-	Truncated    bool          `json:"truncated,omitempty"`
-	Unparsed     int           `json:"unparsed,omitempty"`
+	Failures []TestFailure `json:"failures,omitempty"`
+	// Missing are the person's tests, as "package.Test", that the run never reported: at
+	// most 20, MoreMissing counts the rest.
+	Missing      []string `json:"missing,omitempty"`
+	MoreMissing  int      `json:"more_missing,omitempty"`
+	MoreFailures int      `json:"more_failures,omitempty"`
+	Truncated    bool     `json:"truncated,omitempty"`
+	Unparsed     int      `json:"unparsed,omitempty"`
 }
 
 // TestFailure is one failing test (or a package that failed outside any test).
@@ -69,12 +74,27 @@ func (t *Tests) brief() *TestsBrief {
 // one is a name from project output on one line, cleaned.
 func one(s string) string { return strings.Join(strings.Fields(clean.Text(s)), " ") }
 
+// judgement is what holding a run to the person's expected tests found.
+type judgement struct {
+	missing []string
+	// unproven says the run's list of tests was cut, so what is missing may have run.
+	unproven bool
+	// unread says there was no output to hold the run to.
+	unread bool
+}
+
+// maxRan is how many top-level test results the reader keeps for the judgement.
+const maxRan = 20000
+
 // readTests reads the run step's kept output files through the check's reader, here,
-// outside the place. A reader that fails is a note, never an error of the check.
-func readTests(ck Check, res workspace.RunResult) (*Tests, []string) {
+// outside the place. A reader that fails is a note, never an error of the check. A check
+// with a list of expected tests is held to it.
+func readTests(ck Check, res workspace.RunResult) (*Tests, []string, judgement) {
+	var j judgement
 	name := ck.Reader
 	if name == "" || name == "exit" {
-		return nil, nil
+		j.unread = len(ck.Expect) > 0
+		return nil, nil, j
 	}
 	var sum reader.Summary
 	var notes []string
@@ -88,7 +108,7 @@ func readTests(ck Check, res workspace.RunResult) (*Tests, []string) {
 			notes = append(notes, "the output of a command could not be read for its tests")
 			continue
 		}
-		s, err := reader.Read(name, f, reader.Options{MaxFailures: maxFailuresShown * 2, MaxFailureBytes: maxFailureOutput})
+		s, err := reader.Read(name, f, reader.Options{MaxFailures: maxFailuresShown * 2, MaxFailureBytes: maxFailureOutput, MaxRan: maxRan})
 		f.Close()
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("the %s reader could not read a command's output; its tests are not reported", name))
@@ -99,11 +119,13 @@ func readTests(ck Check, res workspace.RunResult) (*Tests, []string) {
 		sum.Failed += s.Failed
 		sum.Skipped += s.Skipped
 		sum.Failures = append(sum.Failures, s.Failures...)
+		sum.Ran = append(sum.Ran, s.Ran...)
 		sum.Truncated = sum.Truncated || s.Truncated
 		sum.Unparsed += s.Unparsed
 	}
 	if read == 0 {
-		return nil, notes
+		j.unread = len(ck.Expect) > 0
+		return nil, notes, j
 	}
 	t := &Tests{Passed: sum.Passed, Failed: sum.Failed, Skipped: sum.Skipped, Truncated: sum.Truncated, Unparsed: sum.Unparsed}
 	for i, f := range sum.Failures {
@@ -119,7 +141,95 @@ func readTests(ck Check, res workspace.RunResult) (*Tests, []string) {
 	if more := t.Failed - len(t.Failures); more > 0 {
 		t.MoreFailures = more
 	}
-	return t, notes
+	if len(ck.Expect) > 0 {
+		j.unproven = len(sum.Ran) >= maxRan
+		if !j.unproven {
+			missing, _ := checks.Judge(ck.Expect, sum)
+			j.missing = missing
+		}
+	}
+	return t, notes, j
+}
+
+// applyExpect holds the run to the person's tests: a pass needs each of them reported, and
+// one that did not run fails the check. A list that could not be held to, or none where
+// there should be one, leaves the verdict as the exit and the reader gave it and the pass not
+// definitive, with the reason.
+func (e *Engine) applyExpect(r *checkRun, ck Check, j judgement) {
+	notDef := func(why string) {
+		if r.definitive {
+			r.definitive, r.notDef = false, why
+		} else if !strings.Contains(r.notDef, why) {
+			r.notDef += "; " + why
+		}
+	}
+	switch {
+	case len(ck.Expect) == 0 && len(ck.ExpectNotes) > 0 && ck.Ecosystem != "":
+		// The guard is off: nothing says the person's tests ran.
+		notDef(strings.Join(ck.ExpectNotes, "; "))
+	case len(ck.Expect) == 0:
+	case j.unread:
+		notDef("the run's output could not be read, so it is not held to the list of the person's tests")
+	case j.unproven:
+		notDef("too many tests ran to hold the run to the list")
+	case len(j.missing) > 0:
+		if r.state == StatePassed {
+			r.state = StateFailed
+		}
+		r.why = fmt.Sprintf("%d of the tests you started with did not run", len(j.missing))
+		if r.tests != nil {
+			for i, m := range j.missing {
+				if i >= maxFailuresShown {
+					r.tests.MoreMissing = len(j.missing) - maxFailuresShown
+					break
+				}
+				r.tests.Missing = append(r.tests.Missing, one(m))
+			}
+		}
+		r.readNotes = append(r.readNotes, "tests of the person's that did not run are listed in tests.missing; the usual causes are a TestMain that does not run them, a test binary that exits early, or a build that left the package out")
+	}
+	if ck.InPlace && len(ck.Expect) > 0 {
+		notDef("the list of tests the run is held to was read from the served directory when the server started, which the session can write later")
+	}
+}
+
+func countExpected(ex []checks.Expected) int {
+	n := 0
+	for _, e := range ex {
+		n += len(e.Tests)
+	}
+	return n
+}
+
+// removedNotes say, for a file or directory that a plan keeps out and that the run found
+// there and removed, that it did not exist when the person started.
+func removedNotes(p workspace.Plan, removed []string) []string {
+	var labels []string
+	for _, r := range removed {
+		label := r
+		for _, pat := range p.Remove {
+			q, err := workspace.ParseRestore(pat)
+			if err != nil || !q.Matches(r) {
+				continue
+			}
+			label = pat
+			if d, ok := strings.CutSuffix(pat, "/**"); ok {
+				label = d + "/"
+			}
+			break
+		}
+		if !slices.Contains(labels, label) {
+			labels = append(labels, label)
+		}
+	}
+	var out []string
+	for i, l := range labels {
+		if i >= 5 {
+			break
+		}
+		out = append(out, fmt.Sprintf("%s did not exist when you started and was removed for the run", strconv.Quote(one(l))))
+	}
+	return out
 }
 
 // clip is the last n bytes of s, from a rune boundary.
@@ -160,20 +270,12 @@ func notFoundNotes(p workspace.Plan, r workspace.RunResult) []string {
 	return out
 }
 
-// changedManifests are the paths in changed that are a manifest of the ecosystem: the
-// files a pass may rest on (a go.mod's replace and require lines, a go.sum).
-// TODO: agentecosystem's Default.Manifests replaces this list.
-func changedManifests(ecosystem string, changed []string) []string {
-	var names []string
-	switch ecosystem {
-	case "go":
-		names = []string{"go.mod", "go.sum"}
-	default:
-		return nil
-	}
+// changedManifests are the paths in changed that are one of the check's manifests: the
+// files a pass may rest on (for Go, a go.mod's replace and require lines, a go.sum).
+func changedManifests(manifests, changed []string) []string {
 	var out []string
 	for _, c := range changed {
-		if slices.Contains(names, path.Base(c)) {
+		if slices.Contains(manifests, c) {
 			out = append(out, c)
 		}
 	}

@@ -29,6 +29,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ChristopherDavenport/agentecosystem/checks"
 	"github.com/ChristopherDavenport/agentecosystem/reader"
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -341,13 +342,16 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	r := &checkRun{check: name, plan: ck.Plan, res: res, trees: res.Trees}
 	r.definitive, r.notDef = e.o.Definitive(res)
 	r.state, r.why = judge(ck.Plan, res)
-	r.tests, r.readNotes = readTests(ck, res)
+	var judged judgement
+	r.tests, r.readNotes, judged = readTests(ck, res)
 	if res.NoPin && ck.Ecosystem != "" {
 		r.readNotes = append(r.readNotes, "the tests were NOT restored: this place has no pin of the person's tree, so the run is over the tree as it is and is not definitive")
 	}
 	r.readNotes = append(r.readNotes, notFoundNotes(ck.Plan, res)...)
 	r.ecosystem = ck.Ecosystem
-	r.manifests = changedManifests(ck.Ecosystem, res.Changed)
+	r.manifests = changedManifests(ck.Manifests, res.Changed)
+	r.readNotes = append(r.readNotes, removedNotes(ck.Plan, res.Removed)...)
+	e.applyExpect(r, ck, judged)
 	if r.tests != nil {
 		switch {
 		case r.state == StatePassed && r.tests.Failed > 0:
@@ -523,6 +527,12 @@ type Check struct {
 	// says of its width. They are not config.
 	Ecosystem string `json:"-"`
 	Origin    string `json:"-"`
+	// Expect are the tests the person's test files declare when the check was derived: a
+	// pass needs each of them reported as run. ExpectNotes say what the list leaves out, or
+	// why there is none; Manifests are the files whose change is put in front of the result.
+	Expect      []checks.Expected `json:"-"`
+	ExpectNotes []string          `json:"-"`
+	Manifests   []string          `json:"-"`
 	// InPlace says a derived check runs in place, so that its run claims check:derived.
 	InPlace bool     `json:"-"`
 	Notes   []string `json:"-"`
@@ -1086,6 +1096,8 @@ func (e *Engine) checkOutput(a outputArgs) (agenttool.Result, error) {
 
 // statusEntry is one check in check_status.
 type statusEntry struct {
+	// Expects is how many of the person's tests a derived check holds a run to.
+	Expects     int    `json:"expects,omitempty"`
 	Check       string `json:"check"`
 	Description string `json:"description,omitempty"`
 	Running     bool   `json:"running,omitempty"`
@@ -1148,7 +1160,7 @@ func (e *Engine) checkStatus(ctx context.Context) StatusReport {
 	rep.Definitive, rep.NotDefinitive = e.o.Definitive(workspace.RunResult{})
 	cs, names := e.snapshot()
 	for _, n := range names {
-		ent := statusEntry{Check: n, Description: cs[n].Description, Running: running[n]}
+		ent := statusEntry{Check: n, Description: cs[n].Description, Running: running[n], Expects: countExpected(cs[n].Expect)}
 		r, a := last[n], attempt[n]
 		if r != nil {
 			li := &lastRunInfo{Tests: r.tests.brief(), Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}

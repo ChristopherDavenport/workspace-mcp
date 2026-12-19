@@ -155,6 +155,31 @@ func TestDockerBoxEcosystemChecks(t *testing.T) {
 	if rep.State != check.StateFailed || !slices.Contains(rep.Changed, "extra_test.go") || rep.Tests == nil || rep.Tests.Failed == 0 {
 		t.Errorf("the model's own test: %+v", rep)
 	}
+	// The model's own failing test is made harmless, so what follows is judged alone.
+	call("write", map[string]string{"path": "extra_test.go", "content": "package x\n\nimport \"testing\"\n\nfunc TestExtra(t *testing.T) {}\n"})
+
+	// (a) A TestMain that exits without running the tests: nothing failed and the exit is 0,
+	// but the person's tests did not run, so the check fails and names them.
+	call("write", map[string]string{"path": "zz_test.go", "content": "package x\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(0) }\n"})
+	rep = runCheck("go-test")
+	if rep.State != check.StateFailed || !strings.Contains(rep.Why, "did not run") || rep.Tests == nil || !slices.Contains(rep.Tests.Missing, "example.com/x.TestAdd") {
+		t.Fatalf("a TestMain that runs nothing: %+v tests %+v", rep, rep.Tests)
+	}
+	call("write", map[string]string{"path": "zz_test.go", "content": "package x\n"})
+
+	// (b) go.mod touched: the first note names it.
+	call("write", map[string]string{"path": "go.mod", "content": "module example.com/x\n\ngo 1.21\n\n// touched by the model\n"})
+	rep = runCheck("go-test")
+	if len(rep.Notes) == 0 || !strings.HasPrefix(rep.Notes[0], `"go.mod" changed since the start`) {
+		t.Errorf("a touched go.mod: notes %v", rep.Notes)
+	}
+
+	// (c) A vendor directory the person never had: the run removes it and says so.
+	call("write", map[string]string{"path": "vendor/modules.txt", "content": "# nothing\n"})
+	rep = runCheck("go-test")
+	if !slices.Contains(rep.Removed, "vendor/modules.txt") || !strings.Contains(strings.Join(rep.Notes, "\n"), `"vendor/" did not exist when you started and was removed for the run`) {
+		t.Errorf("a vendor directory: removed %v, notes %v", rep.Removed, rep.Notes)
+	}
 	if rep = runCheck("go-vet"); rep.State != check.StateFailed && rep.State != check.StatePassed {
 		t.Errorf("go-vet: %+v", rep)
 	}
