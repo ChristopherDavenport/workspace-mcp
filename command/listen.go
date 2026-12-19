@@ -64,7 +64,7 @@ func (l *listenFlags) check(dir string) error {
 		return err
 	}
 	if a.unix {
-		if in, err := within(a.path, dir); err != nil || in {
+		if in, err := insideDir(a.path, dir); err != nil || in {
 			if err == nil {
 				err = errors.New("it is inside --dir, where the tools could reach it")
 			}
@@ -74,7 +74,7 @@ func (l *listenFlags) check(dir string) error {
 		return errors.New("--listen over TCP needs --token-file")
 	}
 	if l.tokenFile != "" {
-		if in, err := within(l.tokenFile, dir); err != nil || in {
+		if in, err := insideDir(l.tokenFile, dir); err != nil || in {
 			if err == nil {
 				err = errors.New("it is inside --dir, where the tools could read it")
 			}
@@ -361,4 +361,12 @@ func serveListening(ctx context.Context, bs *BoxServer, ln *listener, lf listenF
 		return 1
 	}
 	return 0
+}
+
+// insideDir is within for a file that may not exist yet: then its directory is asked.
+func insideDir(path, dir string) (bool, error) {
+	if _, err := os.Lstat(path); err == nil {
+		return within(path, dir)
+	}
+	return within(filepath.Dir(path), dir)
 }
