@@ -346,7 +346,20 @@ func TestDockerBoxCheck(t *testing.T) {
 	if err := json.Unmarshal([]byte(text), &ret); err != nil {
 		t.Fatalf("return answered %q: %v", text, err)
 	}
-	if len(ret.Checks) != 1 || ret.Checks[0].Check != "test" || ret.Checks[0].State != "passed" || ret.Checks[0].TreeIsRun != "true" {
+	// The place is a Go module, so the ecosystem's checks stand beside the
+	// configured one; they were never run here.
+	found := false
+	for _, c := range ret.Checks {
+		switch c.Check {
+		case "test":
+			found = c.State == "passed" && c.TreeIsRun == "true"
+		default:
+			if c.State != "none" {
+				t.Errorf("the derived check %s was not run, and the return says %s", c.Check, c.State)
+			}
+		}
+	}
+	if !found {
 		t.Errorf("return's checks: %+v\n%s", ret.Checks, text)
 	}
 }
