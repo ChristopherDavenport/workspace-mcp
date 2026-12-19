@@ -520,8 +520,8 @@ process holds them all, so a peer's place can be opened by a connection of anoth
   initializes its MCP session is opened as that derived place at once, before any tool call; in
   that connection `make`, `derive`, `drop` and `sweep` are refused ("this connection was opened
   for a place"), and `status` and the place's tools work. A wrong, spent or expired secret is
-  answered 403 and "this secret opens nothing"; 16 wrong secrets in a minute are answered 429 for
-  a minute. The header is read only at initialize, never logged or echoed, and kept as the hash
+  answered 403 and "this secret opens nothing"; a wrong secret waits one second for its 403 (and
+  nothing else is limited). The header is read only at initialize, never logged or echoed, and kept as the hash
   the secret is always kept as.
 - **Where it listens.** The address bound and the token file are written to stderr, one line each
   (`box: listening on http://127.0.0.1:41873/`, `box: token file /path`), and the harness-only

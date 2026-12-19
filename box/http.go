@@ -25,13 +25,13 @@ const (
 
 	sessionHeader   = "Mcp-Session-Id"
 	tooManySessions = "this server holds as many connections as it may"
-	tooManySecrets  = "too many wrong secrets: try again later"
 	redeemFailed    = "the derived place could not be opened"
 	closingServer   = "the server is closing"
 	maxRequestBytes = 16 << 20
 	// maxInitializeBytes is the most of a body that is read to tell an initialize.
 	maxInitializeBytes = 1 << 20
-	failuresPerMinute  = 16
+	// wrongSecretDelay is how long a wrong secret waits for its 403.
+	wrongSecretDelay = time.Second
 )
 
 // HTTPOptions say how Server.HTTPHandler serves.
@@ -52,7 +52,7 @@ type HTTPOptions struct {
 // ended as a Connect's is when its client deletes it, goes idle for Options.Idle
 // or the server closes. A request carrying RedeemHeader at initialize opens the
 // derived place its secret names, at once, and a wrong, spent or expired secret
-// is answered 403; sixteen of them in a minute are answered 429 for a minute. A
+// is answered 403 after a fixed second (nothing else is limited). A
 // request with an Origin or a cross-site Sec-Fetch-Site is refused, and over TCP
 // the Host must be a loopback name.
 func (s *Server) HTTPHandler(o HTTPOptions) http.Handler {
@@ -67,12 +67,11 @@ type connHandler struct {
 	max   int
 	next  *sdk.StreamableHTTPHandler
 	probe *sdk.Server
-	now   func() time.Time
+	// sleep waits d or until ctx ends; a test replaces it.
+	sleep func(ctx context.Context, d time.Duration)
 
-	mu      sync.Mutex
-	live    int
-	fails   []time.Time // the wrong secrets of the last minute
-	blocked time.Time   // secrets are answered 429 until then
+	mu   sync.Mutex
+	live int
 }
 
 type connKey struct{}
@@ -84,7 +83,7 @@ func newConnHandler(srv *Server, o HTTPOptions) *connHandler {
 	if o.Max <= 0 {
 		o.Max = 16
 	}
-	h := &connHandler{srv: srv, token: o.Token, unix: o.Unix, max: o.Max, now: time.Now,
+	h := &connHandler{srv: srv, token: o.Token, unix: o.Unix, max: o.Max, sleep: sleepCtx,
 		probe: sdk.NewServer(&sdk.Implementation{Name: "box"}, nil)}
 	h.next = sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
 		if c, ok := r.Context().Value(connKey{}).(*Conn); ok {
@@ -147,11 +146,6 @@ func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
 		h.next.ServeHTTP(w, r)
 		return
 	}
-	if secret != "" && h.blockedNow() {
-		w.Header().Set("Retry-After", "60")
-		http.Error(w, tooManySecrets, http.StatusTooManyRequests)
-		return
-	}
 	if !h.reserve() {
 		http.Error(w, tooManySessions, http.StatusServiceUnavailable)
 		return
@@ -170,7 +164,7 @@ func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
 		if err := conn.Redeem(r.Context(), secret); err != nil {
 			conn.Release()
 			if errors.Is(err, ErrSecret) {
-				h.failed()
+				h.sleep(r.Context(), wrongSecretDelay)
 				http.Error(w, secretOpens, http.StatusForbidden)
 				return
 			}
@@ -211,29 +205,14 @@ func (h *connHandler) release() {
 	h.mu.Unlock()
 }
 
-// failed counts a wrong secret: at failuresPerMinute in a minute, secrets are
-// answered 429 for a minute.
-func (h *connHandler) failed() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	now := h.now()
-	keep := h.fails[:0]
-	for _, t := range h.fails {
-		if now.Sub(t) < time.Minute {
-			keep = append(keep, t)
-		}
+// sleepCtx waits d, or until ctx ends.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
 	}
-	h.fails = append(keep, now)
-	if len(h.fails) >= failuresPerMinute {
-		h.blocked = now.Add(time.Minute)
-		h.fails = nil
-	}
-}
-
-func (h *connHandler) blockedNow() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.now().Before(h.blocked)
 }
 
 // loopbackHost says whether the Host header names this machine by a loopback

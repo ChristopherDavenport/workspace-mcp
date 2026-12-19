@@ -8,7 +8,7 @@ versions may break the API.
 ## Unreleased
 
 - Added: `box --listen ADDR --token-file FILE` serves the box server to many connections at once over streamable HTTP on this machine (`127.0.0.1`, `[::1]`, `localhost` or a `unix:` socket), each MCP session a box session with a place of its own, ended as a stdio session's end ends. Every request needs the bearer token (a file made 0600 if absent); a request with an `Origin` or a cross-site `Sec-Fetch-Site`, or a non-loopback `Host`, is refused. `--session-idle` (30 min), `--max-sessions` (16), `--no-stdio` and `--exit-with-stdio`. The address and token file are written to stderr and told by `derive` (`connect`: `url` or `socket`, `token_file`). A request that names no session and is not an initialize (a client's `server/discover` probe) opens no session and spends no redeem secret.
-- Added: a connection's `X-Workspace-Redeem` header at initialize opens the derived place that secret names at once; in it `make`, `derive`, `drop` and `sweep` are refused. A wrong secret is 403; 16 in a minute are 429 for a minute.
+- Added: a connection's `X-Workspace-Redeem` header at initialize opens the derived place that secret names at once; in it `make`, `derive`, `drop` and `sweep` are refused. A wrong secret is 403 after a fixed second; nothing else is limited.
 - Added: `box.Server.HTTPHandler`, `NewConn` (`Conn`, `ConnectInfo`, `SetConnect`) and `offer.Server.MCPServer`.
 
 ## v0.0.14 - 2026-12-19

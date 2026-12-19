@@ -330,28 +330,42 @@ func TestOnlyASingleInitializeRedeemsAndTwoRacingOneSecretGiveOnePlace(t *testin
 	}
 }
 
-func TestAWrongSecretIsRefusedAndTooManyAreBlocked(t *testing.T) {
+func TestAWrongSecretWaitsASecondAndNothingElseIsLimited(t *testing.T) {
 	k := newHTTPKit(t, HTTPOptions{}, nil)
 	parent := k.parent()
 	d := k.derive(parent)
-	clock := &fakeClock{t: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)}
-	k.h.now = clock.now
-	for i := 0; i < failuresPerMinute; i++ {
+	var mu sync.Mutex
+	var slept []time.Duration
+	k.h.sleep = func(_ context.Context, d time.Duration) {
+		mu.Lock()
+		slept = append(slept, d)
+		mu.Unlock()
+	}
+	for i := 0; i < 20; i++ {
 		code, body := k.post(authed(map[string]string{RedeemHeader: "wrong"}))
 		if code != http.StatusForbidden || body != secretOpens+"\n" {
 			t.Fatalf("attempt %d: %d %q", i, code, body)
 		}
 	}
-	// Blocked: even the right secret is answered 429, and nothing was opened.
-	if code, _ := k.post(authed(map[string]string{RedeemHeader: d.Secret})); code != http.StatusTooManyRequests {
-		t.Errorf("blocked: %d, want 429", code)
+	mu.Lock()
+	n := len(slept)
+	for _, d := range slept {
+		if d != time.Second {
+			t.Errorf("a wrong secret waited %v, want 1s", d)
+		}
 	}
-	if v := k.views(parent)["p1"]; v.State != "offered" {
-		t.Errorf("the place is %+v, want offered", v)
+	mu.Unlock()
+	if n != 20 {
+		t.Errorf("%d waits for 20 wrong secrets", n)
 	}
-	clock.advance(61 * time.Second)
+	// The right one opens its place at once: no wait, no block.
 	if code, _ := k.post(authed(map[string]string{RedeemHeader: d.Secret})); code != http.StatusOK {
-		t.Errorf("after the minute: %d, want 200", code)
+		t.Errorf("the right secret after 20 wrong: %d, want 200", code)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(slept) != 20 {
+		t.Errorf("the right secret waited (%d waits)", len(slept))
 	}
 }
 
