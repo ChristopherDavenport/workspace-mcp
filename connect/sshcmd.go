@@ -27,6 +27,16 @@ type SSHOptions struct {
 	// PassEnv are variables of the remote's that its tools' processes are
 	// given although they look like credentials (--pass-env).
 	PassEnv []string
+	// LanguageServers are the ecosystems whose language servers the remote's
+	// serve may start (--language-servers): names of the form [a-z0-9-]+, or
+	// "all". The remote starts them in its own place, and naming one is the
+	// consent to start it. The remote's program must serve language tools (this
+	// program's v0.0.12 and later do): one that does not is told in the dial's
+	// error. A checks file is not passed this way: it is the remote machine's own.
+	LanguageServers []string
+	// LanguageServersMax is the most language servers the remote runs at once
+	// (--language-servers-max); zero is its default.
+	LanguageServersMax int
 	// Env is added to the local ssh's environment, each NAME=value, for a
 	// ProxyCommand or a cloud profile. ssh otherwise gets HOME, PATH,
 	// SSH_AUTH_SOCK, USER and the locale, and nothing else of this

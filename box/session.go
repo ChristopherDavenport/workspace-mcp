@@ -7,12 +7,17 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
+	"github.com/ChristopherDavenport/workspace-mcp/language"
 )
 
 // errEnded is the error of a call on a place that was returned or abandoned.
@@ -30,11 +35,11 @@ var errMadeAlready = errors.New("this session's place is made already")
 // (pl). Its place is made by its make call and ended by return, abandon or
 // the session's end.
 type session struct {
-	srv *Server
-	l   *lazy
-	v   *view
-	pl  *place
-	cs  *checkState
+	srv    *Server
+	l      *lazy
+	v      *view
+	pl     *place
+	engine *check.Engine // the session's checks; nil when none is offered
 
 	// endMu serialises the ends of the place: return, abandon, and the
 	// session's settlement (end, and a make that settles its own place). Only
@@ -53,15 +58,32 @@ type session struct {
 	persist bool             // the place is persistent
 	remote  *connect.Remote  // the place's offering, while it is attached
 	stmt    *workspace.Place // the place statement, once read
+
+	languageMissing bool // the place's program serves no language tools, though they are configured
+
+	peers   *book             // the handles of the derived places this session's place has
+	adopted int               // the derived places this session adopted when it took its place over
+	renamed []string          // the adopted handles that were renumbered
+	orphans int               // the derived places dropped when this session took its place over
+	issued  map[string]string // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
+	child   *child            // the derived place this session opened, when it did
+	goneErr error             // why every tool is refused: the place is over (dropped, or its parent ended)
 }
 
 // newSession is a session with no place.
-func (s *Server) newSession() *session {
+func (s *Server) newSession() (*session, error) {
 	l := s.rel.lazy()
 	v := newView()
-	sess := &session{srv: s, l: l, v: v, pl: newPlace(l, v), cs: newCheckState()}
+	sess := &session{srv: s, l: l, v: v, pl: newPlace(l, v)}
+	if s.checks != nil {
+		var err error
+		if sess.engine, err = sess.newEngine(); err != nil {
+			return nil, err
+		}
+	}
 	l.guard = sess.guardWrite
-	return sess
+	l.unavailable = sess.unavailableTool
+	return sess, nil
 }
 
 // makePlace is the make tool: the server's request with the mode and
@@ -76,6 +98,12 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 		return failed(err, nil)
 	}
 	defer s.srv.ends.Done()
+	if a.Secret != "" {
+		if a.Mode != "" || a.Persistent {
+			return failed(errors.New("a secret opens a derived place, which takes no mode or persistence"), nil)
+		}
+		return s.openDerived(ctx, a.Secret)
+	}
 	o := s.srv.o
 	mode := a.Mode
 	if mode == "" {
@@ -166,6 +194,9 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 		s.srv.record(err)
 		return failed(errors.New("the session ended while its place was made, so the place was settled"), nil)
 	}
+	if found {
+		s.reclaimOrphans(ctx, made)
+	}
 	// The place is made and attached, so the answer is success. A statement
 	// that cannot be read now is not cached: the place resource reads it again.
 	st, err := s.statement(ctx)
@@ -197,10 +228,14 @@ func (s *session) start(ctx context.Context, m workspace.Made) (*connect.Remote,
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's offering: %w", err)
 	}
-	if err := sameListing(s.srv.rel, r); err != nil {
+	missing, err := sameListing(s.srv.rel, r, len(s.srv.o.Language.Servers) > 0)
+	if err != nil {
 		r.Close()
 		return nil, err
 	}
+	s.mu.Lock()
+	s.languageMissing = missing
+	s.mu.Unlock()
 	if err := s.pl.attach(r); err != nil {
 		r.Close()
 		return nil, err
@@ -211,29 +246,43 @@ func (s *session) start(ctx context.Context, m workspace.Made) (*connect.Remote,
 // sameListing says whether the place's offering x serves the sets and tools
 // the relay relays: the same sets in order, and the same tools in order, each
 // with the same definition and claims. It names the first difference.
-func sameListing(rel *relay, x *connect.Remote) error {
-	if sets := x.Sets(); !slices.Equal(sets, rel.sets) {
-		return fmt.Errorf("the place's offering serves the sets %v, not the %v this server relays", sets, rel.sets)
+//
+// With tolerant set (language servers are configured), a place whose program
+// serves no language set at all (an older program) is not an error: the
+// listing is compared without that set, and missing says the language tools
+// cannot be served from this place. A language set that is there must be the
+// same as the relay's.
+func sameListing(rel *relay, x *connect.Remote, tolerant bool) (missing bool, err error) {
+	wantSets, wantTools := rel.sets, rel.tools
+	sets := x.Sets()
+	if tolerant && !slices.ContainsFunc(sets, func(s handshake.SetID) bool { return s.ID == language.ID }) &&
+		slices.ContainsFunc(wantSets, func(s handshake.SetID) bool { return s.ID == language.ID }) {
+		missing = true
+		wantSets = slices.DeleteFunc(slices.Clone(wantSets), func(s handshake.SetID) bool { return s.ID == language.ID })
+		wantTools = slices.DeleteFunc(slices.Clone(wantTools), func(t bind.Tool) bool { return t.Set == language.ID })
+	}
+	if !slices.Equal(sets, wantSets) {
+		return false, fmt.Errorf("the place's offering serves the sets %v, not the %v this server relays", sets, wantSets)
 	}
 	got, err := x.Tools(context.Background())
 	if err != nil {
-		return err
+		return false, err
 	}
-	if len(got) != len(rel.tools) {
-		return fmt.Errorf("the place's offering lists %d tools, not the %d this server relays", len(got), len(rel.tools))
+	if len(got) != len(wantTools) {
+		return false, fmt.Errorf("the place's offering lists %d tools, not the %d this server relays", len(got), len(wantTools))
 	}
 	for i := range got {
-		g, w := got[i], rel.tools[i]
+		g, w := got[i], wantTools[i]
 		if g.Name() != w.Name() {
-			return fmt.Errorf("the place's offering lists the tool %q where this server relays %q", g.Name(), w.Name())
+			return false, fmt.Errorf("the place's offering lists the tool %q where this server relays %q", g.Name(), w.Name())
 		}
 		a, errA := readOf(g)
 		b, errB := readOf(w)
 		if errA != nil || errB != nil || !reflect.DeepEqual(a, b) {
-			return fmt.Errorf("the place's offering's tool %q is not the one this server relays (its definition or claims differ)", g.Name())
+			return false, fmt.Errorf("the place's offering's tool %q is not the one this server relays (its definition or claims differ)", g.Name())
 		}
 	}
-	return nil
+	return missing, nil
 }
 
 // readOf is a tool as its JSON reads, with object keys in no order, so that
@@ -255,6 +304,10 @@ func readOf(t connect.Tool) (any, error) {
 	delete(m, "Resumes")
 	return m, nil
 }
+
+// maxPlaceNotes is the most notes taken from the place's own program for the
+// statement.
+const maxPlaceNotes = 16
 
 // statement is the place statement the offering serves: nil before the place
 // is made, so the read says it is not made yet; the made part with what the
@@ -284,10 +337,42 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 		return nil, err
 	}
 	st := m.Place.Made()
+	leftOut := 0
 	if observed != nil {
-		st = workspace.MergePlace(m.Place, *observed)
+		// What the place's own program says of itself is the place's own word. Its notes
+		// are made in its own statement (serve gives them as its made part), and the
+		// merge leaves out a made item of the other: so the box would drop them. They
+		// are kept as declared (a note is made or declared), which is what they are
+		// here, the place's program's own configuration; the box's made members still
+		// come from the maker alone.
+		o := *observed
+		o.Notes = slices.Clone(observed.Notes)
+		if len(o.Notes) > maxPlaceNotes {
+			// A program that serves more notes than a statement should carry has the
+			// rest left out, and the box says so in its own word.
+			leftOut = len(o.Notes) - maxPlaceNotes
+			o.Notes = o.Notes[:maxPlaceNotes]
+		}
+		for i := range o.Notes {
+			if o.Notes[i].Source == workspace.SourceMade {
+				o.Notes[i].Source = workspace.SourceDeclared
+			}
+		}
+		st = workspace.MergePlace(m.Place, o)
 	}
-	st.Notes = append(slices.Clone(st.Notes), s.srv.checkNotes()...)
+	if leftOut > 0 {
+		st.Notes = append(slices.Clone(st.Notes), workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("the place's program served %d more notes than the %d a statement carries; they were left out", leftOut, maxPlaceNotes)})
+	}
+	st.Notes = append(slices.Clone(st.Notes), s.checkNotes()...)
+	st.Notes = append(st.Notes, s.peerNotes()...)
+	s.mu.Lock()
+	missing := s.languageMissing
+	s.mu.Unlock()
+	if missing {
+		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: "language servers are configured but not offered: this place's program is older than the box and does not serve the language tools"})
+	} else if len(s.srv.o.Language.Servers) > 0 {
+		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: "language servers: a relayed tool's claim comes from the program inside the place, so a start refused there is enforced only by the container"})
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stmt == nil {
@@ -302,6 +387,8 @@ func (s *session) livePlace() (workspace.Made, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
+	case s.goneErr != nil:
+		return workspace.Made{}, s.goneErr
 	case !s.made:
 		return workspace.Made{}, errNoPlace
 	case s.ended:
@@ -314,6 +401,9 @@ func (s *session) livePlace() (workspace.Made, error) {
 func (s *session) madePlace() (workspace.Made, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.goneErr != nil {
+		return workspace.Made{}, s.goneErr
+	}
 	if !s.made {
 		return workspace.Made{}, errNoPlace
 	}
@@ -363,6 +453,18 @@ func (s *session) endWith(ctx context.Context, name string, end func(context.Con
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.srv.returnTimeout())
 	res, err := end(actx, m.ID)
 	cancel()
+	if s.child != nil {
+		s.childFinished(name, err)
+		err = s.peerErr(err)
+	}
+	var ends []DerivedEnd
+	if err == nil && s.child == nil {
+		kind := "returned"
+		if name == toolAbandon {
+			kind = "abandoned"
+		}
+		ends = s.parentEnded(kind, res)
+	}
 	if err == nil {
 		// A success clears the failed end of an earlier call: the place is ended,
 		// so the session's end has nothing left to settle.
@@ -376,7 +478,19 @@ func (s *session) endWith(ctx context.Context, name string, end func(context.Con
 		s.endName, s.endErr = name, err
 		s.mu.Unlock()
 	}
-	return s.shapeEnd(name, res, err)
+	out, oerr := s.shapeEnd(name, res, err, ends)
+	return s.cleanEnd(out, oerr)
+}
+
+// cleanEnd is the result of an end with the place ids of the session's derived
+// places taken out, in its text and in the partial result beside an error.
+func (s *session) cleanEnd(res agenttool.Result, err error) (agenttool.Result, error) {
+	res, err = s.cleanResult(res, err)
+	if f, ok := res.Details.(failure); ok && f.Partial != nil {
+		f.Partial = json.RawMessage(s.clean(string(f.Partial)))
+		res.Details = f
+	}
+	return res, err
 }
 
 // end is the session's end: the place is settled unless it was returned or
@@ -419,6 +533,9 @@ func (s *session) settle(m workspace.Made, persist bool) error {
 	if ended {
 		return nil
 	}
+	if s.child != nil {
+		return s.settleChild(m)
+	}
 	if r := s.detach(); r != nil {
 		r.Close()
 	}
@@ -431,11 +548,21 @@ func (s *session) settle(m workspace.Made, persist bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.srv.returnTimeout())
 	defer cancel()
-	if _, err := s.srv.o.Maker.Return(ctx, m.ID); err != nil {
+	// A parent that holds derived places whose work would be lost is not ended by a
+	// transport that closed: no call said to drop them. The place is left for the sweep as
+	// a failed end is, and the handles and states are told to whoever closes the server.
+	if left := s.peersLeft(ctx); len(left) > 0 {
+		s.srv.leave(s, m, left)
+		return fmt.Errorf("the place %s was left, not returned: it holds derived places that would be lost (%s); it is kept for %s and then ended with them dropped, or the next sweep settles it", m.ID, strings.Join(left, ", "), s.srv.o.Peers.leftAge())
+	}
+	ret, err := s.srv.o.Maker.Return(ctx, m.ID)
+	if err != nil {
 		return fmt.Errorf("the session's place %s was not returned: %w", m.ID, err)
 	}
 	s.mu.Lock()
 	s.ended = true
 	s.mu.Unlock()
+	// The place's derived places end with it.
+	s.parentEnded("returned", ret)
 	return nil
 }

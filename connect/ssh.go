@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -70,6 +71,17 @@ func (d *sshDialer) check() error {
 			return err
 		}
 	}
+	for _, name := range d.o.LanguageServers {
+		if !languageName(name) {
+			return fmt.Errorf("language server %q is not an ecosystem name ([a-z0-9-]+ or all)", name)
+		}
+	}
+	if d.o.LanguageServersMax < 0 {
+		return fmt.Errorf("language servers max %d is negative", d.o.LanguageServersMax)
+	}
+	if d.o.LanguageServersMax > 0 && len(d.o.LanguageServers) == 0 {
+		return errors.New("language servers max is set but no language server is")
+	}
 	for _, e := range d.o.Env {
 		if name, _, ok := strings.Cut(e, "="); !ok || name == "" {
 			// The entry's value is not repeated: it may be a secret.
@@ -102,6 +114,24 @@ func (d *sshDialer) dial(ctx context.Context) (sdk.Transport, error) {
 	return d.serve(ctx, c)
 }
 
+// languageName says whether name is an ecosystem name of the form the remote's
+// --language-servers takes, or all.
+func languageName(name string) bool {
+	if name == "" || len(name) > 32 {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// languageUnsupported is the serve script's exit status for a remote program
+// whose serve has no --language-servers flag.
+const languageUnsupported = 67
+
 // readyLine is what the serve script says just before it becomes the server.
 const readyLine = "ws-ready"
 
@@ -123,6 +153,12 @@ func (d *sshDialer) serveScript(c *sshChosen) (string, error) {
 	for _, name := range d.o.PassEnv {
 		words += " " + q.quote("variable name", "--pass-env="+name)
 	}
+	if len(d.o.LanguageServers) > 0 {
+		words += " " + q.quote("language servers", "--language-servers="+strings.Join(d.o.LanguageServers, ","))
+		if d.o.LanguageServersMax > 0 {
+			words += " " + q.quote("language servers max", "--language-servers-max="+strconv.Itoa(d.o.LanguageServersMax))
+		}
+	}
 	s := []string{
 		"set -f",
 		"p=" + q.quote("program", c.program),
@@ -135,6 +171,15 @@ func (d *sshDialer) serveScript(c *sshChosen) (string, error) {
 		// that of a program that is gone, so the next probe copies it again.
 		s = append(s, "s=$("+c.hasher+` < "$p")`,
 			`[ "${s%% *}" = `+q.quote("checksum", c.sum)+` ] || { echo "$p: the cached copy has changed" >&2; exit 127; }`)
+	}
+	if len(d.o.LanguageServers) > 0 {
+		// A program too old to know the flag is found out before anything runs: its
+		// serve -h, which prints the flags and serves nothing, does not name it.
+		probe := `"$p"`
+		for _, w := range d.p.Prefix {
+			probe += " " + q.quote("prefix word", w)
+		}
+		s = append(s, `case "$(`+probe+` serve -h 2>&1 </dev/null)" in *language-servers*) ;; *) echo "$p: this program does not serve language tools (its serve has no --language-servers flag)" >&2; exit `+strconv.Itoa(languageUnsupported)+`;; esac`)
 	}
 	s = append(s,
 		"set --",
@@ -351,6 +396,8 @@ func (s *sshStream) ended() error {
 		return fmt.Errorf("%w: %w", errProgramGone, s.d.errorf(stderr, "the server's program could not be run: %w", exit))
 	case notADirectory:
 		return s.d.errorf(stderr, "there is no directory to serve: %w", exit)
+	case languageUnsupported:
+		return s.d.errorf(stderr, "the remote program does not serve language tools: %w", exit)
 	}
 	return s.d.failure("the server ended before it answered", exit, stderr)
 }

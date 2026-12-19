@@ -58,7 +58,8 @@ until it is switched to this one.
   model about work that runs as a task (the background tool's results).
 - `toolset`: what a set of tools is, apart from any harness: `Env` (what
   a set is built for), `Set` and `Builder`, and `Standard`, the standard
-  set (`StandardID`, `StandardVersion`). It imports `tools` only, and
+  set (`StandardID`, `StandardVersion`). A `Set` may carry a `Close`, which the
+  executor that built it calls once at its own close. It imports `tools` only, and
   `tools` never imports it.
 - `language`: the language server tools, machine 3 of agentworkspace's
   `docs/proposals/behaviours.md`, over agentecosystem's `lsp.Manager`: the set
@@ -111,6 +112,14 @@ until it is switched to this one.
   `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool
   tools whose calls go through the executor (`executor.go`, `set.go`). Only
   this module may import it.
+- `check`: machine 1 of agentworkspace's `docs/proposals/behaviours.md`: the
+  engine of the checks and their three tools (`check`, `check_status`,
+  `check_output`, the set `workspace-mcp/check`), over a `Source` that runs a
+  plan and names the tree. The box's source is the maker; serve's is `InPlace`
+  (`inplace.go`), which runs the plan's commands through the workspace and
+  refuses what only a made place can honour (`ValidateInPlace`). Every result says
+  whether it is definitive, and none holds a host path (output files are read
+  through an `os.Root`, never following a link). It imports `tools` and `toolset`.
 - `box`: a made place as one MCP server (`docs/plans/box-offering.md`), with
   the units it offers beside the place (`Options.Units`, an interface, so
   that `box` imports no docker code and not `unit`). Its checks (`checks.go`,
@@ -120,6 +129,16 @@ until it is switched to this one.
   write guard matches with agentworkspace's `RestorePattern` and asks an
   optional `PinReader` which files the person has. No result may hold a host path: a run's output files are
   read through an `os.Root` on its directory, never following a link.
+  The box relays `workspace-mcp/language` from the place when `Options.Language`
+  names servers: the place's own program runs them (`serve --language-servers`),
+  and a place whose program lacks the set is tolerated by `sameListing`, with the
+  language tools refused by name (`guardLanguage`).
+  A peer's place (`peers.go`, machine 2): `derive` and `drop` in the place set and
+  `bring` and `derived` in the peer set, over the maker's `Deriver`, `PeerPlaces` and
+  `Bringer`. The server holds the redeem secrets (as hashes) and the children of every
+  session (`peerRegistry`), because one process holds a parent and its children. The
+  parent's session knows a child by its handle alone: every result of the parent's session
+  has the children's place ids taken out (`clean`), and no secret is in any result.
 - `unit`: MCP servers in containers of their own (a box's units): a `Set` of
   `Unit`s over `container.Starter`, offered with `workspace.Offer` and
   agentredact's `secrets` filter, with each unit's place statement and the

@@ -522,3 +522,68 @@ func TestServeObservedStatementIsRead(t *testing.T) {
 		t.Errorf("no ecosystem in the statement for a go.mod: %+v", p)
 	}
 }
+
+// TestBoxConfigLanguageServers: the config's language servers are checked and
+// resolved, reach the box's options, and are passed to the place's own program,
+// which runs them in the place.
+func TestBoxConfigLanguageServers(t *testing.T) {
+	cfg, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","language_servers":["rust","go","go"],"language_servers_max":2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.LanguageServers, []string{"go", "rust"}) || cfg.LanguageServersMax != 2 {
+		t.Errorf("language servers %v, max %d", cfg.LanguageServers, cfg.LanguageServersMax)
+	}
+	all, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","language_servers":["all"]}`))
+	if err != nil || len(all.LanguageServers) < 4 {
+		t.Errorf("all: %v, %v", all.LanguageServers, err)
+	}
+	for _, body := range []string{
+		`{"image":"i","language_servers":["cobol"]}`,
+		`{"image":"i","language_servers":["go"],"language_servers_max":-1}`,
+	} {
+		if _, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", body)); err == nil {
+			t.Errorf("%s was accepted", body)
+		}
+	}
+	o := Options{}.boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t))
+	if !slices.Equal(o.Language.Servers, []string{"go", "rust"}) || o.Language.Max != 2 {
+		t.Errorf("box language options %+v", o.Language)
+	}
+	// The flags and the set are the box's to add from Language (box.NewServer); the
+	// command's argv is the program's own words.
+	argv := o.Offer(workspace.Made{Descriptor: workspace.Descriptor{Root: "/work/repo"}})
+	line := strings.Join(argv, " ")
+	if !strings.Contains(line, "serve --dir /work/repo") || strings.Contains(line, "--language-servers") {
+		t.Errorf("the place's program is run as %q", line)
+	}
+	// With none configured the place's program is not told of language servers.
+	plain := Options{}.boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t))
+	if l := strings.Join(plain.Offer(workspace.Made{Descriptor: workspace.Descriptor{Root: "/work/repo"}}), " "); strings.Contains(l, "language") || len(plain.Language.Servers) != 0 {
+		t.Errorf("without language servers: %q, %+v", l, plain.Language)
+	}
+}
+
+func TestBoxConfigPeers(t *testing.T) {
+	cfg, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","peers_max":3}`))
+	if err != nil || cfg.PeersMax != 3 {
+		t.Fatalf("%+v, %v", cfg, err)
+	}
+	if o := (Options{}).boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); o.Peers.Max != 3 {
+		t.Errorf("the box's peers: %+v", o.Peers)
+	}
+	if _, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","peers_max":-1}`)); err == nil {
+		t.Error("a negative peers_max was accepted")
+	}
+	// The docker maker keeps peers' places: the peer tools are offered by it.
+	var m any = testMaker(t)
+	if _, ok := m.(workspace.PeerPlaces); !ok {
+		t.Error("the docker maker is not a PeerPlaces")
+	}
+	if _, ok := m.(workspace.Deriver); !ok {
+		t.Error("the docker maker is not a Deriver")
+	}
+	if _, ok := m.(workspace.Bringer); !ok {
+		t.Error("the docker maker is not a Bringer")
+	}
+}

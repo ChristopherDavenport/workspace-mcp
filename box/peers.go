@@ -1,0 +1,1383 @@
+package box
+
+// Machine 2, a peer's place (agentworkspace's docs/proposals/behaviours.md): a
+// parent's session derives a place for a peer; the peer's own session opens it with
+// a redeem secret; its work reaches the parent only when the parent brings it.
+//
+// The parent holds a handle and nothing else of the child: never its place id, and no
+// tool takes a handle and returns a file. The secret goes to the harness alone, once,
+// and is kept as a SHA-256 hash that maps to the child. One server process holds the
+// parent and its children, so a secret is redeemed at the server that made it.
+//
+// derive and drop are harness tools (the place set, which a harness hides from its
+// model beside make and return). bring and derived are the model's (the peer set).
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ChristopherDavenport/agenttool"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/workspace-mcp/toolset"
+)
+
+// PeerSetID and PeerSetVersion identify the peer set: bring and derived, offered to
+// the model when the maker keeps a peer's places.
+const (
+	PeerSetID      = "workspace-mcp/peer"
+	PeerSetVersion = "1"
+)
+
+const (
+	toolDerive  = "derive"
+	toolDrop    = "drop"
+	toolBring   = "bring"
+	toolDerived = "derived"
+)
+
+// The defaults of Peers.
+const (
+	defaultPeersMax      = 4
+	defaultOfferedMaxAge = 10 * time.Minute
+	// maxEnded bounds the handles of a parent that are over and still told of.
+	maxEnded = 32
+)
+
+// Peers are the bounds of a parent's derived places.
+type Peers struct {
+	// Max is how many derived places a parent holds at once (offered, working or
+	// resting); zero is 4.
+	Max int
+	// OfferedMaxAge is how long a derived place waits to be opened before it is
+	// dropped; zero is ten minutes.
+	OfferedMaxAge time.Duration
+	// LeftMaxAge is how long a non-persistent parent place left at its session's close
+	// with live peers is kept before the server ends it with its peers dropped; zero is
+	// an hour. A persistent place is unaffected: its next session adopts the peers.
+	LeftMaxAge time.Duration
+	// Now is the clock the bound is read on; nil is time.Now, with a timer that drops
+	// an unopened place when it passes. A test gives its own, and nothing drops by itself.
+	Now func() time.Time
+}
+
+func (p Peers) max() int {
+	if p.Max > 0 {
+		return p.Max
+	}
+	return defaultPeersMax
+}
+
+func (p Peers) age() time.Duration {
+	if p.OfferedMaxAge > 0 {
+		return p.OfferedMaxAge
+	}
+	return defaultOfferedMaxAge
+}
+
+func (p Peers) leftAge() time.Duration {
+	if p.LeftMaxAge > 0 {
+		return p.LeftMaxAge
+	}
+	return time.Hour
+}
+
+func (p Peers) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// The states a handle is in, as the parent is told.
+const (
+	peerOffered = "offered"
+	peerWorking = "working"
+	peerResting = "resting"
+	peerHeld    = "held"
+	peerBrought = "brought"
+	peerGone    = "gone"
+	secretOpens = "this secret opens nothing"
+)
+
+// peerMaker is what a maker needs to keep a peer's places.
+type peerMaker struct {
+	derive workspace.Deriver
+	places workspace.PeerPlaces
+	bring  workspace.BringerAs
+	namer  workspace.TreeNamer // optional
+}
+
+func newPeerMaker(m workspace.Maker) (peerMaker, bool) {
+	d, okD := m.(workspace.Deriver)
+	p, okP := m.(workspace.PeerPlaces)
+	b, okB := m.(workspace.BringerAs)
+	if !okD || !okP || !okB {
+		return peerMaker{}, false
+	}
+	n, _ := m.(workspace.TreeNamer)
+	return peerMaker{derive: d, places: p, bring: b, namer: n}, true
+}
+
+// child is one derived place, as the server knows it. Its place id is never in a
+// result the parent's session sees.
+type child struct {
+	reg    *peerRegistry // the server's: set once
+	parent *session      // the session whose place this is derived from; a session that takes the place over adopts it (under reg.mu)
+	handle string
+	id     string
+	made   workspace.Made // as Derive made it: the statement of its first opening
+	hash   [sha256.Size]byte
+
+	// The rest is under peerRegistry.mu.
+	state     string // offered, working, resting, held, brought or gone
+	reason    string // how a gone place ended
+	opened    bool   // a session opened it once
+	holder    *session
+	derivedAt time.Time
+	timer     *time.Timer
+	hasSecret bool
+}
+
+// peerRegistry is the server's: the secrets, by hash, and the children.
+type peerRegistry struct {
+	left    []*leftPlace // the non-persistent parents left with live peers
+	mu      sync.Mutex
+	secrets map[[sha256.Size]byte]*child
+	all     map[*child]struct{}
+}
+
+func newPeerRegistry() *peerRegistry {
+	return &peerRegistry{secrets: map[[sha256.Size]byte]*child{}, all: map[*child]struct{}{}}
+}
+
+// forget takes the child's secret out; the caller holds r.mu.
+func (r *peerRegistry) forget(c *child) {
+	if c.hasSecret {
+		delete(r.secrets, c.hash)
+		c.hasSecret = false
+	}
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+}
+
+// parentOf is the session that holds the child's parent place now.
+func (r *peerRegistry) parentOf(c *child) *session {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return c.parent
+}
+
+// move sets the child's state to to, only from one of from and never out of gone; the
+// caller holds r.mu. It says whether it did.
+func (r *peerRegistry) move(c *child, to string, from ...string) bool {
+	if c.state == peerGone || !slices.Contains(from, c.state) {
+		return false
+	}
+	c.state = to
+	return true
+}
+
+// transition is move under the lock.
+func (r *peerRegistry) transition(c *child, to string, from ...string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.move(c, to, from...)
+}
+
+// maxDerives is the most places a parent's session derives in all, ended ones included.
+const maxDerives = 256
+
+// book is a parent session's record of its handles.
+type book struct {
+	next     int
+	children map[string]*child
+	order    []string
+	ended    []string // the handles of gone children, oldest first
+}
+
+func (s *session) book() *book {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peers == nil {
+		s.peers = &book{children: map[string]*child{}}
+	}
+	return s.peers
+}
+
+// peerErr is an error of a peer's place as the model is told it: the place ids and
+// the parent's are not in it.
+func (s *session) peerErr(err error) error {
+	var pe *workspace.ParentEndedError
+	switch {
+	case errors.As(err, &pe):
+		return fmt.Errorf("the parent place ended (%s), so this place is over", pe.Kind)
+	case errors.Is(err, workspace.ErrPlaceGone):
+		return errors.New("this place is over")
+	}
+	return err
+}
+
+// clean takes the place ids of the session's children out of text, so that nothing
+// a maker said names one.
+func (s *session) clean(text string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Every id the session was ever issued, whether its handle is still in the book or
+	// not: what a maker says of a place that ended long ago names it too.
+	for id, handle := range s.issued {
+		text = strings.ReplaceAll(text, id, handle)
+	}
+	return text
+}
+
+// cleanErr is err with the children's place ids taken out of its text.
+func (s *session) cleanErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if t := s.clean(err.Error()); t != err.Error() {
+		return &cleanedError{msg: t, err: err}
+	}
+	return err
+}
+
+// cleanedError says the cleaned text and unwraps to the error it was made of, so that
+// errors.Is and errors.As still find what a caller asks of it; only Error() is cleaned.
+type cleanedError struct {
+	msg string
+	err error
+}
+
+func (e *cleanedError) Error() string { return e.msg }
+func (e *cleanedError) Unwrap() error { return e.err }
+
+// cleanResult is res with the children's place ids taken out of its text.
+func (s *session) cleanResult(res agenttool.Result, err error) (agenttool.Result, error) {
+	res.Output.Text = s.clean(res.Output.Text)
+	return res, s.cleanErr(err)
+}
+
+// --- derive and drop: the harness's ---
+
+// DeriveResult is what derive answers: the harness's, with the redeem secret, which
+// appears nowhere else.
+type DeriveResult struct {
+	// Handle is short and public: it means something only inside the parent's session.
+	Handle string `json:"handle"`
+	// Secret opens the derived place from a new session of this server, once at a time
+	// (make with it), and again after that session ended unreturned.
+	Secret string `json:"secret"`
+	// Tree names the tree the place was taken from.
+	Tree []workspace.RepoTree `json:"tree,omitempty"`
+	// OfferedFor is how long the place waits to be opened.
+	OfferedFor string `json:"offered_for"`
+}
+
+type deriveArgs struct {
+	Stamp string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+}
+
+type dropArgs struct {
+	Handle string `json:"handle" desc:"The derived place's handle, from derive"`
+	Stamp  string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+}
+
+func (s *session) deriveTool() agenttool.Tool {
+	return tool(toolDerive,
+		"Derive a place for a peer from this session's place as it stands: a copy that the peer works in, whose work reaches this place only when it is brought. It answers a handle, the redeem secret (which goes to the peer's harness alone: it opens the derived place from a new session of this server with make, once at a time) and the tree the copy was taken from. A derived place derives nothing, and is never wider than this one.",
+		func(ctx context.Context, _ deriveArgs) (agenttool.Result, error) {
+			return s.cleanResult(s.derive(ctx))
+		},
+		func(deriveArgs) agenttool.Facts {
+			f := s.claim(noArgs{})
+			return append1(f, subject("peer:derive"))
+		})
+}
+
+func (s *session) dropTool() agenttool.Tool {
+	return tool(toolDrop,
+		"Drop a derived place by its handle, in whatever state it is: a working peer is stopped (its next call is refused, saying this place's parent dropped it), a held place's heads are dropped. It answers what was ended.",
+		func(ctx context.Context, a dropArgs) (agenttool.Result, error) {
+			return s.cleanResult(s.drop(ctx, a.Handle))
+		},
+		func(a dropArgs) agenttool.Facts {
+			f := s.claim(noArgs{})
+			return append1(f, subject("peer:drop:"+oneToken(a.Handle)))
+		})
+}
+
+// append1 adds a subject to a claim: the claim is never empty, before a place is made
+// as after, and the call itself says why it cannot run.
+func append1(f agenttool.Facts, c agenttool.FactCall) agenttool.Facts {
+	f.Calls = append(slices.Clone(f.Calls), c)
+	return f
+}
+
+// oneToken is a handle as it goes into a subject: letters and digits, at most 16.
+func oneToken(h string) string {
+	var b strings.Builder
+	for _, r := range h {
+		if b.Len() >= 16 {
+			break
+		}
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "none"
+	}
+	return b.String()
+}
+
+// peers is the maker's peer interfaces, or the refusal that says it keeps none.
+func (s *session) peerMaker() (peerMaker, error) {
+	pm, ok := newPeerMaker(s.srv.o.Maker)
+	if !ok {
+		return peerMaker{}, errors.New("this server's maker keeps no peers' places: derive is not available")
+	}
+	return pm, nil
+}
+
+// derive makes a derived place of the session's place.
+func (s *session) derive(ctx context.Context) (agenttool.Result, error) {
+	pm, err := s.peerMaker()
+	if err != nil {
+		return failed(err, nil)
+	}
+	m, err := s.livePlace()
+	if err != nil {
+		return failed(err, nil)
+	}
+	if s.child != nil {
+		return failed(errors.New("a derived place derives nothing"), nil)
+	}
+	reg := s.srv.peerReg
+	s.srv.expireOffered(ctx)
+	b := s.book()
+	// A slot is taken before the maker is asked, so two derives at once do not pass the cap.
+	reg.mu.Lock()
+	if b.next >= maxDerives {
+		reg.mu.Unlock()
+		return failed(fmt.Errorf("this session has derived %d places, the most it may in all: end the session and make another", maxDerives), nil)
+	}
+	// A place holds a slot until it is over or brought: an offered, a working, a resting
+	// and a held one (whose work waits for bring or drop).
+	var holding []string
+	for _, h := range b.order {
+		if c := b.children[h]; c != nil && (c.state == peerOffered || c.state == peerWorking || c.state == peerResting || c.state == peerHeld) {
+			holding = append(holding, h+" "+c.state)
+		}
+	}
+	if len(holding) >= s.srv.o.Peers.max() {
+		reg.mu.Unlock()
+		return failed(fmt.Errorf("this place already holds %d derived places, the most it may (%s): bring a held one, or drop one", len(holding), strings.Join(holding, ", ")), nil)
+	}
+	b.next++
+	handle := "p" + strconv.Itoa(b.next)
+	c := &child{reg: reg, parent: s, handle: handle, state: peerOffered, derivedAt: s.srv.o.Peers.now()}
+	b.children[handle] = c
+	b.order = append(b.order, handle)
+	reg.all[c] = struct{}{}
+	reg.mu.Unlock()
+	giveUp := func() {
+		reg.mu.Lock()
+		delete(b.children, handle)
+		b.order = slices.DeleteFunc(b.order, func(h string) bool { return h == handle })
+		delete(reg.all, c)
+		reg.mu.Unlock()
+	}
+
+	var tree []workspace.RepoTree
+	if pm.namer != nil {
+		if t, err := pm.namer.Tree(ctx, m.ID); err == nil {
+			tree = t
+		}
+	}
+	made, err := pm.derive.Derive(ctx, m.ID, workspace.DeriveRequest{})
+	if err != nil {
+		giveUp()
+		return failed(s.deriveErr(err), nil)
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		giveUp()
+		_, _ = pm.places.Drop(context.WithoutCancel(ctx), made.ID)
+		return failed(errors.New("derive could not make a secret"), nil)
+	}
+	secret := base64.RawURLEncoding.EncodeToString(raw[:])
+	s.mu.Lock()
+	if s.issued == nil {
+		s.issued = map[string]string{}
+	}
+	s.issued[made.ID] = handle
+	s.mu.Unlock()
+	reg.mu.Lock()
+	c.id, c.made = made.ID, made
+	c.hash = sha256.Sum256([]byte(secret))
+	reg.secrets[c.hash] = c
+	c.hasSecret = true
+	if s.srv.o.Peers.Now == nil {
+		c.timer = time.AfterFunc(s.srv.o.Peers.age(), func() { s.srv.expireChild(c) })
+	}
+	reg.mu.Unlock()
+	return done(DeriveResult{Handle: handle, Secret: secret, Tree: tree, OfferedFor: s.srv.o.Peers.age().String()}, nil)
+}
+
+// deriveErr is a derive's error in the model's and the harness's terms.
+func (s *session) deriveErr(err error) error {
+	switch {
+	case errors.Is(err, workspace.ErrDerivedDerives):
+		return errors.New("a derived place derives nothing")
+	case errors.Is(err, workspace.ErrTooManyPlaces):
+		return errors.New("the maker holds as many places as it may: end one, and derive again")
+	case errors.Is(err, workspace.ErrWider):
+		return errors.New("the derived place may not be wider than this one")
+	case errors.Is(err, workspace.ErrNotDerivable):
+		return errors.New("this place cannot be derived from (it is in mode rw, itself derived, not running, or made before pins were kept)")
+	}
+	return s.cleanErr(err)
+}
+
+// DropResult is what drop answers.
+type DropResult struct {
+	Handle string `json:"handle"`
+	// Was is the state the place was in.
+	Was string `json:"was"`
+	// Heads are the heads that were held and are dropped.
+	Heads []HeadRepo `json:"heads,omitempty"`
+}
+
+// drop ends the derived place with the handle.
+func (s *session) drop(ctx context.Context, handle string) (agenttool.Result, error) {
+	pm, err := s.peerMaker()
+	if err != nil {
+		return failed(err, nil)
+	}
+	if _, err := s.livePlace(); err != nil {
+		return failed(err, nil)
+	}
+	c, err := s.childOf(handle)
+	if err != nil {
+		return failed(err, nil)
+	}
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	state, holder := c.state, c.holder
+	if state == peerGone {
+		reg.mu.Unlock()
+		return failed(fmt.Errorf("%s is gone already (%s)", handle, c.reason), nil)
+	}
+	reg.mu.Unlock()
+	// The peer's session is cut off first, so that nothing holds the place.
+	if holder != nil {
+		holder.markGone(errors.New("this place was dropped by its parent"))
+	}
+	dropped, err := pm.places.Drop(ctx, c.id)
+	if err != nil && !errors.Is(err, workspace.ErrPlaceGone) {
+		return failed(s.cleanErr(err), nil)
+	}
+	s.endChild(c, "dropped")
+	res := DropResult{Handle: handle, Was: state, Heads: headRepos(dropped.Held)}
+	if res.Was == peerWorking && !c.openedOnce() {
+		res.Was = peerOffered
+	}
+	return done(res, nil)
+}
+
+// openedOnce says whether a session ever opened the child.
+func (c *child) openedOnce() bool {
+	c.reg.mu.Lock()
+	defer c.reg.mu.Unlock()
+	return c.opened
+}
+
+// childOf is the child with the handle in this session's book, or the refusal.
+func (s *session) childOf(handle string) (*child, error) {
+	b := s.book()
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	c, ok := b.children[handle]
+	if !ok {
+		return nil, fmt.Errorf("there is no derived place with the handle %q in this session", oneToken(handle))
+	}
+	return c, nil
+}
+
+// endChild records that the child is gone, forgets its secret and leaves its
+// handle among the ended ones, which are bounded.
+func (s *session) endChild(c *child, reason string) {
+	reg := s.srv.peerReg
+	b := s.book()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if c.state != peerGone {
+		c.state, c.reason = peerGone, reason
+		b.ended = append(b.ended, c.handle)
+	}
+	reg.forget(c)
+	c.holder = nil
+	for len(b.ended) > maxEnded {
+		old := b.ended[0]
+		b.ended = b.ended[1:]
+		if oc := b.children[old]; oc != nil {
+			delete(reg.all, oc)
+		}
+		delete(b.children, old)
+		b.order = slices.DeleteFunc(b.order, func(h string) bool { return h == old })
+	}
+}
+
+// expireOffered drops every derived place that was not opened within its bound.
+func (r *Server) expireOffered(ctx context.Context) {
+	r.endLeft(ctx)
+	reg := r.peerReg
+	now := r.o.Peers.now()
+	var late []*child
+	reg.mu.Lock()
+	for c := range reg.all {
+		if c.state == peerOffered && !c.opened && c.id != "" && now.Sub(c.derivedAt) >= r.o.Peers.age() {
+			late = append(late, c)
+		}
+	}
+	reg.mu.Unlock()
+	for _, c := range late {
+		r.expireChild(c)
+	}
+}
+
+// expireChild drops the child if it is still unopened.
+func (r *Server) expireChild(c *child) {
+	reg := r.peerReg
+	reg.mu.Lock()
+	if c.state != peerOffered || c.opened || c.id == "" {
+		reg.mu.Unlock()
+		return
+	}
+	reg.forget(c)
+	id := c.id
+	reg.mu.Unlock()
+	if pm, ok := newPeerMaker(r.o.Maker); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), r.returnTimeout())
+		_, _ = pm.places.Drop(ctx, id)
+		cancel()
+	}
+	c.reg.parentOf(c).endChild(c, "expired: not opened in time")
+}
+
+// --- opening a derived place from a new session ---
+
+// openDerived is make with a redeem secret: the new session opens the derived place,
+// from offered or resting. It answers as make does. A secret that opens nothing is
+// refused in one sentence, whatever the reason.
+func (s *session) openDerived(ctx context.Context, secret string) (agenttool.Result, error) {
+	refuse := func() (agenttool.Result, error) { return failed(errors.New(secretOpens), nil) }
+	pm, ok := newPeerMaker(s.srv.o.Maker)
+	if !ok {
+		return refuse()
+	}
+	s.srv.expireOffered(ctx)
+	s.mu.Lock()
+	busy := s.making
+	s.making = true
+	s.mu.Unlock()
+	if busy {
+		return failed(errMadeAlready, nil)
+	}
+	unmake := func() {
+		s.mu.Lock()
+		s.making = false
+		s.mu.Unlock()
+	}
+	reg := s.srv.peerReg
+	sum := sha256.Sum256([]byte(secret))
+	reg.mu.Lock()
+	var c *child
+	for h, cand := range reg.secrets {
+		if subtle.ConstantTimeCompare(h[:], sum[:]) == 1 {
+			c = cand
+		}
+	}
+	// One session at a time per secret; only an offered or a resting place opens.
+	if c == nil || c.holder != nil || (c.state != peerOffered && c.state != peerResting) {
+		reg.mu.Unlock()
+		unmake()
+		return refuse()
+	}
+	c.holder = s
+	first := c.state == peerOffered
+	id := c.id
+	made := c.made
+	reg.mu.Unlock()
+	release := func(state string) {
+		reg.mu.Lock()
+		c.holder = nil
+		if state != "" {
+			c.state = state
+		}
+		reg.mu.Unlock()
+	}
+	if !first {
+		var err error
+		made, err = pm.places.Reopen(ctx, id)
+		if err != nil {
+			release("")
+			unmake()
+			var pe *workspace.ParentEndedError
+			if errors.As(err, &pe) {
+				s.parentDeadReason(c, pe.Kind)
+				return refuse()
+			}
+			if errors.Is(err, workspace.ErrPlaceGone) || errors.Is(err, workspace.ErrNotResting) {
+				return refuse()
+			}
+			return failed(fmt.Errorf("the derived place could not be opened again: %w", s.cleanErr(err)), nil)
+		}
+	}
+	remote, err := s.start(ctx, made)
+	if err != nil {
+		// The place is kept, resting, for another try.
+		_ = pm.places.Rest(context.WithoutCancel(ctx), id)
+		reg.mu.Lock()
+		reg.move(c, peerResting, peerOffered, peerWorking, peerResting)
+		c.holder = nil
+		reg.mu.Unlock()
+		unmake()
+		return failed(s.cleanErr(err), nil)
+	}
+	s.mu.Lock()
+	s.remote = remote
+	s.mu.Unlock()
+	// The place may have been ended while it was opened (the parent dropped it or ended,
+	// or it expired): then this session takes nothing, closes what it opened, and says why.
+	from := peerResting
+	if first {
+		from = peerOffered
+	}
+	reg.mu.Lock()
+	moved := reg.move(c, peerWorking, from)
+	if moved {
+		c.opened = true
+	}
+	why := c.reason
+	reg.mu.Unlock()
+	if gone := s.gone(); !moved || gone != nil {
+		if r := s.detach(); r != nil {
+			r.Close()
+		}
+		reg.mu.Lock()
+		c.holder = nil
+		reg.mu.Unlock()
+		unmake()
+		if gone != nil {
+			return failed(gone, nil)
+		}
+		return failed(fmt.Errorf("the derived place is over (%s)", why), nil)
+	}
+	s.mu.Lock()
+	s.made, s.m, s.child = true, made, c
+	late := s.closing
+	s.mu.Unlock()
+	if late {
+		s.endMu.Lock()
+		err := s.settle(made, false)
+		s.endMu.Unlock()
+		s.srv.record(err)
+		return failed(errors.New("the session ended while its place was opened"), nil)
+	}
+	st, err := s.statement(ctx)
+	if err != nil {
+		return done(map[string]any{"made": made, "found": !first}, nil)
+	}
+	return done(map[string]any{"made": made, "found": !first, "place": st}, nil)
+}
+
+// parentDeadReason records that a child's parent ended.
+func (s *session) parentDeadReason(c *child, kind string) {
+	c.reg.parentOf(c).endChild(c, "parent "+kind)
+}
+
+// markGone ends this session's use of its place: every tool is refused with err, and
+// the offering is closed.
+func (s *session) markGone(err error) {
+	s.mu.Lock()
+	if s.goneErr == nil {
+		s.goneErr = err
+	}
+	s.mu.Unlock()
+	if r := s.detach(); r != nil {
+		r.Close()
+	}
+}
+
+// gone is the refusal of a session whose place is over, or nil.
+func (s *session) gone() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.goneErr
+}
+
+// childFinished is called when the child's own return or abandon ended its place.
+func (s *session) childFinished(name string, err error) {
+	c := s.child
+	if c == nil {
+		return
+	}
+	reg := s.srv.peerReg
+	if err != nil {
+		var pe *workspace.ParentEndedError
+		if errors.As(err, &pe) {
+			s.markGone(fmt.Errorf("the parent place ended (%s), so this place is over", pe.Kind))
+			c.reg.parentOf(c).endChild(c, "parent "+pe.Kind)
+		}
+		return
+	}
+	if name == toolAbandon {
+		c.reg.parentOf(c).endChild(c, "abandoned")
+		return
+	}
+	// Held only from working: a place that was dropped or ended while it returned stays gone.
+	reg.mu.Lock()
+	if reg.move(c, peerHeld, peerWorking) {
+		c.holder = nil
+		reg.forget(c)
+	}
+	reg.mu.Unlock()
+}
+
+// settleChild is the end of a child's session whose place is not returned: the place
+// rests, and the secret opens it again.
+func (s *session) settleChild(m workspace.Made) error {
+	c := s.child
+	if r := s.detach(); r != nil {
+		r.Close()
+	}
+	reg := s.srv.peerReg
+	pm, ok := newPeerMaker(s.srv.o.Maker)
+	ctx, cancel := context.WithTimeout(context.Background(), s.srv.returnTimeout())
+	defer cancel()
+	if !ok {
+		return errors.New("the derived place was left: the maker keeps no peers' places")
+	}
+	if s.gone() != nil {
+		// The place is over: the parent dropped it, or ended.
+		reg.mu.Lock()
+		c.holder = nil
+		reg.mu.Unlock()
+		return nil
+	}
+	if err := pm.places.Rest(ctx, m.ID); err != nil {
+		var pe *workspace.ParentEndedError
+		if errors.As(err, &pe) {
+			c.reg.parentOf(c).endChild(c, "parent "+pe.Kind)
+			return nil
+		}
+		reg.mu.Lock()
+		c.holder = nil
+		reg.mu.Unlock()
+		return fmt.Errorf("the derived place was not put to rest: %w", err)
+	}
+	reg.mu.Lock()
+	reg.move(c, peerResting, peerWorking)
+	c.holder = nil
+	reg.mu.Unlock()
+	s.mu.Lock()
+	s.ended = true
+	s.mu.Unlock()
+	return nil
+}
+
+// --- the parent's end ---
+
+// peersBlockEnd refuses the end of a parent place that still holds a derived place
+// whose work would be lost: an offered, working or resting one (a peer's unreturned
+// work), or a held one that was not brought (the heads it holds). The refusal lists
+// each handle with its state and, for a held one, its heads, and says how to end the
+// place anyway (drop_peers). A brought or gone place never blocks.
+func (s *session) peersBlockEnd(ctx context.Context, name string, drop bool) error {
+	if drop || s.child != nil {
+		return nil
+	}
+	pm, ok := newPeerMaker(s.srv.o.Maker)
+	if !ok {
+		return nil
+	}
+	s.mu.Lock()
+	has := s.peers != nil && len(s.peers.children) > 0
+	s.mu.Unlock()
+	if !has {
+		return nil
+	}
+	m, err := s.livePlace()
+	if err != nil {
+		return nil
+	}
+	views, err := s.peerViews(ctx, pm, m)
+	if err != nil {
+		return nil
+	}
+	var lost []string
+	for _, v := range views {
+		switch v.State {
+		case peerOffered:
+			lost = append(lost, v.Handle+" is offered: it was never opened, and is dropped")
+		case peerWorking:
+			lost = append(lost, v.Handle+" is working: its peer's unreturned work is lost")
+		case peerResting:
+			lost = append(lost, v.Handle+" is resting: its peer's unreturned work is lost")
+		case peerHeld:
+			var heads []string
+			for _, r := range v.Heads {
+				for _, h := range r.Heads {
+					heads = append(heads, r.Repo+":"+h.Name+" "+short(h.OID))
+				}
+			}
+			lost = append(lost, v.Handle+" is held, not brought: its heads ("+strings.Join(heads, ", ")+") are dropped")
+		}
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	return s.cleanErr(fmt.Errorf("%s is not done: this place still holds derived places that would be lost: %s. Bring the held ones and wait for or drop the others, or call %s again with drop_peers set to drop them all. If this session closes with them live instead, the place is kept and their work is dropped with it after Peers.LeftMaxAge (an hour)", name, strings.Join(lost, "; "), name))
+}
+
+// short is an oid as the refusal shows it.
+func short(oid string) string {
+	if len(oid) > 12 {
+		return oid[:12]
+	}
+	return oid
+}
+
+// reclaimOrphans is what a session does with the derived places of a place it took over
+// (a persistent place found again). A child this server knows (its id is in the registry
+// and it is not gone: its secret is alive, or it is held or brought) is adopted: it moves
+// into this session's book with its handle, its id is added to what the session cleans, and
+// its session, if it works, goes on untouched. A child no registry entry knows was made by a
+// server that ended, its handle and secret died with it, and it would hold the maker's slots
+// for as long as the maker keeps it: it is dropped. The statement says how many of each.
+func (s *session) reclaimOrphans(ctx context.Context, m workspace.Made) {
+	pm, ok := newPeerMaker(s.srv.o.Maker)
+	if !ok {
+		return
+	}
+	list, err := pm.places.Derived(ctx, m.ID)
+	if err != nil {
+		return
+	}
+	reg := s.srv.peerReg
+	adopted, dropped := 0, 0
+	for _, d := range list {
+		if d.State == workspace.StateGone {
+			continue
+		}
+		s.mu.Lock()
+		_, mine := s.issued[d.ID]
+		s.mu.Unlock()
+		if mine {
+			continue
+		}
+		reg.mu.Lock()
+		var known *child
+		for c := range reg.all {
+			if c.id == d.ID && c.state != peerGone {
+				known = c
+			}
+		}
+		reg.mu.Unlock()
+		if known != nil {
+			s.adopt(known)
+			adopted++
+			continue
+		}
+		if _, err := pm.places.Drop(ctx, d.ID); err != nil && !errors.Is(err, workspace.ErrPlaceGone) {
+			continue
+		}
+		dropped++
+	}
+	s.mu.Lock()
+	s.adopted, s.orphans = adopted, dropped
+	s.mu.Unlock()
+}
+
+// adopt moves the child into this session's book, keeping its handle: the numbering of the
+// handles this session makes goes on after the highest it holds, so a handle is never
+// reused.
+func (s *session) adopt(c *child) {
+	reg := s.srv.peerReg
+	old := reg.parentOf(c)
+	if old == s {
+		return
+	}
+	ob := old.book()
+	b := s.book()
+	reg.mu.Lock()
+	delete(ob.children, c.handle)
+	ob.order = slices.DeleteFunc(ob.order, func(h string) bool { return h == c.handle })
+	ob.ended = slices.DeleteFunc(ob.ended, func(h string) bool { return h == c.handle })
+	if _, taken := b.children[c.handle]; taken {
+		// The handle is this session's own already: the adopted child takes the next free
+		// one, and the statement says so.
+		was := c.handle
+		for {
+			b.next++
+			if _, used := b.children["p"+strconv.Itoa(b.next)]; !used {
+				break
+			}
+		}
+		c.handle = "p" + strconv.Itoa(b.next)
+		s.mu.Lock()
+		s.renamed = append(s.renamed, was+" is now "+c.handle)
+		s.mu.Unlock()
+	}
+	b.children[c.handle] = c
+	b.order = append(b.order, c.handle)
+	if n, err := strconv.Atoi(strings.TrimPrefix(c.handle, "p")); err == nil && n > b.next {
+		b.next = n
+	}
+	c.parent = s
+	reg.mu.Unlock()
+	s.mu.Lock()
+	if s.issued == nil {
+		s.issued = map[string]string{}
+	}
+	s.issued[c.id] = c.handle
+	s.mu.Unlock()
+}
+
+// peersLeft are the derived places a parent's end would lose, as "<handle> <state>":
+// offered, working, resting, and held and not brought.
+func (s *session) peersLeft(ctx context.Context) []string {
+	pm, ok := newPeerMaker(s.srv.o.Maker)
+	if !ok || s.child != nil {
+		return nil
+	}
+	s.mu.Lock()
+	has := s.peers != nil && len(s.peers.children) > 0
+	s.mu.Unlock()
+	if !has {
+		return nil
+	}
+	m, err := s.livePlace()
+	if err != nil {
+		return nil
+	}
+	views, err := s.peerViews(ctx, pm, m)
+	if err != nil {
+		return nil
+	}
+	var left []string
+	for _, v := range views {
+		switch v.State {
+		case peerOffered, peerWorking, peerResting:
+			left = append(left, v.Handle+" "+v.State)
+		case peerHeld:
+			var heads []string
+			for _, r := range v.Heads {
+				for _, h := range r.Heads {
+					heads = append(heads, r.Repo+":"+h.Name+" "+short(h.OID))
+				}
+			}
+			left = append(left, v.Handle+" held ("+strings.Join(heads, ", ")+")")
+		}
+	}
+	return left
+}
+
+// parentEnded is called when the parent's place was returned or abandoned: each child
+// is over, its session is cut off, and the result names what became of it.
+func (s *session) parentEnded(kind string, ret workspace.Returned) []DerivedEnd {
+	s.mu.Lock()
+	b := s.peers
+	s.mu.Unlock()
+	if b == nil {
+		return nil
+	}
+	byID := map[string]workspace.DerivedChild{}
+	for _, d := range ret.Derived {
+		byID[d.ID] = d
+	}
+	reg := s.srv.peerReg
+	var out []DerivedEnd
+	reg.mu.Lock()
+	handles := slices.Clone(b.order)
+	reg.mu.Unlock()
+	for _, h := range handles {
+		reg.mu.Lock()
+		c := b.children[h]
+		if c == nil || c.state == peerGone {
+			reg.mu.Unlock()
+			continue
+		}
+		was, holder := c.state, c.holder
+		reg.mu.Unlock()
+		if holder != nil {
+			holder.markGone(fmt.Errorf("the parent place ended (%s), so this place is over", kind))
+		}
+		end := DerivedEnd{Handle: h, Was: was}
+		if d, ok := byID[c.id]; ok {
+			end.Reason = d.Reason
+			end.Heads = headRepos(d.Held)
+		}
+		if end.Reason == "" {
+			end.Reason = "parent " + kind
+		}
+		s.endChild(c, end.Reason)
+		out = append(out, end)
+	}
+	return out
+}
+
+// DerivedEnd is what became of a derived place when its parent ended.
+type DerivedEnd struct {
+	Handle string     `json:"handle"`
+	Was    string     `json:"was"`
+	Reason string     `json:"reason"`
+	Heads  []HeadRepo `json:"dropped_heads,omitempty"`
+}
+
+// --- bring and derived: the model's ---
+
+// HeadRepo is a repository's heads of a held or brought place.
+type HeadRepo struct {
+	Repo  string    `json:"repo"`
+	Heads []HeadRef `json:"heads"`
+}
+
+// HeadRef is one head: its name and the oid the host listed.
+type HeadRef struct {
+	Name string `json:"name"`
+	OID  string `json:"oid"`
+}
+
+// plainHead is a held head as the model is told it: the name of the branch. The
+// maker holds the heads of a returned derived place as refs/returned/heads/<branch>
+// (and refs/returned/detached/<n>), in the repository only it reads.
+func plainHead(ref string) string {
+	ref = strings.TrimPrefix(ref, "refs/returned/")
+	return strings.TrimPrefix(ref, "heads/")
+}
+
+func headRepos(in []workspace.BroughtRepo) []HeadRepo {
+	var out []HeadRepo
+	for _, r := range in {
+		hr := HeadRepo{Repo: r.Path}
+		for _, ref := range r.Refs {
+			hr.Heads = append(hr.Heads, HeadRef{Name: plainHead(ref.Name), OID: ref.OID})
+		}
+		out = append(out, hr)
+	}
+	return out
+}
+
+// PeerView is a handle as derived tells it.
+type PeerView struct {
+	// CanBringAgain is told of a brought place: whether its work can still be brought
+	// again, to write back a ref that was lost. False once the maker freed it.
+	CanBringAgain *bool      `json:"can_bring_again,omitempty"`
+	Handle        string     `json:"handle"`
+	State         string     `json:"state"`
+	Reason        string     `json:"reason,omitempty"`
+	Heads         []HeadRepo `json:"heads,omitempty"`
+}
+
+type bringArgs struct {
+	Handle string `json:"handle" desc:"The derived place's handle, from derived"`
+	Stamp  string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+}
+
+// peerSet is the session's peer set, offered when the maker keeps peers' places.
+func (s *session) peerSet() toolset.Builder {
+	return func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{
+			ID:       PeerSetID,
+			Version:  PeerSetVersion,
+			Tools:    []agenttool.Tool{s.bringTool(), s.derivedTool()},
+			ReadOnly: []string{toolDerived},
+		}, nil
+	}
+}
+
+func (s *session) bringTool() agenttool.Tool {
+	return tool(toolBring,
+		"Bring the work a derived place returned into this place: its heads are written as the refs refs/remotes/derived/<handle>/<branch> in this place's repositories, and the answer lists them with their oids. It works for a place whose work is held (its peer returned) or brought already, and brings the same refs again. Merging them is yours, with git. Nothing else of the derived place is readable from here.",
+		func(ctx context.Context, a bringArgs) (agenttool.Result, error) {
+			return s.cleanResult(s.bring(ctx, a.Handle))
+		},
+		func(a bringArgs) agenttool.Facts { return s.peerFacts("bring:" + oneToken(a.Handle)) })
+}
+
+func (s *session) derivedTool() agenttool.Tool {
+	return tool(toolDerived,
+		"List this place's derived places by handle: each one's state (offered, working, resting, held, brought or gone, with how it ended) and, for held and brought ones, the heads they hold.",
+		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
+			return s.cleanResult(s.derivedList(ctx))
+		},
+		func(noArgs) agenttool.Facts { return s.peerFacts("derived") })
+}
+
+// peerFacts is a claim of the peer set: the place, when it is made, and the peer subject.
+func (s *session) peerFacts(sub string) agenttool.Facts {
+	var calls []agenttool.FactCall
+	if m, err := s.madePlace(); err == nil {
+		calls = append(calls, subject("place:"+m.ID))
+	}
+	return agenttool.Facts{Calls: append(calls, subject("peer:"+sub))}
+}
+
+// view is the child as derived tells it, from the maker's list of the parent's children.
+func (s *session) peerViews(ctx context.Context, pm peerMaker, m workspace.Made) ([]PeerView, error) {
+	s.srv.expireOffered(ctx)
+	list, err := pm.places.Derived(ctx, m.ID)
+	if err != nil {
+		return nil, s.cleanErr(err)
+	}
+	byID := map[string]workspace.DerivedChild{}
+	for _, d := range list {
+		byID[d.ID] = d
+	}
+	b := s.book()
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	handles := slices.Clone(b.order)
+	reg.mu.Unlock()
+	var out []PeerView
+	for _, h := range handles {
+		reg.mu.Lock()
+		c := b.children[h]
+		if c == nil {
+			reg.mu.Unlock()
+			continue
+		}
+		mine, reason, opened := c.state, c.reason, c.opened
+		reg.mu.Unlock()
+		v := PeerView{Handle: h, State: mine, Reason: reason}
+		if mine != peerGone {
+			d, ok := byID[c.id]
+			switch {
+			case !ok:
+				v.State, v.Reason = peerGone, "no longer held"
+			case d.State == workspace.StateGone:
+				v.State, v.Reason = peerGone, d.Reason
+			case d.State == workspace.StateWorking && !opened:
+				v.State = peerOffered
+			default:
+				v.State = string(d.State)
+			}
+			v.Heads = headRepos(d.Held)
+			if v.State == peerBrought {
+				again := d.Refetchable
+				v.CanBringAgain = &again
+			}
+			// What the maker sees is what the handle is.
+			reg.mu.Lock()
+			if v.State == peerHeld || v.State == peerBrought || v.State == peerGone {
+				reg.forget(c)
+			}
+			if c.state != peerGone {
+				c.state, c.reason = v.State, v.Reason
+				if v.State == peerGone {
+					b.ended = append(b.ended, c.handle)
+				}
+			}
+			reg.mu.Unlock()
+		}
+		if v.State != peerHeld && v.State != peerBrought {
+			v.Heads = nil
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (s *session) derivedList(ctx context.Context) (agenttool.Result, error) {
+	pm, err := s.peerMaker()
+	if err != nil {
+		return failed(err, nil)
+	}
+	m, err := s.livePlace()
+	if err != nil {
+		return failed(err, nil)
+	}
+	views, err := s.peerViews(ctx, pm, m)
+	if err != nil {
+		return failed(err, nil)
+	}
+	if views == nil {
+		views = []PeerView{}
+	}
+	return done(map[string]any{"derived": views}, nil)
+}
+
+// BringResult is what bring answers.
+type BringResult struct {
+	Handle string     `json:"handle"`
+	Repos  []HeadRepo `json:"repos"`
+	// Missing names the refs a repeated bring found gone, or at another oid, as
+	// "<repository>: <ref>"; the work was brought before and is not written again.
+	Missing []string `json:"missing,omitempty"`
+	// Rewritten names the refs a repeated bring found missing or moved and wrote again from
+	// the work the maker still holds, as "<repository>: <ref>".
+	Rewritten []string `json:"rewritten,omitempty"`
+	// Notes say each of those in a plain line.
+	Notes []string `json:"notes,omitempty"`
+}
+
+// bring writes the held heads of the child into this place, under the handle.
+func (s *session) bring(ctx context.Context, handle string) (agenttool.Result, error) {
+	pm, err := s.peerMaker()
+	if err != nil {
+		return failed(err, nil)
+	}
+	m, err := s.livePlace()
+	if err != nil {
+		return failed(err, nil)
+	}
+	c, err := s.childOf(handle)
+	if err != nil {
+		return failed(err, nil)
+	}
+	views, err := s.peerViews(ctx, pm, m)
+	if err != nil {
+		return failed(err, nil)
+	}
+	var state, reason string
+	for _, v := range views {
+		if v.Handle == handle {
+			state, reason = v.State, v.Reason
+		}
+	}
+	switch state {
+	case peerHeld, peerBrought:
+	case peerGone:
+		return failed(fmt.Errorf("%s is gone (%s): nothing is held", handle, reason), nil)
+	default:
+		return failed(fmt.Errorf("%s is %s: nothing is held yet; its peer has not returned", handle, state), nil)
+	}
+	// The maker writes the refs under the handle itself: no name it holds for the derived
+	// place reaches this one.
+	brought, err := pm.bring.BringAs(ctx, m.ID, c.id, c.handle)
+	if err != nil {
+		return failed(s.cleanErr(err), nil)
+	}
+	s.srv.peerReg.transition(c, peerBrought, peerHeld, peerBrought)
+	res := BringResult{Handle: handle}
+	for _, r := range brought.Repos {
+		hr := HeadRepo{Repo: r.Path}
+		for _, ref := range r.Refs {
+			hr.Heads = append(hr.Heads, HeadRef{Name: ref.Name, OID: ref.OID})
+		}
+		res.Repos = append(res.Repos, hr)
+	}
+	for _, r := range brought.Rewritten {
+		res.Notes = append(res.Notes, r+" was missing or had moved in your repository, and was written again from the peer's work")
+	}
+	for _, r := range brought.Missing {
+		res.Notes = append(res.Notes, r+" is no longer in your repository at the oid that was brought, and it cannot be written again: the maker no longer holds that work")
+	}
+	res.Missing, res.Rewritten = brought.Missing, brought.Rewritten
+	return done(res, nil)
+}
+
+// peerNotes are the notes of a derived place's statement: whose it is.
+func (s *session) peerNotes() []workspace.Note {
+	s.mu.Lock()
+	orphans, adopted, renamed := s.orphans, s.adopted, s.renamed
+	s.mu.Unlock()
+	if s.child == nil && len(renamed) > 0 {
+		return []workspace.Note{{Source: workspace.SourceMade, Text: fmt.Sprintf("derived places found when this place was taken over: %d adopted, with their handles, and %d dropped (left by a server that ended); handles renumbered because they were taken: %s", adopted, orphans, strings.Join(renamed, ", "))}}
+	}
+	if s.child == nil && (orphans > 0 || adopted > 0) {
+		return []workspace.Note{{Source: workspace.SourceMade, Text: fmt.Sprintf("derived places found when this place was taken over: %d adopted, with their handles, and %d dropped (left by a server that ended)", adopted, orphans)}}
+	}
+	if s.child == nil {
+		return nil
+	}
+	return []workspace.Note{{Source: workspace.SourceMade, Text: "this place is derived for a peer: its return gives its work to the parent session, not to the person, and nothing of it reaches the parent until the parent brings it; it derives nothing; when the parent ends, so does it"}}
+}
+
+// leftPlace is a non-persistent parent place left at its session's close with live peers.
+type leftPlace struct {
+	s     *session
+	m     workspace.Made
+	since time.Time
+	list  []string
+}
+
+// leave notes the place as left, to be ended after Peers.LeftMaxAge.
+func (r *Server) leave(s *session, m workspace.Made, list []string) {
+	r.peerReg.mu.Lock()
+	r.peerReg.left = append(r.peerReg.left, &leftPlace{s: s, m: m, since: r.o.Peers.now(), list: list})
+	r.peerReg.mu.Unlock()
+	if r.o.Peers.Now == nil {
+		time.AfterFunc(r.o.Peers.leftAge(), func() { r.endLeft(context.Background()) })
+	}
+}
+
+// endLeft ends each left place that has waited its age: its peers are dropped, the place is
+// returned, and the list of what was dropped is recorded (handles, states, heads; no ids).
+func (r *Server) endLeft(ctx context.Context) {
+	reg := r.peerReg
+	now := r.o.Peers.now()
+	reg.mu.Lock()
+	var due []*leftPlace
+	keep := reg.left[:0]
+	for _, l := range reg.left {
+		if now.Sub(l.since) >= r.o.Peers.leftAge() {
+			due = append(due, l)
+		} else {
+			keep = append(keep, l)
+		}
+	}
+	reg.left = keep
+	reg.mu.Unlock()
+	pm, ok := newPeerMaker(r.o.Maker)
+	for _, l := range due {
+		if !ok {
+			continue
+		}
+		b := l.s.book()
+		reg.mu.Lock()
+		var kids []*child
+		for _, h := range b.order {
+			if c := b.children[h]; c != nil && c.state != peerGone {
+				kids = append(kids, c)
+			}
+		}
+		reg.mu.Unlock()
+		for _, c := range kids {
+			reg.mu.Lock()
+			holder := c.holder
+			reg.mu.Unlock()
+			if holder != nil {
+				holder.markGone(errors.New("the parent place ended (left too long), so this place is over"))
+			}
+			_, _ = pm.places.Drop(ctx, c.id)
+			l.s.endChild(c, "parent left too long")
+		}
+		cctx, cancel := context.WithTimeout(ctx, r.returnTimeout())
+		_, err := r.o.Maker.Return(cctx, l.m.ID)
+		cancel()
+		l.s.mu.Lock()
+		l.s.ended = err == nil
+		l.s.mu.Unlock()
+		r.record(fmt.Errorf("the place %s was ended after being left %s with live peers; dropped: %s", "<parent>", r.o.Peers.leftAge(), strings.Join(l.list, ", ")))
+		if err != nil {
+			r.record(fmt.Errorf("the left place was not returned: %w", err))
+		}
+	}
+}

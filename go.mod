@@ -10,7 +10,7 @@ require (
 	github.com/ChristopherDavenport/agenttool/mcpclient v0.0.41
 	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.41
 	github.com/ChristopherDavenport/agentturn v0.0.52
-	github.com/ChristopherDavenport/agentworkspace v0.0.22
+	github.com/ChristopherDavenport/agentworkspace v0.0.23-0.20261219095415-bba0be545f9a
 	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.22
 	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.22
 	github.com/ChristopherDavenport/openresponses v0.0.26

@@ -319,6 +319,21 @@ func (p *Provider) build(ctx context.Context, ws workspace.Starter, st *entrySta
 	return m, rep, err
 }
 
+// OwnedBuilder is Builder for a harness that builds the language set in process
+// and owns the Provider alone: the set's Close ends the Provider's servers, so
+// closing the executor does. A server that builds the set for each session uses
+// Builder, and closes the Provider itself.
+func (p *Provider) OwnedBuilder() toolset.Builder {
+	b := p.Builder()
+	return func(e toolset.Env) (toolset.Set, error) {
+		set, err := b(e)
+		if err == nil {
+			set.Close = p.Close
+		}
+		return set, err
+	}
+}
+
 // manager is the shared manager of ws.
 func (p *Provider) manager(ctx context.Context, ws workspace.Starter) (*lsp.Manager, error) {
 	e, err := p.entry(ctx, ws)
@@ -467,4 +482,10 @@ func (p *Provider) maxBytes() int {
 		return p.o.MaxResultBytes
 	}
 	return MaxResultBytes
+}
+
+// ToolNames are the names of the tools of the set, which a relay that cannot
+// serve them refuses by name.
+func ToolNames() []string {
+	return []string{toolServer, toolDefinition, toolReferences, toolHover, toolSymbols, toolRename, toolDiagnostics}
 }

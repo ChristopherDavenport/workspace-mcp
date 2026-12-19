@@ -168,6 +168,9 @@ The config is one JSON object, and an unknown field is refused:
 | `network.allow` | the hosts an `allow` network reaches, as the proxy's allow list takes them: a host, `*.domain`, or `*`, each with an optional `:port`; required with `allow`, refused with any other `internet` |
 | `servers` | the box's units, the MCP servers a client may start beside the place (see [Units](#units)) |
 | `checks` | the named checks the model may run over a snapshot of its place (see [Checks](#checks)) |
+| `language_servers` | the ecosystems whose language servers a session may start in its place, or `["all"]` (see [Language servers in a box](#language-servers-in-a-box)); none offers no language tools |
+| `peers_max` | how many derived places a parent's session holds at once (offered, working or resting); zero is 4 (see [A peer's place](#a-peers-place)) |
+| `language_servers_max` | the most language servers running at once in a place; zero is the library's default |
 | `check_kept_runs` | how many runs' output the maker keeps for each place; zero is the maker's default (8). The box reads the number back from the maker, which the result reports and `check_output` expires by |
 | `check_clip_bytes` | how much of the end of a command's output a check's result carries; zero is 4096 |
 
@@ -177,7 +180,8 @@ A place's ecosystems are the shipped ones, and those the `--dir` project is
 fetch proxy, which is always set, whatever `network.internet` says. The
 config names no ecosystem.
 
-A session serves three tool sets, and a fourth when checks are configured.
+A session serves three tool sets, a fourth when checks are configured, and the
+language set (`workspace-mcp/language`) when language servers are.
 `workspace-mcp/place` holds `make`,
 `return`, `abandon`, `status`, `discards` and `sweep`. `workspace-mcp/fetch`
 holds `fetch`. `workspace-mcp/check` holds `check`, `check_status` and
@@ -291,6 +295,171 @@ definitions are the place's own; the refusal is made at call time.
 and `returned_tree_is_run` (the tree the return carried against the last run's,
 no new snapshot), and any `unnamed` heads the return carried, "carried, not
 covered by the check". The place statement lists the checks in its notes.
+
+### Checks in place
+
+`workspace-mcp serve --checks=FILE` offers the same three tools (`check`,
+`check_status`, `check_output`, the set `workspace-mcp/check`) for a served directory,
+with the same result shapes. FILE is a JSON object of the box config's shape:
+`{"checks": {name: {"plan": ..., "description": ...}}, "check_kept_runs": N,
+"check_clip_bytes": N}`, with no unknown member. It is read once at start, from this
+machine's file system and not through the workspace, and it must lie outside `--dir`,
+where the tools could rewrite it (no exception). A Go program passes the same in
+`command.Options` (`Checks`, `CheckKeptRuns`, `CheckClipBytes`, and `CheckStateDir`);
+a name may not be given by both.
+
+A check runs in place: the plan's commands, the build step's and then the run step's,
+run in order through the workspace in the served directory, with the plan's
+`timeout_seconds` (default 10 minutes, at most an hour) and `max_output_bytes` (the
+step's commands together; default 4 MiB). A build step that fails ends the plan. There
+is no snapshot, restore or overlay, so every result says `definitive: false` and why in
+`not_definitive`: the files the check ran over are ones the session can write. Plan
+members only a made place can honour are refused at load, naming the member:
+`restore`, `remove`, `baseline` and `refuse_writes` (an in-place pass would claim a
+protection it does not give). Honoured exactly: the build and run steps, each
+command's `dir` and `env`, the two bounds, and `{out}`, a directory of the run's own
+that every command may write.
+
+The state is named by a tree name of the directory when it is a git repository:
+the commit HEAD is on and the content hash of every file `git ls-files` lists (the
+tracked files and the untracked files the ignore rules do not hide), the text of a
+symbolic link (never followed), listed from git with NUL separated names and hashed
+here, through the workspace, so no filter, textconv or hook a repository names ever
+runs and no file name passes a shell. It writes nothing. So `tree_is_run` flips when
+a listed file is written between the run and the status. It does not cover: files git
+ignores (fixtures, `.env`, anything `.gitignore`, `.git/info/exclude` or
+`core.excludesFile` hides), changes inside a nested repository or submodule, or a
+change of mode alone; and a tree of more than 20000 files, a file of more than 32 MiB
+or more than 256 MiB in all is `unknown`. Every result, `check_status` and
+`check_output` included, says `definitive: false` and why (`not_definitive`), so a
+`done` in place is not a proof; `check_status` also says what the name covers. A
+repository whose own configuration would run a program (a filter, a fsmonitor) is
+not read, and a directory that is not a repository has no tree name: `tree_is_run` is
+`unknown`, with the reason, and nothing is guessed. The tree is named before the run
+starts, so a check that writes untracked files into the tree changes the name it is
+compared with. Each run's output is kept in a private directory under the user's cache
+directory keyed by the served directory, outside it, the last `check_kept_runs` runs
+(default 8), and is read back by `check_output` through an `os.Root`; no result holds a
+host path. Two serve processes on one directory share the state directory: run numbers are taken
+by making the run's directory, and a process removes only the runs it made and those
+nothing has written to for a day. The checks file and its commands are out of reach of the
+file tools, not of bash, which runs as the same user on this machine, and one serve
+process shares its check state across all its sessions. A `check` is a task for a client
+that takes tasks. The tools claim
+`check:run:<name>`, `check:status` and `check:output` (in a box, beside `place:<id>`).
+
+### A peer's place
+
+Machine 2 of agentworkspace's `docs/proposals/behaviours.md`: a peer works in a copy of the
+parent's place as it stood, its work reaches the parent only when the parent brings it,
+and the parent cannot read the copy. It needs a maker that keeps peers' places
+(`workspace.Deriver`, `PeerPlaces` and `Bringer`; the docker maker does, on agentworkspace's
+`peer-place` work, not yet released: this branch requires an unreleased commit of it).
+Without them `derive` says the maker keeps none and the peer set is not offered.
+
+A `derive` gives two names. The **handle** (`p1`, `p2`, never reused in the session) is
+public and means something only in the parent's session. The **redeem secret** (32 random
+bytes, base64url) goes to the harness alone, once; the box keeps only its SHA-256 hash,
+and it is in no result the model sees, no ref name, statement, error or log line. The parent
+never learns the child's place id, and no tool takes a handle and returns a file.
+
+Harness tools, in the place set (`workspace-mcp/place`, version 2, which a harness hides
+from its model beside `make` and `return`):
+
+- `derive {}` answers `{handle, secret, tree, offered_for}`, `tree` naming the tree the copy
+  was taken from. A derived place derives nothing and is never wider than its parent. A parent
+  holds at most `peers_max` places at once: offered, working, resting, and held until it is
+  brought or dropped (a refusal names the handles holding slots and their states); a session
+  derives at most 256 in all.
+- `drop {handle}` ends the child in any state: a working peer's next call of any tool (the
+  standard set relayed included) is refused, saying its parent dropped it, and its offering is
+  closed; held heads are dropped and named. It answers `{handle, was, heads}`.
+- `make {secret}` opens a derived place in a new session of the same server process: from
+  offered (first open) or resting (reopened). A secret that is unknown, forgotten, in use, or
+  of a place in another state is refused in one sentence, "this secret opens nothing". One
+  session at a time per secret. The peer's session is an ordinary one over the derived place;
+  its statement says its `return` gives its work to the parent session, not to the person. Its
+  `return` holds the heads (the parent sees held) and its `abandon` ends it. When its session
+  ends unreturned the place rests, and the secret opens it again. The secret is forgotten at
+  drop, expiry, the peer's return or abandon, and the parent's end.
+
+Model tools, in the peer set (`workspace-mcp/peer`):
+
+- `bring {handle}` works from held or brought: it writes the peer's heads as
+  `refs/remotes/derived/<handle>/<branch>` in the parent's repositories and answers
+  `{handle, repos: [{repo, heads: [{name, oid}]}], missing?, note?}`. The maker writes the refs
+  under the handle itself (`BringAs`), so no name it holds for the derived place is ever in the
+  parent's repository; it then frees what the derived place held, so a brought child holds
+  neither a slot nor disk. A repeated bring answers from the maker's record with the same refs
+  and checks they are still there: a ref that is missing or moved is written again from the
+  work the maker still holds (`rewritten`), and one the maker no longer holds the work for is
+  `missing` ("no longer in your repository at the oid that was brought"); each has a plain line in
+  `notes`. `derived` says, for a brought place, whether its work can still be brought again
+  (`can_bring_again`); the maker keeps that work for the few newest brought places only. From offered,
+  working or resting it is refused, naming the state. Merging is the model's own git.
+- `derived {}` lists each handle with its state (`offered`, `working`, `resting`, `held`,
+  `brought` or `gone`, with how it ended: `abandoned`, `dropped`, `expired: not opened in
+  time`, `parent returned`...) and, for held and brought places, the heads.
+
+The parent's `return` and `abandon` are refused while any derived place is offered, working,
+resting, or held and not brought: the refusal lists each handle with its state and, for a held
+one, its heads, and says what would be lost. `drop_peers: true` ends the place anyway and drops
+them, and the result says what was dropped; a brought or gone place never blocks. (A session that
+simply ends drops them as before.) When a session takes over a persistent parent place, the derived places this server still knows
+(their secrets alive, or held or brought) are adopted: they move into its book with their handles,
+handles go on after the highest adopted, an old secret still redeems, and a working peer's session
+goes on untouched. A derived place no entry of this server knows was left by a server that ended (its
+handle and secret died with it); it is dropped. The statement says how many of each. A persistent
+parent's end keeps its children. A non-persistent parent whose session ends without a call
+(the transport closed) while it holds a peer's work is not returned: the place is left for the sweep
+as a failed end is, and closing the server reports the handles and states left. That place keeps its peers' slots on a timer: after `Peers.LeftMaxAge` (an hour) the server ends it with the peers dropped and records what was dropped (handles, states, held heads, no ids), so a session closed with live peers puts their work on that clock. A persistent place is unaffected. If an adopted handle is already taken in the adopting session, the child is renumbered and the statement says so.
+
+The model never sees a place id of a child: the ids of every place the session was ever issued
+are taken out of every result of the parent's session, the peer set's included, even after the
+handle is forgotten. The heads `derived` lists are plain branch names.
+
+Claims: `peer:derive`, `peer:drop:<handle>`, `peer:open` (never the secret), `peer:bring:<handle>`
+and `peer:derived`, beside `place:<id>` once the place is made. A derived place not opened
+within the bound (`box.Options.Peers.OfferedMaxAge`, ten minutes) is dropped. The parent's
+`return` and `abandon` name each handle and what became of it (`derived`) in place of the
+maker's list of place ids, and every other result of the parent's session has the children's
+ids taken out of its text. A child's tools are refused with "the parent place ended
+(returned)" once its parent has.
+
+One server process holds a parent and its children, because a place has one holder. A secret
+is redeemed at the server that made it, in a session of that server: `box.Server.Connect` once
+for each session, in process (`command.Options.NewBoxServer` makes the server a Go program serves
+itself, as dax does). The `box` command serves standard input and output, one session, so a
+client in another process that wants a second session needs a listener on the same server (an
+HTTP handler calling `Server.Connect` for each session), which is not built.
+
+### Language servers in a box
+
+`box.Options.Language` is applied whole by `NewServer`: it adds the language set to the relayed
+sets unless they hold it, and `--language-servers` (and `--language-servers-max`) to the argv
+`Offer` gives unless that argv has the flag already. A harness that builds `box.Options` itself sets
+`Language` and nothing else of it; the command's config does the same. `check.NewInPlaceEngine`
+builds the in-place check set that `serve --checks` offers, words included, for a harness that
+builds it in process.
+
+A relayed tool's claim comes from the program inside the place, so a start refused by
+the policy there is enforced only by the container, not by the box process.
+
+`language_servers` in the config offers the set `workspace-mcp/language` (see
+[Language servers](#language-servers)) from the place. The config is the server's
+own, which the model cannot write, so naming an ecosystem there is the consent to
+start its server, as `--language-servers` is for `serve`. The place's own program
+(this binary) runs with the same flags, so the one code path of `serve` runs the
+servers inside the place, over the place's files and with their standard input and
+output inside the container, and the box relays the set like the standard one, its
+definitions held to the place's. The start policy is that program's own: a program
+built on this one (dax) puts its `AllowStart` in its options, which the place's copy
+of it holds too. A place's program that does not serve the set (an older one) does not
+fail the make: the place statement says the language servers are not offered, and a
+call of a language tool says it is not available there. The box installs no server:
+if the image has no `gopls`, the start fails and `language_server status` says why.
+`return`, `abandon` and the session's end close the place's program, which ends its
+servers, and the maker stops what is left; a resumed place starts with every server off.
 
 ### Units
 
@@ -424,7 +593,12 @@ are kept by the workspace's kind and root, so one root has one manager whatever
 workspace value a session holds, and the first value's workspace runs the servers),
 so `stop` and `start` act for every session.
 
-Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing). A query claims the file it reads, and, when the server that covers the
+Claims never say nothing (a policy reads an empty claim as one that could not say):
+`language_server` claims `language_server:status`, `language_server:rescan` or
+`language_server:<start|stop>:<ecosystem>:<dir>` for each server (or the bare action
+when there is none, or the action is not ours), and the check tools claim
+`check:run:<name>`, `check:status` and `check:output`, beside `place:<id>` once a
+box's place is made. Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing). A query claims the file it reads, and, when the server that covers the
 file is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
 policy that allows reads does not thereby allow a start; `language_server` claims
 `language_server:<action>:<ecosystem>:<dir>` (dir `.` is the root), for each pair
@@ -517,7 +691,14 @@ is not interactive (`ssh host command -v workspace-mcp` shows it).
 `SSHOptions` gives them, and `--servers` when the remote has
 `~/.config/workspace-mcp/servers.json` (see [Declared MCP
 servers](#declared-mcp-servers); it must lie outside the served directory, so
-serving a home that holds it is refused).
+serving a home that holds it is refused). `SSHOptions.LanguageServers` and
+`LanguageServersMax` add `--language-servers` and `--language-servers-max`: each
+name is checked as an ecosystem name (`[a-z0-9-]+`, or `all`), and naming one is the
+consent to start its server on the remote. The serve script first runs the remote
+program's `serve -h`, which serves nothing, and a program whose flags do not name
+`language-servers` is not run: the dial's error says the remote program does not
+serve language tools. A checks file is not passed this way: it is the remote
+machine's own (`serve --checks`, which it reads there).
 
 **How it ends.** Closing the connection closes the server's standard input,
 which ends it and the processes it started; an ssh that does not then exit is
