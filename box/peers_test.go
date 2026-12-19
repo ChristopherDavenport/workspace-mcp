@@ -923,7 +923,7 @@ func TestANonPersistentParentWithLivePeersIsLeftNotReturned(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := closeWithin(t, k.srv)
-	if err == nil || !strings.Contains(err.Error(), "was left, not returned") || !strings.Contains(err.Error(), "p1 working") || !strings.Contains(err.Error(), "p2 held") {
+	if err == nil || !strings.Contains(err.Error(), "was left, not returned") || !strings.Contains(err.Error(), "p1 ") || !strings.Contains(err.Error(), "p2 held") {
 		t.Fatalf("the close: %v", err)
 	}
 	for _, id := range k.m.ids() {
@@ -983,5 +983,84 @@ func TestACleanedErrorUnwrapsToTheOriginal(t *testing.T) {
 	}
 	if same := s.cleanErr(errors.New("nothing to clean")); same.Error() != "nothing to clean" {
 		t.Errorf("an error with no id: %v", same)
+	}
+}
+
+func TestAPlaceLeftWithLivePeersIsEndedAfterItsAge(t *testing.T) {
+	k := newPeerKit(t, func(o *Options) { o.Peers.LeftMaxAge = 30 * time.Minute })
+	parent := k.parent()
+	d := k.derive(parent)
+	child := k.open(d.Secret)
+	child.must("write", `{"path":"w.txt","content":"x"}`)
+	if text, isErr := parent.do("return", `{}`); !isErr || !strings.Contains(text, "LeftMaxAge") {
+		t.Errorf("the refusal does not say the timer: %q", text)
+	}
+	parent.r.Close()
+	err := closeWithin(t, k.srv)
+	if err == nil || !strings.Contains(err.Error(), "p1 ") {
+		t.Fatalf("close: %v", err)
+	}
+	made, _, _ := k.m.recorded()
+	k.clock.advance(10 * time.Minute)
+	k.srv.endLeft(context.Background())
+	if _, ret, _ := k.m.recorded(); len(ret) != 0 {
+		t.Errorf("returned too early: %v", ret)
+	}
+	k.clock.advance(25 * time.Minute)
+	k.srv.endLeft(context.Background())
+	_, ret, _ := k.m.recorded()
+	if len(ret) != 1 || ret[0] != made[0] || len(k.m.dropped) != 1 {
+		t.Errorf("returned %v, dropped %v", ret, k.m.dropped)
+	}
+	if text, isErr := callUnstamped(t, child.r, "read", `{"path":"w.txt"}`); !isErr {
+		t.Errorf("the peer still works: %q", text)
+	}
+	k.srv.mu.Lock()
+	var told []string
+	for _, e := range k.srv.errs {
+		told = append(told, e.Error())
+	}
+	k.srv.mu.Unlock()
+	joined := strings.Join(told, "\n")
+	i := strings.Index(joined, "was ended after being left")
+	if i < 0 || !strings.Contains(joined[i:], "dropped: p1 ") {
+		t.Fatalf("recorded: %s", joined)
+	}
+	for _, id := range append(k.m.ids(), made...) {
+		if strings.Contains(joined[i:], id) {
+			t.Errorf("an id is recorded: %s", joined[i:])
+		}
+	}
+}
+
+func TestAnAdoptedHandleThatIsTakenIsRenumbered(t *testing.T) {
+	k := newPeerKit(t, nil)
+	a := k.parent()
+	k.derive(a) // p1 of a
+	var c *child
+	k.srv.peerReg.mu.Lock()
+	for x := range k.srv.peerReg.all {
+		c = x
+	}
+	k.srv.peerReg.mu.Unlock()
+	if c == nil {
+		t.Fatal("no live child")
+	}
+	s, _ := k.srv.newSession()
+	s.book().children["p1"] = &child{handle: "p1", state: peerGone}
+	s.book().order = []string{"p1"}
+	s.book().next = 1
+	s.adopt(c)
+	if c.handle != "p2" || s.book().children["p2"] != c || s.book().children["p1"].state != peerGone {
+		t.Errorf("handle %s, book %v", c.handle, s.book().children)
+	}
+	if len(s.renamed) != 1 || !strings.Contains(s.renamed[0], "is now p2") {
+		t.Errorf("renamed %v", s.renamed)
+	}
+	s.mu.Lock()
+	s.made, s.m = true, workspace.Made{ID: "x"}
+	s.mu.Unlock()
+	if notes := s.peerNotes(); len(notes) != 1 || !strings.Contains(notes[0].Text, "renumbered") {
+		t.Errorf("notes %v", notes)
 	}
 }

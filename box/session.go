@@ -63,6 +63,7 @@ type session struct {
 
 	peers   *book             // the handles of the derived places this session's place has
 	adopted int               // the derived places this session adopted when it took its place over
+	renamed []string          // the adopted handles that were renumbered
 	orphans int               // the derived places dropped when this session took its place over
 	issued  map[string]string // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
 	child   *child            // the derived place this session opened, when it did
@@ -551,7 +552,8 @@ func (s *session) settle(m workspace.Made, persist bool) error {
 	// transport that closed: no call said to drop them. The place is left for the sweep as
 	// a failed end is, and the handles and states are told to whoever closes the server.
 	if left := s.peersLeft(ctx); len(left) > 0 {
-		return fmt.Errorf("the place %s was left, not returned: it holds derived places that would be lost (%s); the next sweep settles it", m.ID, strings.Join(left, ", "))
+		s.srv.leave(s, m, left)
+		return fmt.Errorf("the place %s was left, not returned: it holds derived places that would be lost (%s); it is kept for %s and then ended with them dropped, or the next sweep settles it", m.ID, strings.Join(left, ", "), s.srv.o.Peers.leftAge())
 	}
 	ret, err := s.srv.o.Maker.Return(ctx, m.ID)
 	if err != nil {

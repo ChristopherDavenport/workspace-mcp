@@ -412,7 +412,7 @@ goes on untouched. A derived place no entry of this server knows was left by a s
 handle and secret died with it); it is dropped. The statement says how many of each. A persistent
 parent's end keeps its children. A non-persistent parent whose session ends without a call
 (the transport closed) while it holds a peer's work is not returned: the place is left for the sweep
-as a failed end is, and closing the server reports the handles and states left.
+as a failed end is, and closing the server reports the handles and states left. That place keeps its peers' slots on a timer: after `Peers.LeftMaxAge` (an hour) the server ends it with the peers dropped and records what was dropped (handles, states, held heads, no ids), so a session closed with live peers puts their work on that clock. A persistent place is unaffected. If an adopted handle is already taken in the adopting session, the child is renumbered and the statement says so.
 
 The model never sees a place id of a child: the ids of every place the session was ever issued
 are taken out of every result of the parent's session, the peer set's included, even after the

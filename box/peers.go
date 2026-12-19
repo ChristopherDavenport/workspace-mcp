@@ -62,6 +62,10 @@ type Peers struct {
 	// OfferedMaxAge is how long a derived place waits to be opened before it is
 	// dropped; zero is ten minutes.
 	OfferedMaxAge time.Duration
+	// LeftMaxAge is how long a non-persistent parent place left at its session's close
+	// with live peers is kept before the server ends it with its peers dropped; zero is
+	// an hour. A persistent place is unaffected: its next session adopts the peers.
+	LeftMaxAge time.Duration
 	// Now is the clock the bound is read on; nil is time.Now, with a timer that drops
 	// an unopened place when it passes. A test gives its own, and nothing drops by itself.
 	Now func() time.Time
@@ -79,6 +83,13 @@ func (p Peers) age() time.Duration {
 		return p.OfferedMaxAge
 	}
 	return defaultOfferedMaxAge
+}
+
+func (p Peers) leftAge() time.Duration {
+	if p.LeftMaxAge > 0 {
+		return p.LeftMaxAge
+	}
+	return time.Hour
 }
 
 func (p Peers) now() time.Time {
@@ -140,6 +151,7 @@ type child struct {
 
 // peerRegistry is the server's: the secrets, by hash, and the children.
 type peerRegistry struct {
+	left    []*leftPlace // the non-persistent parents left with live peers
 	mu      sync.Mutex
 	secrets map[[sha256.Size]byte]*child
 	all     map[*child]struct{}
@@ -532,6 +544,7 @@ func (s *session) endChild(c *child, reason string) {
 
 // expireOffered drops every derived place that was not opened within its bound.
 func (r *Server) expireOffered(ctx context.Context) {
+	r.endLeft(ctx)
 	reg := r.peerReg
 	now := r.o.Peers.now()
 	var late []*child
@@ -839,7 +852,7 @@ func (s *session) peersBlockEnd(ctx context.Context, name string, drop bool) err
 	if len(lost) == 0 {
 		return nil
 	}
-	return s.cleanErr(fmt.Errorf("%s is not done: this place still holds derived places that would be lost: %s. Bring the held ones and wait for or drop the others, or call %s again with drop_peers set to drop them all", name, strings.Join(lost, "; "), name))
+	return s.cleanErr(fmt.Errorf("%s is not done: this place still holds derived places that would be lost: %s. Bring the held ones and wait for or drop the others, or call %s again with drop_peers set to drop them all. If this session closes with them live instead, the place is kept and their work is dropped with it after Peers.LeftMaxAge (an hour)", name, strings.Join(lost, "; "), name))
 }
 
 // short is an oid as the refusal shows it.
@@ -916,6 +929,21 @@ func (s *session) adopt(c *child) {
 	delete(ob.children, c.handle)
 	ob.order = slices.DeleteFunc(ob.order, func(h string) bool { return h == c.handle })
 	ob.ended = slices.DeleteFunc(ob.ended, func(h string) bool { return h == c.handle })
+	if _, taken := b.children[c.handle]; taken {
+		// The handle is this session's own already: the adopted child takes the next free
+		// one, and the statement says so.
+		was := c.handle
+		for {
+			b.next++
+			if _, used := b.children["p"+strconv.Itoa(b.next)]; !used {
+				break
+			}
+		}
+		c.handle = "p" + strconv.Itoa(b.next)
+		s.mu.Lock()
+		s.renamed = append(s.renamed, was+" is now "+c.handle)
+		s.mu.Unlock()
+	}
 	b.children[c.handle] = c
 	b.order = append(b.order, c.handle)
 	if n, err := strconv.Atoi(strings.TrimPrefix(c.handle, "p")); err == nil && n > b.next {
@@ -955,8 +983,16 @@ func (s *session) peersLeft(ctx context.Context) []string {
 	var left []string
 	for _, v := range views {
 		switch v.State {
-		case peerOffered, peerWorking, peerResting, peerHeld:
+		case peerOffered, peerWorking, peerResting:
 			left = append(left, v.Handle+" "+v.State)
+		case peerHeld:
+			var heads []string
+			for _, r := range v.Heads {
+				for _, h := range r.Heads {
+					heads = append(heads, r.Repo+":"+h.Name+" "+short(h.OID))
+				}
+			}
+			left = append(left, v.Handle+" held ("+strings.Join(heads, ", ")+")")
 		}
 	}
 	return left
@@ -1260,8 +1296,11 @@ func (s *session) bring(ctx context.Context, handle string) (agenttool.Result, e
 // peerNotes are the notes of a derived place's statement: whose it is.
 func (s *session) peerNotes() []workspace.Note {
 	s.mu.Lock()
-	orphans, adopted := s.orphans, s.adopted
+	orphans, adopted, renamed := s.orphans, s.adopted, s.renamed
 	s.mu.Unlock()
+	if s.child == nil && len(renamed) > 0 {
+		return []workspace.Note{{Source: workspace.SourceMade, Text: fmt.Sprintf("derived places found when this place was taken over: %d adopted, with their handles, and %d dropped (left by a server that ended); handles renumbered because they were taken: %s", adopted, orphans, strings.Join(renamed, ", "))}}
+	}
 	if s.child == nil && (orphans > 0 || adopted > 0) {
 		return []workspace.Note{{Source: workspace.SourceMade, Text: fmt.Sprintf("derived places found when this place was taken over: %d adopted, with their handles, and %d dropped (left by a server that ended)", adopted, orphans)}}
 	}
@@ -1269,4 +1308,76 @@ func (s *session) peerNotes() []workspace.Note {
 		return nil
 	}
 	return []workspace.Note{{Source: workspace.SourceMade, Text: "this place is derived for a peer: its return gives its work to the parent session, not to the person, and nothing of it reaches the parent until the parent brings it; it derives nothing; when the parent ends, so does it"}}
+}
+
+// leftPlace is a non-persistent parent place left at its session's close with live peers.
+type leftPlace struct {
+	s     *session
+	m     workspace.Made
+	since time.Time
+	list  []string
+}
+
+// leave notes the place as left, to be ended after Peers.LeftMaxAge.
+func (r *Server) leave(s *session, m workspace.Made, list []string) {
+	r.peerReg.mu.Lock()
+	r.peerReg.left = append(r.peerReg.left, &leftPlace{s: s, m: m, since: r.o.Peers.now(), list: list})
+	r.peerReg.mu.Unlock()
+	if r.o.Peers.Now == nil {
+		time.AfterFunc(r.o.Peers.leftAge(), func() { r.endLeft(context.Background()) })
+	}
+}
+
+// endLeft ends each left place that has waited its age: its peers are dropped, the place is
+// returned, and the list of what was dropped is recorded (handles, states, heads; no ids).
+func (r *Server) endLeft(ctx context.Context) {
+	reg := r.peerReg
+	now := r.o.Peers.now()
+	reg.mu.Lock()
+	var due []*leftPlace
+	keep := reg.left[:0]
+	for _, l := range reg.left {
+		if now.Sub(l.since) >= r.o.Peers.leftAge() {
+			due = append(due, l)
+		} else {
+			keep = append(keep, l)
+		}
+	}
+	reg.left = keep
+	reg.mu.Unlock()
+	pm, ok := newPeerMaker(r.o.Maker)
+	for _, l := range due {
+		if !ok {
+			continue
+		}
+		b := l.s.book()
+		reg.mu.Lock()
+		var kids []*child
+		for _, h := range b.order {
+			if c := b.children[h]; c != nil && c.state != peerGone {
+				kids = append(kids, c)
+			}
+		}
+		reg.mu.Unlock()
+		for _, c := range kids {
+			reg.mu.Lock()
+			holder := c.holder
+			reg.mu.Unlock()
+			if holder != nil {
+				holder.markGone(errors.New("the parent place ended (left too long), so this place is over"))
+			}
+			_, _ = pm.places.Drop(ctx, c.id)
+			l.s.endChild(c, "parent left too long")
+		}
+		cctx, cancel := context.WithTimeout(ctx, r.returnTimeout())
+		_, err := r.o.Maker.Return(cctx, l.m.ID)
+		cancel()
+		l.s.mu.Lock()
+		l.s.ended = err == nil
+		l.s.mu.Unlock()
+		r.record(fmt.Errorf("the place %s was ended after being left %s with live peers; dropped: %s", "<parent>", r.o.Peers.leftAge(), strings.Join(l.list, ", ")))
+		if err != nil {
+			r.record(fmt.Errorf("the left place was not returned: %w", err))
+		}
+	}
 }
