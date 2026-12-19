@@ -316,7 +316,20 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 	}
 	st := m.Place.Made()
 	if observed != nil {
-		st = workspace.MergePlace(m.Place, *observed)
+		// What the place's own program says of itself is the place's own word. Its notes
+		// are made in its own statement (serve gives them as its made part), and the
+		// merge leaves out a made item of the other: so the box would drop them. They
+		// are kept as declared (a note is made or declared), which is what they are
+		// here, the place's program's own configuration; the box's made members still
+		// come from the maker alone.
+		o := *observed
+		o.Notes = slices.Clone(observed.Notes)
+		for i := range o.Notes {
+			if o.Notes[i].Source == workspace.SourceMade {
+				o.Notes[i].Source = workspace.SourceDeclared
+			}
+		}
+		st = workspace.MergePlace(m.Place, o)
 	}
 	st.Notes = append(slices.Clone(st.Notes), s.checkNotes()...)
 	s.mu.Lock()

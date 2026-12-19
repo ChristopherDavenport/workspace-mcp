@@ -1,8 +1,11 @@
 package box
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	workspace "github.com/ChristopherDavenport/agentworkspace"
 
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
 	"github.com/ChristopherDavenport/workspace-mcp/language"
@@ -17,6 +20,9 @@ func languageMaker(t *testing.T, withLanguage bool) (*fakeMaker, Options) {
 	t.Helper()
 	dir, ws := localDir(t)
 	sets := []toolset.Builder{toolset.Standard()}
+	// What the place's own program serves as the made part of its statement, as serve
+	// does: its language notes.
+	var made *workspace.Place
 	if withLanguage {
 		prov, err := language.New(language.Options{Enabled: []string{"go"}})
 		if err != nil {
@@ -24,8 +30,9 @@ func languageMaker(t *testing.T, withLanguage bool) (*fakeMaker, Options) {
 		}
 		t.Cleanup(func() { prov.Close() })
 		sets = append(sets, prov.Builder())
+		made = &workspace.Place{Notes: prov.Notes(context.Background(), ws)}
 	}
-	inner, err := offer.NewServer(offer.ServeOptions{Name: "place", Version: "test", Processes: true},
+	inner, err := offer.NewServer(offer.ServeOptions{Name: "place", Version: "test", Processes: true, Place: made},
 		toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, sets...)
 	if err != nil {
 		t.Fatal(err)
@@ -62,9 +69,24 @@ func TestTheLanguageSetIsRelayedFromThePlaceWithParity(t *testing.T) {
 		t.Errorf("language_server status through the box: %q, %v", text, isErr)
 	}
 	// A place's statement says what a server does.
+	// The statement carries the notes the place's own program serves: the box merges
+	// only what the place observed, so they come as the place's own word (declared), not made.
 	p, err := r.Place(bounded(t))
 	if err != nil || p == nil {
 		t.Fatalf("place: %+v, %v", p, err)
+	}
+	var texts []string
+	for _, n := range p.Notes {
+		texts = append(texts, n.Text)
+		if strings.Contains(n.Text, "runs the project's code") && n.Source != workspace.SourceDeclared {
+			t.Errorf("the place's note %q is %s; want declared", n.Text, n.Source)
+		}
+	}
+	joined := strings.Join(texts, "\n")
+	for _, want := range []string{"a language server runs the project's code", "nothing starts one but a query or language_server start", "diagnostics are read with the diagnostics tool", "enforced only by the container"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the statement lacks %q: %v", want, texts)
+		}
 	}
 	_ = m
 }

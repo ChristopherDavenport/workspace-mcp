@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -125,7 +126,24 @@ func TestDockerBoxLanguage(t *testing.T) {
 		return res.Output.String()
 	}
 
-	call("make", map[string]any{})
+	var made struct {
+		Made struct {
+			Descriptor struct{ Instance string }
+		}
+	}
+	if err := json.Unmarshal([]byte(call("make", map[string]any{})), &made); err != nil || made.Made.Descriptor.Instance == "" {
+		t.Fatalf("make did not name the place's container: %v, %+v", err, made)
+	}
+	container := made.Made.Descriptor.Instance
+	// goplsInContainer says whether the place's container runs a gopls.
+	var lastTop string
+	goplsInContainer := func() bool {
+		// docker top is the host's view under a sandboxed runtime; the container's own
+		// processes are read from its /proc.
+		out, err := exec.CommandContext(ctx, "docker", "exec", container, "sh", "-c", `for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline 2>/dev/null; echo; done`).CombinedOutput()
+		lastTop = fmt.Sprintf("%v\n%s", err, out)
+		return err == nil && strings.Contains(string(out), "gopls")
+	}
 	// The place's statement carries the language notes.
 	if p, err := r.Place(ctx); err != nil || p == nil {
 		t.Fatalf("place: %+v, %v", p, err)
@@ -149,6 +167,9 @@ func TestDockerBoxLanguage(t *testing.T) {
 	if st := call("language_server", map[string]any{"action": "status"}); !strings.Contains(st, "go dir=. state=ready starts=1") {
 		t.Errorf("status after a query: %s", st)
 	}
+	if !goplsInContainer() {
+		t.Errorf("a query ran no gopls in the place's container (%s): %s", container, lastTop)
+	}
 	// return succeeds with the server still running: it is ended with the place's
 	// program and the maker stops what is left, so nothing holds the return.
 	done := make(chan string, 1)
@@ -157,6 +178,17 @@ func TestDockerBoxLanguage(t *testing.T) {
 	case out := <-done:
 		if !strings.Contains(out, "repos") {
 			t.Errorf("return: %s", out)
+		}
+		// Nothing is left: the place's container is gone, or runs no gopls.
+		deadline := time.Now().Add(30 * time.Second)
+		for goplsInContainer() && time.Now().Before(deadline) {
+			time.Sleep(500 * time.Millisecond)
+		}
+		if goplsInContainer() {
+			t.Error("a gopls is left running in the place's container after return")
+		}
+		if out, err := exec.CommandContext(ctx, "docker", "ps", "-q", "--no-trunc").Output(); err == nil && strings.Contains(string(out), container) {
+			t.Error("the place's container is still running after return")
 		}
 	case <-time.After(3 * time.Minute):
 		t.Fatal("return did not finish: a language server held it")
