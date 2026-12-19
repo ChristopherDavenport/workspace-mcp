@@ -539,12 +539,22 @@ process holds them all, so a peer's place can be opened by a connection of anoth
   writable by group or others; not an abstract name, not a path over 100 bytes, not inside `--dir`;
   a stale socket file (one that refuses connections) is replaced, anything else at the path is
   refused; it is removed at the end.
-- **When a connection ends.** A session ends when its client deletes it, or starts no request for
-  `--session-idle`; then it ends exactly as a stdio session's end does: its place is returned, or,
-  for a peer's, rests (the secret opens it again), or is left for the sweep if it holds derived
-  places or a return failed. Past `--max-sessions` a connection is answered 503. At SIGINT or
-  SIGTERM (or the stdio client's end, below) the listener stops and every session ends this way
-  before the process exits.
+- **When a connection ends.** A session ends when its client deletes it, or is idle for
+  `--session-idle`. A session is active, and its idle clock stops, while any holds: a request of it
+  is in flight (a POST, a DELETE, or its open GET event stream), a task it started still runs (a
+  `check`, a `background` process, a return), or a process started through it is alive. The clock
+  starts when none holds and again at any new activity; a session that only sent `initialize` is
+  idle from then. Note that an SDK client keeps a GET stream open while it is connected, which is
+  activity: a client that stays connected is not idle. At the bound a **peer's** session (opened
+  with a redeem secret) ends as any end of it does: its place rests, and the secret opens it again.
+  Any **other** session ends *without settling its place*: no return, no abandon, as a harness that
+  crashed leaves it. A persistent place is found again by the next make; a throwaway place stays
+  until the next sweep, which settles it from a process that does not hold it. Nothing of the
+  person's is returned by a timer; its derived places are left as they are. Either way the
+  `--max-sessions` slot is freed. Past `--max-sessions` a connection is answered 503. At SIGINT or
+  SIGTERM (or the stdio client's end, below) the listener stops and every session ends as a
+  stdio session's end does: its place is returned, or, for a peer's, rests, or is left for the
+  sweep if it holds derived places or a return failed.
 - **Standard input.** With `--listen`, a terminal or `/dev/null` as input is not served: the process
   serves the listener until SIGINT or SIGTERM. A piped input is served as one more session
   (the parent), and with `--exit-with-stdio` (the default) everything ends when that client does,
