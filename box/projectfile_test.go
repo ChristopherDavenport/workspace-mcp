@@ -2,9 +2,12 @@ package box
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
@@ -216,6 +219,71 @@ func TestAFileChangedWhileThePlaceWasMadeIsSaid(t *testing.T) {
 func TestServicesNamedWithNoImageListAreSaid(t *testing.T) {
 	c := projectKit(t, map[string]string{"workspace.md": "---\nservices:\n  file: compose.yaml\n---\n"}, nil)
 	if text := statementText(t, c); !strings.Contains(text, "workspace.md names services (compose.yaml), but this box lists no images for services (services.images), so none were started") {
+		t.Errorf("the statement:\n%s", text)
+	}
+}
+
+func TestAFoundPlaceAddsExactlyTheProjectChecksOfItsFirstMake(t *testing.T) {
+	m := newCheckMaker(t)
+	writeTree(t, m.dir, map[string]string{"go.mod": "module m\n", "workspace.md": projectMD})
+	o := m.options()
+	o.KeptRuns = 8
+	o.Allow.Persistent = true
+	o.Checks = nil
+	o.EcosystemChecks = EcosystemChecks{Enabled: []string{"go"}}
+	var foundID string // empty at the first make: the maker makes the place
+	o.Persistent = func(context.Context, string) (workspace.Made, bool, error) {
+		if foundID == "" {
+			return workspace.Made{}, false, nil
+		}
+		return workspace.Made{ID: foundID, Descriptor: workspace.Descriptor{Root: m.dir}, Place: fakePlace(), Persistent: true}, true, nil
+	}
+	srv := newBox(t, o)
+	firstR := client(t, srv)
+	first := cli{t: t, r: firstR}
+	mustOK(t, first, "make", `{"persistent":true}`)
+	before := statusNames(t, first)
+	if !slices.Contains(before, "unit") || !slices.Contains(before, "go-test") {
+		t.Fatalf("first make: %v", before)
+	}
+	// The project's go-test was refused at the first make: the shipped one stands.
+	if text := statementText(t, first); !strings.Contains(text, "go-test") || !strings.Contains(text, "ecosystem ships") && !strings.Contains(text, "shipped") {
+		t.Fatalf("the refusal is not noted:\n%s", text)
+	}
+	// A marker deleted since: the shipped go-test is no longer derived now.
+	if err := os.Remove(filepath.Join(m.dir, "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+	srv.mu.Lock()
+	for id := range srv.kept {
+		foundID = id
+	}
+	srv.mu.Unlock()
+	if rec, ok := srv.keptChecks(foundID); !ok || rec.Project == nil || len(rec.Project.Named) == 0 {
+		t.Fatalf("no project record kept at the first make: %+v %v\n%s", rec, ok, statementText(t, first))
+	}
+	firstR.Close() // the first session ends and lets the place go
+	second := cli{t: t, r: client(t, srv)}
+	for i := 0; ; i++ {
+		text, isErr := second.do("make", `{"persistent":true}`)
+		if !isErr {
+			break
+		}
+		if i > 100 || !strings.Contains(text, "held by another session") {
+			t.Fatalf("make: %s", text)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	got := statusNames(t, second)
+	if !slices.Contains(got, "unit") || !slices.Contains(got, "nolock") {
+		t.Errorf("the project's checks are not as at first make: %v\n%s", got, statementText(t, second))
+	}
+	for _, n := range got {
+		if n == "go-test" || n == "go-vet" {
+			t.Errorf("%s is in force in the found place: the refused project go-test came in under the shipped name (%v)", n, got)
+		}
+	}
+	if text := statementText(t, second); !strings.Contains(text, "found again") {
 		t.Errorf("the statement:\n%s", text)
 	}
 }

@@ -40,6 +40,14 @@ type keptProject struct {
 	// Dropped says the files were too large to keep whole: only their bodies are kept, and a
 	// found place has no project checks.
 	Dropped bool `json:"dropped,omitempty"`
+	// Named are the project checks that were in force at the first make, as Merge named
+	// them against the checks derived and configured then (with the files' bodies and
+	// checks taken out: a Named holds the file's path and hash only), and MergeNotes are
+	// what Merge said. A place found again adds exactly these and never merges again, since
+	// the checks derived now may differ (a marker deleted since) and a name refused then
+	// must stay refused.
+	Named      []project.Named `json:"named,omitempty"`
+	MergeNotes []string        `json:"merge_notes,omitempty"`
 }
 
 // projectFile reads the place's workspace.md files (at a fresh make) or takes what was recorded
@@ -52,7 +60,7 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 	if o.ProjectFileOff || s.engine == nil || s.child != nil {
 		return
 	}
-	var kp keptProject
+	var kp, fresh keptProject // fresh: what this make read, whole
 	if found {
 		rec, ok := s.srv.keptChecks(made.ID)
 		if !ok || rec.Project == nil {
@@ -77,17 +85,27 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 				}
 			}
 		}
+		if kp.InForce && len(kp.Files) > 0 {
+			kp.Named, kp.MergeNotes = project.Merge(kp.Files, derived, configured)
+			for i := range kp.Named {
+				kp.Named[i].File.Body, kp.Named[i].File.Checks, kp.Named[i].File.LanguageServers = "", nil, nil
+			}
+		}
+		fresh = kp
 		if b, _ := json.Marshal(kp); len(b) > maxKeptProject {
 			// Too large to keep whole: the bodies stay, the checks do not survive a find.
 			for i := range kp.Files {
 				kp.Files[i].Checks, kp.Files[i].LanguageServers = nil, nil
 			}
+			kp.Named, kp.MergeNotes = nil, nil
 			kp.Dropped = true
 		}
-		s.srv.keepProject(made.ID, &kp)
+		stored := kp // the record is a copy: what this make shows below may hold more
+		s.srv.keepProject(made.ID, &stored)
 		if kp.Dropped {
 			again, _ := s.readProject(ctx, made, mode) // this make still has them
 			kp.Files = again.Files
+			kp.Named, kp.MergeNotes = fresh.Named, fresh.MergeNotes
 		}
 	}
 	notes := slices.Clone(kp.Notes)
@@ -97,7 +115,7 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 	case kp.Dropped && found:
 		notes = append(notes, "workspace.md: its checks are not in force in this place found again: the files were too large to keep with it")
 	case kp.InForce && len(kp.Files) > 0:
-		named, mnotes := project.Merge(kp.Files, derived, configured)
+		named, mnotes := kp.Named, kp.MergeNotes
 		for _, n := range mnotes {
 			notes = append(notes, "workspace.md: "+one1(clean.Text(n)))
 		}
