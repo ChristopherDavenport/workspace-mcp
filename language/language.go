@@ -1,0 +1,470 @@
+// Package language serves language servers to a model as tools: machine 3 of
+// agentworkspace's docs/proposals/behaviours.md, over agentecosystem's lsp
+// package. The tools are language_server (status, start, stop), definition,
+// references, hover, symbols, rename and diagnostics. They are reads and
+// nothing is pushed: no event, and nothing attached to the result of write,
+// edit or bash. A server is started only by a query or by language_server
+// start, and only when the policy of the server's own configuration allows
+// it, since a language server runs the project's code to analyse it.
+//
+// One lsp.Manager serves a workspace, shared by every session of the server
+// that holds a Provider: a place has one server for each pair, not one for each
+// session. The Manager is made at the first use of the set, and ends with the
+// Provider's Close.
+package language
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ChristopherDavenport/agentecosystem/lsp"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/workspace-mcp/tools"
+	"github.com/ChristopherDavenport/workspace-mcp/toolset"
+)
+
+// ID and Version identify the language set. A change to what it holds, or to
+// how its tools behave, changes Version.
+const (
+	ID      = "workspace-mcp/language"
+	Version = "1"
+)
+
+// Flag is the command line flag that enables language servers, which a refused
+// start names.
+const Flag = "--language-servers"
+
+// MaxResultBytes is the most text one tool's result holds, as read's is.
+const MaxResultBytes = 100 << 10
+
+// Options configure a Provider.
+type Options struct {
+	// Enabled are the ecosystems whose language servers are on offer, as
+	// Resolve gives them. None means the set is not offered.
+	Enabled []string
+	// AllowStart decides whether a server may be started: a nil error allows it,
+	// and an error's text is told to the model with the refusal. It is asked
+	// for every start, an explicit language_server start and one a query asks
+	// for alike, with this exception: when it refuses a start that a query asked
+	// for, the refusal is remembered for that pair and later queries answer from
+	// the memory without asking again, until a language_server start asks (and
+	// clears the memory, whatever the answer). nil allows the ecosystems in
+	// Enabled: consent given beforehand in the server's own configuration (under
+	// serve the flag is that consent), and a refusal names the flag. A Go caller
+	// passes its own policy.
+	AllowStart func(ctx context.Context, p lsp.Pair) error
+	// LSP are the bounds of the manager. Its Allow must be nil: AllowStart is the
+	// policy, and New refuses a manager's own.
+	LSP lsp.Options
+	// MaxResultBytes is the most text a result holds; zero is the package's
+	// MaxResultBytes.
+	MaxResultBytes int
+
+	// MaxRunning is the most servers that run at once: a start past it stops the
+	// one idle longest, and says so. Zero is the library's default (4); negative
+	// is no cap.
+	MaxRunning int
+
+	// pairs replaces discovery, and overrides replaces the commands it gives, in
+	// tests.
+	pairs     func(ws workspace.Workspace, enabled []string) []lsp.Pair
+	overrides map[string][]string
+}
+
+// Resolve checks the names a flag or a caller gives and returns the ecosystems
+// they stand for, sorted and with no repeats: a name of a shipped language
+// server, or "all", which stands for every one. An empty list is none.
+func Resolve(names []string) ([]string, error) {
+	shipped := lsp.Shipped()
+	var out []string
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		switch {
+		case n == "":
+			continue
+		case n == "all":
+			for k := range shipped {
+				out = append(out, k)
+			}
+		default:
+			if _, ok := shipped[n]; !ok {
+				known := make([]string, 0, len(shipped))
+				for k := range shipped {
+					known = append(known, k)
+				}
+				slices.Sort(known)
+				return nil, fmt.Errorf("no language server is shipped for %q: want all or one of %s", n, strings.Join(known, ", "))
+			}
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+// StartHint and StopHint tell the model, in the manager's messages, how a
+// server is started and stopped.
+const (
+	startHint = "language_server (action start)"
+	stopHint  = "language_server (action stop)"
+)
+
+// discoverTimeout bounds one discovery, which reads the file system alone.
+const discoverTimeout = 30 * time.Second
+
+// discover finds the pairs on offer over ws for the enabled ecosystems, from the
+// project's marker files (lsp.Discover): the one place that decides which pairs
+// there are.
+func (p *Provider) discover(ctx context.Context, ws workspace.Workspace) ([]lsp.Pair, lsp.DiscoverReport, error) {
+	if p.o.pairs != nil {
+		return p.o.pairs(ws, p.o.Enabled), lsp.DiscoverReport{}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, discoverTimeout)
+	defer cancel()
+	return lsp.Discover(ctx, ws, lsp.DiscoverOptions{Ecosystems: p.o.Enabled, Overrides: p.o.overrides})
+}
+
+// Provider offers the language set and holds the managers behind it.
+type Provider struct {
+	o Options
+
+	mu     sync.Mutex
+	closed bool
+	mgrs   map[string]*entry // by the workspace's kind and root
+}
+
+// entry is the manager of a workspace, with what is kept for the workspace
+// across a rescan: what discovery said, and the starts a policy refused.
+type entry struct {
+	m  *lsp.Manager
+	st *entryState
+}
+
+// entryState is a workspace's own: a refusal in one workspace does not silence
+// the same pair in another.
+type entryState struct {
+	mu  sync.Mutex
+	rep lsp.DiscoverReport
+	// refused are the starts a query asked for that the policy refused, by pair,
+	// with the reason.
+	refused map[string]string
+}
+
+func newEntryState() *entryState { return &entryState{refused: map[string]string{}} }
+
+func (s *entryState) report() lsp.DiscoverReport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rep
+}
+
+func (s *entryState) setReport(r lsp.DiscoverReport) {
+	s.mu.Lock()
+	s.rep = r
+	s.mu.Unlock()
+}
+
+// explicitKey marks a context of an explicit language_server start.
+type explicitKey struct{}
+
+// workspaceKey names the workspace a manager serves: its kind and root. Two
+// values over one root are one workspace to the manager, which uses the first;
+// the key is a string, so any workspace type, comparable or not, has one.
+func workspaceKey(ws workspace.Workspace) string {
+	d := ws.Descriptor()
+	return d.Kind + "\x00" + d.Root
+}
+
+func pairKey(p lsp.Pair) string { return p.Ecosystem + "\x00" + p.Dir }
+
+// New is a Provider for o. It refuses an ecosystem that is not shipped.
+func New(o Options) (*Provider, error) {
+	if o.LSP.Allow != nil {
+		return nil, errors.New("language: Options.LSP.Allow is set: the policy is Options.AllowStart")
+	}
+	enabled, err := Resolve(o.Enabled)
+	if err != nil {
+		return nil, err
+	}
+	o.Enabled = enabled
+	return &Provider{o: o, mgrs: map[string]*entry{}}, nil
+}
+
+// Offered says whether the set is offered over ws: some ecosystem is enabled
+// and ws can start a process, which a language server needs.
+func (p *Provider) Offered(ws workspace.Workspace) bool {
+	if len(p.o.Enabled) == 0 {
+		return false
+	}
+	_, ok := ws.(workspace.Starter)
+	return ok
+}
+
+// Notes are the notes the place statement carries for the set: the pairs
+// discovery found, what it cut, noted or did not know, what starts a server and
+// what a server does, and how diagnostics are read. They are the server's own
+// words, so they are made. Taking them makes the manager, which runs discovery
+// and starts nothing.
+func (p *Provider) Notes(ctx context.Context, ws workspace.Workspace) []workspace.Note {
+	if !p.Offered(ws) {
+		return nil
+	}
+	var out []workspace.Note
+	note := func(format string, args ...any) {
+		out = append(out, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf(format, args...)})
+	}
+	e, err := p.entry(ctx, ws.(workspace.Starter))
+	if err != nil {
+		note("language servers: discovery failed: %s", one(err.Error()))
+	} else {
+		for _, pr := range e.m.Pairs() {
+			note("language server %s in %q: %s, off until a query or language_server start asks for it", one(pr.Ecosystem), one(dirName(pr.Dir)), one(strings.Join(pr.Command, " ")))
+		}
+		if len(e.m.Pairs()) == 0 {
+			note("language servers: no project of the enabled ecosystems (%s) was found", strings.Join(p.o.Enabled, ", "))
+		}
+		for _, l := range reportLines(e.st.report()) {
+			note("%s", l)
+		}
+	}
+	note("a language server runs the project's code to analyse it; nothing starts one but a query or language_server start; diagnostics are read with the diagnostics tool, never pushed")
+	return out
+}
+
+// reportLines say what discovery cut, noted or did not know, a line each.
+func reportLines(r lsp.DiscoverReport) []string {
+	var out []string
+	if r.DirsCut {
+		out = append(out, "language server discovery: the walk stopped short, so a project may be missing")
+	}
+	if r.EntriesCut {
+		out = append(out, "language server discovery: the walk read its bound of directory entries")
+	}
+	if r.PairsCut {
+		out = append(out, "language server discovery: more projects were found than are served")
+	}
+	for _, n := range r.Notes {
+		out = append(out, "language server discovery: "+one(n))
+	}
+	for _, u := range r.Unknown {
+		out = append(out, "language server discovery: no language server is shipped for "+one(u))
+	}
+	return out
+}
+
+// Builder is the language set's builder: the tools over the shared manager. The
+// session's workspace must be able to start a process (Offered).
+func (p *Provider) Builder() toolset.Builder {
+	return func(e toolset.Env) (toolset.Set, error) {
+		ws := e.Workspace
+		if ws == nil {
+			return toolset.Set{}, errors.New("the language tools need a workspace")
+		}
+		st, ok := ws.(workspace.Starter)
+		if !ok || len(p.o.Enabled) == 0 {
+			return toolset.Set{}, errors.New("the language tools need language servers enabled and a workspace that starts processes")
+		}
+		files := e.Files
+		if files == nil {
+			files = tools.NewFiles(ws)
+		}
+		t := &toolkit{p: p, files: files, ws: st}
+		return toolset.Set{ID: ID, Version: Version, Tools: t.tools()}, nil
+	}
+}
+
+// entry is the shared manager of the workspace ws, made at the first use: it
+// runs discovery, which reads the file system and starts no server.
+func (p *Provider) entry(ctx context.Context, ws workspace.Starter) (*entry, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, lsp.ErrClosed
+	}
+	key := workspaceKey(ws)
+	if e := p.mgrs[key]; e != nil {
+		return e, nil
+	}
+	st := newEntryState()
+	m, rep, err := p.build(ctx, ws, st)
+	if err != nil {
+		return nil, err
+	}
+	st.setReport(rep)
+	e := &entry{m: m, st: st}
+	p.mgrs[key] = e
+	return e, nil
+}
+
+// build discovers the pairs of ws and makes a manager over them, whose policy
+// is p's with st's memory of refusals.
+func (p *Provider) build(ctx context.Context, ws workspace.Starter, st *entryState) (*lsp.Manager, lsp.DiscoverReport, error) {
+	pairs, rep, err := p.discover(ctx, ws)
+	if err != nil {
+		return nil, rep, fmt.Errorf("language server discovery: %w", err)
+	}
+	o := p.o.LSP
+	o.Allow = func(ctx context.Context, pr lsp.Pair) error { return p.allow(ctx, st, pr) }
+	o.StartHint, o.StopHint = startHint, stopHint
+	if p.o.MaxRunning != 0 {
+		o.MaxRunning = p.o.MaxRunning
+	}
+	m, err := lsp.NewManager(ws, pairs, o)
+	return m, rep, err
+}
+
+// manager is the shared manager of ws.
+func (p *Provider) manager(ctx context.Context, ws workspace.Starter) (*lsp.Manager, error) {
+	e, err := p.entry(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	return e.m, nil
+}
+
+// rescan runs discovery again. A Manager cannot change its pairs once made, so
+// a changed set of pairs means a new manager; that is refused while any server is
+// starting or ready, since it would end them. A set that has not changed leaves
+// the manager, and what it knows, as it is. It returns the pairs added and removed.
+//
+// Discovery and the making of the new manager run outside the provider's lock;
+// under it the set is compared, nothing is checked to be starting or ready, and
+// the entry is swapped, so a query that arrives after gets the new manager. The
+// old manager is closed outside the lock: a query that was in it ends with the
+// manager's own closed error, and no server of it is left running.
+func (p *Provider) rescan(ctx context.Context, ws workspace.Starter) (added, removed []lsp.Pair, rep lsp.DiscoverReport, err error) {
+	key := workspaceKey(ws)
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, nil, rep, lsp.ErrClosed
+	}
+	st := newEntryState()
+	if old := p.mgrs[key]; old != nil {
+		st = old.st
+	}
+	p.mu.Unlock()
+
+	fresh, rep, err := p.build(ctx, ws, st)
+	if err != nil {
+		return nil, nil, rep, err
+	}
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		fresh.Close()
+		return nil, nil, rep, lsp.ErrClosed
+	}
+	cur := p.mgrs[key]
+	if cur == nil {
+		st.setReport(rep)
+		p.mgrs[key] = &entry{m: fresh, st: st}
+		p.mu.Unlock()
+		return fresh.Pairs(), nil, rep, nil
+	}
+	added, removed = diffPairs(cur.m.Pairs(), fresh.Pairs())
+	if len(added) == 0 && len(removed) == 0 {
+		cur.st.setReport(rep)
+		p.mu.Unlock()
+		fresh.Close()
+		return nil, nil, rep, nil
+	}
+	for _, s := range cur.m.Status() {
+		if s.State == lsp.StateStarting || s.State == lsp.StateReady {
+			p.mu.Unlock()
+			fresh.Close()
+			return nil, nil, rep, fmt.Errorf("the language server %s in %s is %s, and a changed set of servers needs the manager made again, which would end it: stop it first with %s, then rescan", one(s.Ecosystem), one(dirName(s.Dir)), s.State, stopHint)
+		}
+	}
+	cur.st.setReport(rep)
+	p.mgrs[key] = &entry{m: fresh, st: cur.st}
+	p.mu.Unlock()
+	cur.m.Close()
+	return added, removed, rep, nil
+}
+
+// diffPairs are the pairs of next that are not in prev, and those of prev not in
+// next: by ecosystem, directory and command.
+func diffPairs(prev, next []lsp.Pair) (added, removed []lsp.Pair) {
+	same := func(a, b lsp.Pair) bool {
+		return a.Ecosystem == b.Ecosystem && a.Dir == b.Dir && slices.Equal(a.Command, b.Command) && slices.Equal(a.Globs, b.Globs)
+	}
+	for _, n := range next {
+		if !slices.ContainsFunc(prev, func(x lsp.Pair) bool { return same(x, n) }) {
+			added = append(added, n)
+		}
+	}
+	for _, o := range prev {
+		if !slices.ContainsFunc(next, func(x lsp.Pair) bool { return same(x, o) }) {
+			removed = append(removed, o)
+		}
+	}
+	return added, removed
+}
+
+// allow is the manager's start policy, over st's memory of refusals.
+func (p *Provider) allow(ctx context.Context, st *entryState, pr lsp.Pair) error {
+	key := pairKey(pr)
+	explicit := ctx.Value(explicitKey{}) != nil
+	if !explicit {
+		st.mu.Lock()
+		reason, ok := st.refused[key]
+		st.mu.Unlock()
+		if ok {
+			return fmt.Errorf("not started: refused (%s); language_server start asks again", reason)
+		}
+	}
+	err := p.decide(ctx, pr)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	switch {
+	case explicit:
+		delete(st.refused, key)
+	case err != nil && ctx.Err() == nil:
+		st.refused[key] = err.Error()
+	}
+	return err
+}
+
+// decide asks the policy.
+func (p *Provider) decide(ctx context.Context, pr lsp.Pair) error {
+	if p.o.AllowStart != nil {
+		return p.o.AllowStart(ctx, pr)
+	}
+	if slices.Contains(p.o.Enabled, pr.Ecosystem) {
+		return nil
+	}
+	return fmt.Errorf("the %s language server is not enabled: start the server with %s=%s", one(pr.Ecosystem), Flag, one(pr.Ecosystem))
+}
+
+// Close ends every language server of every manager. The Provider offers nothing
+// after it.
+func (p *Provider) Close() error {
+	p.mu.Lock()
+	p.closed = true
+	ms := make([]*lsp.Manager, 0, len(p.mgrs))
+	for _, e := range p.mgrs {
+		ms = append(ms, e.m)
+	}
+	p.mgrs = map[string]*entry{}
+	p.mu.Unlock()
+	var errs []error
+	for _, m := range ms {
+		errs = append(errs, m.Close())
+	}
+	return errors.Join(errs...)
+}
+
+func (p *Provider) maxBytes() int {
+	if p.o.MaxResultBytes > 0 {
+		return p.o.MaxResultBytes
+	}
+	return MaxResultBytes
+}

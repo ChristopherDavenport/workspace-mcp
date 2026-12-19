@@ -18,6 +18,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	lang "github.com/ChristopherDavenport/workspace-mcp/language"
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/place"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
@@ -51,6 +52,8 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 	instance := fs.String("instance", "", "the file system's instance as the session records it: a container's ID, set when a restart gives a new file system")
 	project := fs.String("project", "", "the project's identity where --ref is not it, such as a box's name beside its image's digest; the default is the ref")
 	serversFile := fs.String("servers", "", "a JSON file declaring MCP servers a client may start, each run in --dir ({\"servers\":[{\"name\",\"description\",\"command\",\"args\",\"env\"}]}); needs --processes; outside --dir, owned by this user and writable by no other; each command an absolute path or a bare name, of a program outside --dir; no secrets, since the client can run commands here")
+	languageServers := fs.String("language-servers", "", "the language servers a query or language_server start may start, as a comma list of ecosystems ("+strings.Join(languageNames(), ", ")+") or all; empty offers no language tools. A language server runs the project's code to analyse it, so naming an ecosystem here is the consent to start its server; nothing starts one but a query or language_server start; needs a workspace that starts processes")
+	languageMax := fs.Int("language-servers-max", 0, "the most language servers that run at once (0 is the library's default, 4): a start past it stops the one idle longest, and says so")
 	var passEnv []string
 	fs.Func("pass-env", "a variable to pass to the tools' processes although it looks like a credential (repeat for each); it reaches every command the model runs, so it is for what is not secret", func(v string) error {
 		if v == "" || strings.ContainsFunc(v, func(r rune) bool { return r == '=' || r == ',' || unicode.IsSpace(r) }) {
@@ -154,6 +157,19 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 		}
 		servers = s
 	}
+	if *languageMax < 0 {
+		fmt.Fprintf(std.Err, "%s: --language-servers-max %d is negative\n", name, *languageMax)
+		return 2
+	}
+	var language []string
+	if *languageServers != "" {
+		l, err := lang.Resolve(strings.Split(*languageServers, ","))
+		if err != nil {
+			fmt.Fprintf(std.Err, "%s: --language-servers: %v\n", name, err)
+			return 2
+		}
+		language = l
+	}
 	// The same framing as sdk.StdioTransport, over the streams given. Its
 	// writer is not closed with the connection, so standard output stays
 	// open for the process's end.
@@ -161,7 +177,7 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 	if err := serveDir(ctx, t, *dir, o, serveOptions{
 		processes: *processes, maxRead: *maxRead, place: made, observe: *observe, env: env,
 		kind: *kind, ref: *ref, host: *host, instance: *instance, project: *project,
-		servers: servers, programs: programs,
+		servers: servers, programs: programs, language: language, languageMax: *languageMax,
 	}); err != nil {
 		fmt.Fprintf(std.Err, "%s: %v\n", o.name(), err)
 		return 1
@@ -180,6 +196,8 @@ type serveOptions struct {
 	kind, ref, host, instance, project string
 	servers                            []handshake.DeclaredServer // nil is no declaration
 	programs                           []string                   // what each server's command names
+	language                           []string                   // the ecosystems whose language servers may start, resolved; none offers no language tools
+	languageMax                        int                        // the most language servers running at once; 0 is the library's default
 }
 
 // hasControl reports whether v holds a control character, which nothing a
@@ -294,6 +312,20 @@ func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so se
 	if err != nil {
 		return errors.Join(err, ws.Close())
 	}
+	made := so.place
+	// The language servers end before the workspace they run in does.
+	var prov *lang.Provider
+	if len(so.language) > 0 {
+		prov, err = lang.New(lang.Options{Enabled: so.language, AllowStart: o.AllowStart, MaxRunning: so.languageMax})
+		if err != nil {
+			return errors.Join(err, ws.Close())
+		}
+		if !prov.Offered(ws) {
+			return errors.Join(errors.New("--language-servers needs a workspace that starts processes, which this one does not"), ws.Close())
+		}
+		sets = append(sets, prov.Builder())
+		made = withNotes(made, prov.Notes(ctx, ws))
+	}
 	env := toolset.Env{Workspace: ws, Files: files, MaxReadBytes: so.maxRead}
 	srv, err := offer.NewServer(offer.ServeOptions{
 		Name:         defaultName,
@@ -303,13 +335,37 @@ func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so se
 		Done:         ctx.Done(),
 		MaxReadBytes: so.maxRead,
 		Processes:    so.processes,
-		Place:        so.place,
+		Place:        made,
 		Observe:      so.observe,
 
 		ServersDigest: digest,
 	}, env, sets...)
 	if err != nil {
-		return errors.Join(err, ws.Close())
+		var perr error
+		if prov != nil {
+			perr = prov.Close()
+		}
+		return errors.Join(err, perr, ws.Close())
 	}
-	return errors.Join(srv.Run(ctx, t), srv.Close(), ws.Close())
+	runErr := errors.Join(srv.Run(ctx, t), srv.Close())
+	if prov != nil {
+		runErr = errors.Join(runErr, prov.Close())
+	}
+	return errors.Join(runErr, ws.Close())
+}
+
+// withNotes is the made part with notes added, a copy: nil made is none.
+func withNotes(made *workspace.Place, notes []workspace.Note) *workspace.Place {
+	var p workspace.Place
+	if made != nil {
+		p = *made
+	}
+	p.Notes = append(slices.Clone(p.Notes), notes...)
+	return &p
+}
+
+// languageNames are the ecosystems with a shipped language server.
+func languageNames() []string {
+	names, _ := lang.Resolve([]string{"all"})
+	return names
 }

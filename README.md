@@ -364,6 +364,87 @@ environment it began with to your user.
 
 Not yet: serving over HTTP.
 
+## Language servers
+
+`workspace-mcp serve --language-servers=go,rust [--language-servers-max=N]` (or `all`) offers the set
+`workspace-mcp/language`: the tools a model asks a language server with. The
+flag is empty by default and then the set is not offered; it is also only offered
+over a workspace that can start a process. The ecosystems are those with a
+shipped server (agentecosystem's `lsp.Shipped`: go, rust, typescript, python), and
+the servers are found by looking through the place for their marker files
+(`lsp.Discover`: a `go.mod`, a `Cargo.toml`, a `tsconfig.json` or `package.json`, a
+`pyproject.toml`, `setup.py` or `requirements.txt`): each Go module is a server of its
+own, except those a `go.work` at the root names, which are one at the root; for the
+others the top-most project of a nest. Discovery reads the file system alone, once
+when the manager is made (at the first use, or for the statement), and its cuts,
+notes and unknown names are in the place statement and in `language_server status`,
+a line each. Only gopls has been run against it. The
+servers are the project's own tools, and a language server runs the project's
+code to analyse it, so naming an ecosystem in the flag is the consent to start its
+server. One manager serves the workspace, shared by every session of the server,
+and ends with it.
+
+- `language_server {action, ecosystem?, dir?}`: `status` lists every server (state
+  off, starting, ready or failed, its command, how many times it was started, for
+  a failed one what it printed, and for one stopped to make room what for) and what
+  discovery cut or noted; `start` and `stop` act on the named one, or on all. A server
+  that failed stays failed until `start`; nothing restarts it. `rescan` runs discovery
+  again (after a project is added) and reports the servers added and removed. It stops
+  nothing, and the manager cannot change its servers once made, so a changed set is
+  refused while a server is starting or ready, with a message naming `stop`; then the
+  manager is made again (a set that has not changed leaves everything as it is).
+- At most `--language-servers-max` servers run at once (default 4, the library's; the Go
+  option is `MaxRunning`): a start past it stops the one idle longest, and the result
+  says so with a `stopped:` line, and `status` shows what it was stopped for.
+- `definition`, `references {include_declaration?}`, `hover`, each
+  `{file, line, column | symbol, occurrence?}`: the line is 1-based and the column
+  is in characters; `symbol` is text to find on the line.
+- `symbols {file | query}`: a file's symbols, or a search of the workspace's, across
+  the servers that are running.
+- `rename {file, line, column | symbol, new_name}`: returns the edits and applies
+  nothing; the model applies each with `edit`.
+- `diagnostics {file?}`: a file's, or with none those of every running server.
+  Nothing is pushed: no event, and nothing is attached to the result of `write`,
+  `edit` or `bash`. A file the server has not answered for since its last change is
+  listed as `unsettled`.
+
+A query starts the server that covers its file when the policy allows it, and
+nothing else does (`symbols` with a query and `diagnostics` with no file start none);
+a query that starts one says `started during this call: <ecosystem> <dir> (start N)` first (the servers are shared, so another session's start in the same moment is reported too). A start
+that is not allowed says so, naming the flag. A Go program that serves the set
+itself passes `command.Options.AllowStart` or builds a `language.Provider` with
+its own `AllowStart`: it is asked for every start, explicit or a query's, and
+under `serve` the flag is the consent. When it refuses a start a query asked for,
+the refusal is remembered for that pair: later queries answer "not started: refused
+(<reason>); language_server start asks again" without asking, and an explicit
+`language_server start` always asks and clears the memory, whatever the answer.
+
+The memory of a refused start belongs to the workspace too. The servers belong to the workspace, shared by every session of the server (they
+are kept by the workspace's kind and root, so one root has one manager whatever
+workspace value a session holds, and the first value's workspace runs the servers),
+so `stop` and `start` act for every session.
+
+Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing). A query claims the file it reads, and, when the server that covers the
+file is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
+policy that allows reads does not thereby allow a start; `language_server` claims
+`language_server:<action>:<ecosystem>:<dir>` (dir `.` is the root), for each pair
+when none is named.
+
+What a server wrote is never trusted to shape a result. It is cleaned of control
+characters, DEL, C1 controls and bidi controls, shown on one line where it is a
+name, a message or a file, and where it is longer (hover text, what a failed server
+printed, a rename's new text of several lines) it is a block under a label of ours
+with every line prefixed `  | `, so only the tool's own words begin a line.
+
+Results are text, one location a line as `path:line:col: text`, with a first line
+for what the model must know: `started during this call: <ecosystem> <dir> (start N)`, `stopped: <pair>
+to start <pair>; at most N run at once`, `not answered: <why>` (and the state, and the
+pairs when none covers the file), `the server may be behind`, `truncated: N more` (or
+`truncated`), `unsettled: <files>`. A result is at most 100 KiB. The place statement lists the
+servers. The box does not offer the set yet: it would need the same flag on the
+place's own `serve`, a `language_servers` member in its config, and the server's
+binary in the image.
+
 ## A remote over ssh
 
 `connect.SSH` is a `Dialer` to the standard tools acting in a directory on

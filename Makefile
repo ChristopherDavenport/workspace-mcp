@@ -37,6 +37,7 @@ deps:
 	  | grep -v '^go.yaml.in/yaml/v3' \
 	  | grep -v '^github.com/ChristopherDavenport/agenttool' \
 	  | grep -v '^github.com/ChristopherDavenport/agentworkspace' \
+	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/lsp' \
 	  | grep -v '^github.com/ChristopherDavenport/agentpolicy' \
 	  | grep -v '^github.com/ChristopherDavenport/openresponses' \
 	  | grep -v '^github.com/ChristopherDavenport/agentturn$$' \

@@ -20,6 +20,7 @@ import (
 	"runtime/debug"
 	"slices"
 
+	"github.com/ChristopherDavenport/agentecosystem/lsp"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/container"
 
@@ -58,6 +59,13 @@ type Options struct {
 	// With serve --servers the workspace given is not a *workspace.Local but a
 	// wrapper of one, whose Unwrap() workspace.Workspace gives the Local.
 	Sets func(ws workspace.Workspace, files *tools.Files) ([]toolset.Builder, error)
+	// AllowStart is the policy for starting a language server, which serve's
+	// --language-servers offers. It is asked for every start, a language_server
+	// start and one a query asks for alike (a refusal of a query's start is
+	// remembered for the pair until a language_server start asks again), and a
+	// non-nil error refuses it with its text. nil allows the ecosystems the flag
+	// names: under serve the flag is the consent.
+	AllowStart func(ctx context.Context, p lsp.Pair) error
 	// Self are the words that reach Main in this program's binary, such as
 	// {"workspace-mcp"} for "dax workspace-mcp"; none for workspace-mcp
 	// itself. A box runs this binary again, as the offering in a place
