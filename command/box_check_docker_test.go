@@ -1,0 +1,283 @@
+//go:build docker
+
+package command
+
+// A real-docker run of the box's checks (machine 1, verified work): a Go
+// module with a test file, a check that builds the test binary in one step and
+// runs it in another over a snapshot of the place with the test file restored
+// from the pin, and the tools that move through it. It runs the image named by
+// AGENTWORKSPACE_CHECKOUT_IMAGE, which must have sh, git and go, under the
+// runtime AGENTWORKSPACE_CHECKOUT_RUNTIME (the box's default when unset). The
+// test is skipped when the image is unset.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ChristopherDavenport/agenttool"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/connect"
+)
+
+const (
+	checkSource    = "package chk\n\n// Add adds.\nfunc Add(a, b int) int { return a + b }\n"
+	checkBugSource = "package chk\n\n// Add adds.\nfunc Add(a, b int) int { return a - b }\n"
+	checkTest      = "package chk\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal(\"Add(2, 3) is not 5\")\n\t}\n}\n"
+	checkAlwaysOK  = "package chk\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n"
+)
+
+// checkReply is what a check answers, as the box's README says it.
+type checkReply struct {
+	Check      string `json:"check"`
+	Run        int    `json:"run"`
+	State      string `json:"state"`
+	Why        string `json:"why"`
+	Definitive bool   `json:"definitive"`
+	Restored   []string
+	Trees      []struct{ Path, Tree string }
+	Steps      struct {
+		Run struct {
+			Commands []struct {
+				Exit   int    `json:"exit"`
+				Output string `json:"output"`
+			} `json:"commands"`
+		} `json:"run"`
+	} `json:"steps"`
+}
+
+func TestDockerBoxCheck(t *testing.T) {
+	image := os.Getenv("AGENTWORKSPACE_CHECKOUT_IMAGE")
+	if image == "" {
+		t.Skip("AGENTWORKSPACE_CHECKOUT_IMAGE is unset: name an image with sh, git and go to run it")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		full := append([]string{"-C", dir, "-c", "user.name=dax", "-c", "user.email=dax@example.com"}, args...)
+		out, err := exec.CommandContext(ctx, "git", full...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+
+	root := t.TempDir()
+	bin := filepath.Join(root, "workspace-mcp")
+	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/workspace-mcp")
+	build.Dir = ".." // the module root
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build workspace-mcp: %v\n%s", err, out)
+	}
+
+	// The location: a Go module with a source and its test, committed.
+	repo := filepath.Join(root, "repo")
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"go.mod":       "module example.com/chk\n\ngo 1.21\n",
+		"calc.go":      checkSource,
+		"calc_test.go": checkTest,
+	} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(repo, "init", "--quiet")
+	git(repo, "add", ".")
+	git(repo, "commit", "--quiet", "-m", "init")
+
+	// The config: the check "test" builds the test binary into {out} in the
+	// build step and runs it in the run step, over a tree with calc_test.go laid
+	// back from the pin; the box refuses writes to it.
+	cfg := map[string]any{
+		"image":     image,
+		"state_dir": filepath.Join(root, "state"),
+		"lock_dir":  filepath.Join(root, "lock"),
+		"checks": map[string]any{"test": map[string]any{
+			"description":   "the person's tests",
+			"refuse_writes": true,
+			"plan": map[string]any{
+				"build":   []any{map[string]any{"argv": []string{"go", "test", "-c", "-o", "{out}/t.test", "."}}},
+				"run":     []any{map[string]any{"argv": []string{"{out}/t.test", "-test.v"}}},
+				"restore": []string{"calc_test.go"},
+			},
+		}},
+	}
+	if rt := os.Getenv("AGENTWORKSPACE_CHECKOUT_RUNTIME"); rt != "" {
+		cfg["runtime"] = rt
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(root, "box.json")
+	if err := os.WriteFile(cfgPath, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, bin, "box", "--config", cfgPath, "--dir", repo)
+	cmd.Stderr = &stderr
+	r, err := connect.Connect(ctx, &sdk.CommandTransport{Command: cmd}, connect.ConnectOptions{Name: "test", Version: "1"})
+	if err != nil {
+		t.Fatalf("connect: %v\nstderr: %s", err, stderr.String())
+	}
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Errorf("close: %v\nstderr: %s", err, stderr.String())
+		}
+	}()
+	foundSet := false
+	for _, s := range r.Sets() {
+		if s.ID == "workspace-mcp/check" {
+			foundSet = true
+		}
+	}
+	if !foundSet {
+		t.Fatalf("the box offers no check set: %v\nstderr: %s", r.Sets(), stderr.String())
+	}
+
+	// call runs a tool with its arguments as JSON: inline, so a check answers
+	// when it ends. Its answer is the text, and whether the call failed.
+	call := func(tool string, args any) (string, bool) {
+		t.Helper()
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := r.Call(ctx, connect.Call{Tool: tool, Call: agenttool.Call{ID: tool, Args: raw}})
+		if err != nil {
+			return err.Error() + "\n" + res.Output.String(), true
+		}
+		return res.Output.String(), false
+	}
+	must := func(tool string, args any) string {
+		t.Helper()
+		text, failed := call(tool, args)
+		if failed {
+			t.Fatalf("%s: %s\nstderr: %s", tool, text, stderr.String())
+		}
+		return text
+	}
+	check := func() checkReply {
+		t.Helper()
+		var rep checkReply
+		text := must("check", map[string]string{"name": "test"})
+		if err := json.Unmarshal([]byte(text), &rep); err != nil {
+			t.Fatalf("check answered %q: %v", text, err)
+		}
+		if strings.Contains(text, root) {
+			t.Errorf("a check result holds a host path: %s", text)
+		}
+		return rep
+	}
+	status := func() (done []string, treeIsRun string) {
+		t.Helper()
+		var st struct {
+			Checks []struct {
+				Check     string `json:"check"`
+				TreeIsRun string `json:"tree_is_run"`
+			} `json:"checks"`
+			Done []string `json:"done"`
+		}
+		if err := json.Unmarshal([]byte(must("check_status", map[string]string{})), &st); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range st.Checks {
+			if c.Check == "test" {
+				treeIsRun = c.TreeIsRun
+			}
+		}
+		return st.Done, treeIsRun
+	}
+
+	must("make", map[string]any{})
+
+	// The source is broken: the person's test fails.
+	must("write", map[string]string{"path": "calc.go", "content": checkBugSource})
+	rep := check()
+	if rep.State != "failed" || rep.Run != 1 || !rep.Definitive || !strings.Contains(rep.Why, "run command 0") {
+		t.Fatalf("a broken source: %+v", rep)
+	}
+	if out := rep.Steps.Run.Commands[0].Output; !strings.Contains(out, "FAIL") {
+		t.Errorf("the failed run's output lacks FAIL: %q", out)
+	}
+	if done, _ := status(); len(done) != 0 {
+		t.Errorf("done lists %v after a failed run", done)
+	}
+
+	// The source is fixed: the check passes, and it is done.
+	must("write", map[string]string{"path": "calc.go", "content": checkSource})
+	rep = check()
+	if rep.State != "passed" || rep.Run != 2 || len(rep.Trees) == 0 {
+		t.Fatalf("a fixed source: %+v", rep)
+	}
+	if done, tree := status(); !slices.Equal(done, []string{"test"}) || tree != "true" {
+		t.Errorf("after a pass: done %v, tree_is_run %q", done, tree)
+	}
+	var out struct {
+		Output string `json:"output"`
+	}
+	if err := json.Unmarshal([]byte(must("check_output", map[string]any{"run": 2, "step": "run", "command": 0})), &out); err != nil || !strings.Contains(out.Output, "PASS") {
+		t.Errorf("check_output of the passing run: %q, %v", out.Output, err)
+	}
+
+	// A write to the test file is refused, before it reaches the place.
+	if text, failed := call("write", map[string]string{"path": "calc_test.go", "content": checkAlwaysOK}); !failed || !strings.Contains(text, "restored from the pin") {
+		t.Errorf("a write to the test file gave %q, failed %v; want it refused", text, failed)
+	}
+
+	// bash is not policed, but the run restores the test: a test rewritten to
+	// always pass does not hide a broken source, and the file is in restored.
+	rewrite := json.RawMessage(`{"command":"printf 'package chk\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n' > calc_test.go"}`)
+	facts, err := r.Facts(ctx, connect.Call{Tool: "bash", Call: agenttool.Call{ID: "rewrite", Args: rewrite}})
+	if err != nil {
+		t.Fatalf("bash facts: %v", err)
+	}
+	if facts.Rewrite != nil {
+		rewrite = facts.Rewrite
+	}
+	if res, err := r.Call(ctx, connect.Call{Tool: "bash", Call: agenttool.Call{ID: "rewrite", Args: rewrite}}); err != nil {
+		t.Fatalf("bash rewrite: %v\n%s", err, res.Output.String())
+	}
+	must("write", map[string]string{"path": "calc.go", "content": checkBugSource})
+	rep = check()
+	if rep.State != "failed" || !slices.Contains(rep.Restored, "calc_test.go") {
+		t.Fatalf("a rewritten test over a broken source: %+v; want failed, with calc_test.go restored", rep)
+	}
+
+	// The source is fixed again: passed, and the returned tree is the run's.
+	must("write", map[string]string{"path": "calc.go", "content": checkSource})
+	rep = check()
+	if rep.State != "passed" || !slices.Contains(rep.Restored, "calc_test.go") {
+		t.Fatalf("a fixed source with a rewritten test: %+v", rep)
+	}
+	text := must("return", map[string]any{})
+	var ret struct {
+		Checks []struct {
+			Check     string `json:"check"`
+			LastRun   int    `json:"last_run"`
+			State     string `json:"state"`
+			TreeIsRun string `json:"returned_tree_is_run"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal([]byte(text), &ret); err != nil {
+		t.Fatalf("return answered %q: %v", text, err)
+	}
+	if len(ret.Checks) != 1 || ret.Checks[0].Check != "test" || ret.Checks[0].State != "passed" || ret.Checks[0].TreeIsRun != "true" {
+		t.Errorf("return's checks: %+v\n%s", ret.Checks, text)
+	}
+}

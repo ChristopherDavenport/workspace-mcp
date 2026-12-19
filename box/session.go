@@ -34,6 +34,7 @@ type session struct {
 	l   *lazy
 	v   *view
 	pl  *place
+	cs  *checkState
 
 	// endMu serialises the ends of the place: return, abandon, and the
 	// session's settlement (end, and a make that settles its own place). Only
@@ -58,7 +59,9 @@ type session struct {
 func (s *Server) newSession() *session {
 	l := s.rel.lazy()
 	v := newView()
-	return &session{srv: s, l: l, v: v, pl: newPlace(l, v)}
+	sess := &session{srv: s, l: l, v: v, pl: newPlace(l, v), cs: newCheckState()}
+	l.guard = sess.guardWrite
+	return sess
 }
 
 // makePlace is the make tool: the server's request with the mode and
@@ -284,6 +287,7 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 	if observed != nil {
 		st = workspace.MergePlace(m.Place, *observed)
 	}
+	st.Notes = append(slices.Clone(st.Notes), s.srv.checkNotes()...)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stmt == nil {
@@ -372,7 +376,7 @@ func (s *session) endWith(ctx context.Context, name string, end func(context.Con
 		s.endName, s.endErr = name, err
 		s.mu.Unlock()
 	}
-	return done(res, err)
+	return s.shapeEnd(name, res, err)
 }
 
 // end is the session's end: the place is settled unless it was returned or

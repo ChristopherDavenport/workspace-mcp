@@ -96,7 +96,13 @@ until it is switched to this one.
   this module may import it.
 - `box`: a made place as one MCP server (`docs/plans/box-offering.md`), with
   the units it offers beside the place (`Options.Units`, an interface, so
-  that `box` imports no docker code and not `unit`).
+  that `box` imports no docker code and not `unit`). Its checks (`checks.go`,
+  `checkmatch.go`; machine 1 of agentworkspace's `docs/proposals/behaviours.md`)
+  are the set `workspace-mcp/check`: `Options.Checks` are the server's own
+  plans, run through the maker's optional `PlanRunner` and `TreeNamer`, and
+  `checkmatch.go` copies checkout's restore-pattern grammar, so a change there
+  is made here too. No result may hold a host path: a run's output files are
+  read through an `os.Root` on its directory, never following a link.
 - `unit`: MCP servers in containers of their own (a box's units): a `Set` of
   `Unit`s over `container.Starter`, offered with `workspace.Offer` and
   agentredact's `secrets` filter, with each unit's place statement and the

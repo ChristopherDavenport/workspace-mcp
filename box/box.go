@@ -68,6 +68,16 @@ type Options struct {
 	// sees the hang-up closes Units then. The box itself closes only the
 	// processes a session started, at the session's end.
 	Units Units
+	// Checks are the named checks the model may run, from the server's own
+	// config (never read from the place). They are offered only when Maker is
+	// also a workspace.PlanRunner and a workspace.TreeNamer.
+	Checks map[string]Check
+	// KeptRuns is how many runs' output the maker keeps, which a check's result
+	// says. Zero is eight, checkout's default.
+	KeptRuns int
+	// ClipBytes is how much of the end of a command's output a check's result
+	// carries. Zero is 4 KiB.
+	ClipBytes int
 	// ReturnTimeout bounds the return of a session's place at the session's
 	// end. Zero is ten minutes.
 	ReturnTimeout time.Duration
@@ -96,6 +106,8 @@ type Server struct {
 	rel *relay
 	// statements are the units' statements, by name; nil without Units.
 	statements map[string]workspace.Place
+	// checks are the validated checks; nil when none is offered.
+	checks *checks
 
 	mu     sync.Mutex
 	closed bool
@@ -118,11 +130,15 @@ func NewServer(o Options) (*Server, error) {
 	case o.Sets == nil:
 		return nil, errors.New("box: no Sets")
 	}
+	cks, err := newChecks(o.Maker, o.Checks)
+	if err != nil {
+		return nil, err
+	}
 	rel, err := newRelay(o.Sets, o.MaxReadBytes)
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's sets: %w", err)
 	}
-	s := &Server{o: o, rel: rel, holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
+	s := &Server{o: o, rel: rel, checks: cks, holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
 	if o.Units != nil {
 		if s.statements, err = unitStatements(o.Units); err != nil {
 			return nil, err
@@ -137,7 +153,11 @@ func NewServer(o Options) (*Server, error) {
 // ends. Server.Close waits for that.
 func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSession, error) {
 	sess := s.newSession()
-	sets := append([]toolset.Builder{sess.lifecycle(), sess.fetchSet()}, s.rel.builders(sess.l)...)
+	first := []toolset.Builder{sess.lifecycle(), sess.fetchSet()}
+	if s.checks != nil {
+		first = append(first, sess.checkSet())
+	}
+	sets := append(first, s.rel.builders(sess.l)...)
 	o := offer.ServeOptions{
 		Name: s.o.Name, Version: s.o.Version, Processes: true,
 		// Before a make the view has no workspace, and a client refuses an

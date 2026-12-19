@@ -5,6 +5,11 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: the box serves checks (machine 1, verified work, of agentworkspace's `docs/proposals/behaviours.md`). The box config's `checks` names plans the maker runs over a snapshot of the place, and the set `workspace-mcp/check` gives the model `check`, `check_status` and `check_output`. It is offered when the maker is an agentworkspace `PlanRunner` and `TreeNamer` and a check is configured. A check's `refuse_writes` makes the box refuse `write` and `edit` of a path the plan restores; `return` says, for each check, whether the returned tree is the last run's; the place statement lists the checks. The config also takes `check_kept_runs` and `check_clip_bytes`. See the README's "Checks".
+- Changed: requires agentworkspace, mcpworkspace and tunnel v0.0.21 (a plan's runs and tree names; `ReturnedRepo.Tree` and `Unnamed`).
+
 ## v0.0.10 - 2026-12-18
 
 - Changed: bash: a command that exits non-zero or is killed by its timeout is an error result (isError); the text is unchanged.

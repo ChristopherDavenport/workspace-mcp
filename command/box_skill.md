@@ -43,6 +43,21 @@ no network, so bring in dependencies with `fetch`. Its arguments are:
 past its start. `discards` lists the files changed outside the repositories,
 which a return drops.
 
+## Checks
+
+When the box offers the `check` tool, the person has named checks: their
+tests, run by the box over a snapshot of your place with the files they name
+restored from the pin. `check` takes a `name` and never a plan. Its result
+says whether the run passed, which command failed and why, the end of each
+command's output (`check_output` reads the rest by byte range) and the tree it
+was of. `check_status` says whether your tree still is the tree a passing run
+was of; `done` lists the checks that passed on it. A `write` or `edit` of a
+file a check restores is refused, and an edit made another way does not count:
+the run puts the person's version back and says so in `restored`. A pass
+covers tracked files and untracked files not ignored when the place was made.
+`return` says, for each check, whether the tree it carried is the one a run
+passed.
+
 ## Servers
 
 A box may also offer MCP servers beside the place, its units, which your

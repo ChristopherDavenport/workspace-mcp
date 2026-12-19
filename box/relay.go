@@ -63,6 +63,10 @@ type lazy struct {
 	mu       sync.Mutex
 	x        bind.Executor // the place's executor; nil while none is attached
 	attached bool          // a place was attached once: a session makes one place
+
+	// guard refuses a call before it is relayed: it returns the refusal's error,
+	// or nil. Set once, before the session serves.
+	guard func(tool string, args []byte) error
 }
 
 var (
@@ -137,6 +141,11 @@ func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) 
 	x, err := l.place()
 	if err != nil {
 		return agenttool.Result{}, err
+	}
+	if l.guard != nil {
+		if err := l.guard(c.Tool, c.Args); err != nil {
+			return failed(err, nil)
+		}
 	}
 	return x.Call(ctx, c)
 }
