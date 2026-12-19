@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -1137,5 +1138,82 @@ func TestTheGuardReadsPathsRelativeToTheWorkdir(t *testing.T) {
 				t.Errorf("write %s with workdir %q: refused = %v (%q, error %v); want %v", tc.path, tc.workdir, got, text, isErr, tc.refused)
 			}
 		})
+	}
+}
+
+func TestNotesAreClippedAndOnlyPlainTextIsShown(t *testing.T) {
+	long := "out/" + strings.Repeat("é", 400) + " is not a regular file, so it was not kept"
+	clipped := clipNote(long)
+	if !strings.Contains(clipped, " bytes not shown]") || !utf8.ValidString(clipped) || len(clipped) > maxNoteBytes+40 {
+		t.Errorf("a long note clipped to %d bytes: %q", len(clipped), clipped)
+	}
+	if short := "out/x is not a regular file, so it was not kept"; clipNote(short) != short {
+		t.Errorf("a short note was changed: %q", clipNote(short))
+	}
+	// Every rune boundary cut is valid UTF-8.
+	for i := 0; i < 4; i++ {
+		if c := clipNote(strings.Repeat("x", maxNoteBytes-i) + strings.Repeat("€", 5)); !utf8.ValidString(c) {
+			t.Errorf("a cut inside a rune (%d): %q", i, c)
+		}
+	}
+	base := "out/%s is not a regular file, so it was not kept"
+	for _, tc := range []struct {
+		name, ch string
+		kept     bool
+	}{
+		{"plain", "a b", true},
+		{"a tab", "a\tb", false},
+		{"a newline", "a\nb", false},
+		{"DEL", "a\x7fb", false},
+		{"a right-to-left override", "a\u202eb", false},
+		{"an embedding", "a\u202ab", false},
+		{"an isolate", "a\u2066b", false},
+		{"the last isolate", "a\u2069b", false},
+		{"just outside the bidi range", "a\u202fb", true},
+		{"just outside the isolates", "a\u206ab", true},
+	} {
+		kept, dropped := keepNotes([]string{fmt.Sprintf(base, tc.ch)})
+		if (len(kept) == 1) != tc.kept || dropped != map[bool]int{true: 0, false: 1}[tc.kept] {
+			t.Errorf("%s: kept %q, dropped %d; want kept = %v", tc.name, kept, dropped, tc.kept)
+		}
+	}
+	// A result carries the clipped note.
+	m := newCheckMaker(t)
+	m.runFn = func(_ context.Context, p workspace.Plan) (workspace.RunResult, error) {
+		return m.result(p, func(r *workspace.RunResult) { r.Notes = []string{long} }), nil
+	}
+	c := madeCheckBox(t, m, false, nil)
+	rep := decodeAs[checkReport](t, mustOK(t, c, toolCheck, `{"name":"test"}`))
+	if len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0], "bytes not shown]") || rep.NotesDropped != 0 {
+		t.Errorf("notes %q, dropped %d", rep.Notes, rep.NotesDropped)
+	}
+}
+
+// The same protected file, written once by a path relative to the workspace
+// root and once by an absolute path in it, is refused both times when the place
+// has a Workdir: both are repoA/x_test.go to the check. The tools' root is the
+// place's work directory, which is location/workdir, the descriptor's Root (the
+// maker starts the place there, and the docker test pins that for the real
+// maker); if that changes, this is the join to revisit.
+func TestTheGuardRefusesTheSameFileByARelativeAndAnAbsolutePath(t *testing.T) {
+	m := newCheckMaker(t)
+	m.workdir = "repoA"
+	c := madeCheckBox(t, m, false, func(o *Options) {
+		o.Checks = map[string]Check{"t": {RefuseWrites: true, Plan: workspace.Plan{
+			Run: []workspace.PlanCommand{{Argv: []string{"x"}}}, Restore: []string{"repoA/x_test.go"},
+		}}}
+	})
+	for _, p := range []string{"x_test.go", "./x_test.go", m.dir + "/x_test.go", m.dir + "/sub/../x_test.go"} {
+		text, isErr := c.do("write", fmt.Sprintf(`{"path":%q,"content":"x"}`, p))
+		if !isErr || !strings.Contains(text, `check "t"`) {
+			t.Errorf("write %s gave %q, %v; want it refused", p, text, isErr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(m.dir, "x_test.go")); err == nil {
+		t.Error("a refused write made the file")
+	}
+	// The same file is not protected when the Workdir is another directory.
+	if text, isErr := c.do("write", fmt.Sprintf(`{"path":%q,"content":"x"}`, m.dir+"/../x_test.go")); strings.Contains(text, `check "t"`) {
+		t.Errorf("a path outside the root was refused as the check's: %q, %v", text, isErr)
 	}
 }

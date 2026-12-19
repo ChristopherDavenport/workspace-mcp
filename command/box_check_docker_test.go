@@ -206,7 +206,24 @@ func TestDockerBoxCheck(t *testing.T) {
 		return st.Done, treeIsRun
 	}
 
-	must("make", map[string]any{})
+	// The box's write guard reads a tool path as relative to the place's work
+	// directory, which it takes to be location/workdir: the descriptor's root.
+	// With no workdir (the command sets none) that is the location itself.
+	var made struct {
+		Made struct {
+			Descriptor struct {
+				Root string `json:"root"`
+			} `json:"descriptor"`
+		} `json:"made"`
+	}
+	if err := json.Unmarshal([]byte(must("make", map[string]any{})), &made); err != nil {
+		t.Fatal(err)
+	}
+	wantRoot, _ := filepath.EvalSymlinks(repo)
+	gotRoot, _ := filepath.EvalSymlinks(made.Made.Descriptor.Root)
+	if gotRoot == "" || gotRoot != wantRoot {
+		t.Fatalf("the place's descriptor root is %q, not the location %q: the write guard's path join assumes location/workdir", made.Made.Descriptor.Root, repo)
+	}
 
 	// The source is broken: the person's test fails.
 	must("write", map[string]string{"path": "calc.go", "content": checkBugSource})

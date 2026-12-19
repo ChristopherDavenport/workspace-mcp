@@ -453,12 +453,37 @@ var knownNotes = []*regexp.Regexp{
 	regexp.MustCompile(`^out/[^/\x00-\x1f][^\x00-\x1f]* (is not a regular file, so it was not kept|could not be opened, so it was not kept|would pass the \d+ bytes kept in all, so it was not kept)$`),
 }
 
-// keepNotes are the notes of a run a result may carry, and how many were
-// dropped.
+// maxNoteBytes bounds each note a result passes.
+const maxNoteBytes = 300
+
+// plainNote says whether a note has no control character, no DEL and no bidi
+// control (U+202A to U+202E, U+2066 to U+2069), which could reorder or hide
+// what a model or a person reads.
+func plainNote(n string) bool {
+	return !strings.ContainsFunc(n, func(r rune) bool {
+		return r < 0x20 || r == 0x7f || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+	})
+}
+
+// clipNote cuts a note to maxNoteBytes at a rune boundary, with a marker.
+func clipNote(n string) string {
+	if len(n) <= maxNoteBytes {
+		return n
+	}
+	cut := maxNoteBytes
+	for cut > 0 && !utf8.RuneStart(n[cut]) {
+		cut--
+	}
+	return n[:cut] + fmt.Sprintf(" [%d more bytes not shown]", len(n)-cut)
+}
+
+// keepNotes are the notes of a run a result may carry (each clipped), and how
+// many were dropped: the ones that are not of a form the maker writes, or are
+// not plain text.
 func keepNotes(notes []string) (kept []string, dropped int) {
 	for _, n := range notes {
-		if slices.ContainsFunc(knownNotes, func(re *regexp.Regexp) bool { return re.MatchString(n) }) {
-			kept = append(kept, n)
+		if plainNote(n) && slices.ContainsFunc(knownNotes, func(re *regexp.Regexp) bool { return re.MatchString(n) }) {
+			kept = append(kept, clipNote(n))
 		} else {
 			dropped++
 		}
