@@ -1,0 +1,13 @@
+{"Time":"2026-12-19T07:07:08.401479839-08:00","Action":"start","Package":"example.com/m"}
+{"Time":"2026-12-19T07:07:08.404552869-08:00","Action":"run","Package":"example.com/m","Test":"TestOK"}
+{"Time":"2026-12-19T07:07:08.4046019-08:00","Action":"output","Package":"example.com/m","Test":"TestOK","Output":"=== RUN   TestOK\n"}
+{"Time":"2026-12-19T07:07:08.404655699-08:00","Action":"output","Package":"example.com/m","Test":"TestOK","Output":"--- PASS: TestOK (0.00s)\n"}
+{"Time":"2026-12-19T07:07:08.404662875-08:00","Action":"pass","Package":"example.com/m","Test":"TestOK","Elapsed":0}
+{"Time":"2026-12-19T07:07:08.404667819-08:00","Action":"run","Package":"example.com/m","Test":"TestBad"}
+{"Time":"2026-12-19T07:07:08.404670475-08:00","Action":"output","Package":"example.com/m","Test":"TestBad","Output":"=== RUN   TestBad\n"}
+{"Time":"2026-12-19T07:07:08.404673627-08:00","Action":"output","Package":"example.com/m","Test":"TestBad","Output":"    a_test.go:4: want 1, got 2\n"}
+{"Time":"2026-12-19T07:07:08.40467851-08:00","Action":"output","Package":"example.com/m","Test":"TestBad","Output":"--- FAIL: TestBad (0.00s)\n"}
+{"Time":"2026-12-19T07:07:08.404681416-08:00","Action":"fail","Package":"example.com/m","Test":"TestBad","Elapsed":0}
+{"Time":"2026-12-19T07:07:08.404684127-08:00","Action":"output","Package":"example.com/m","Output":"FAIL\n"}
+{"Time":"2026-12-19T07:07:08.405068577-08:00","Action":"output","Package":"example.com/m","Output":"FAIL\texample.com/m\t0.003s\n"}
+{"Time":"2026-12-19T07:07:08.405115028-08:00","Action":"fail","Package":"example.com/m","Elapsed":0.004}

@@ -6,6 +6,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/ChristopherDavenport/agentecosystem/lsp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/internal/clean"
 )
 
 // The tools answer in text for a model, in the style of grep: one location a
@@ -21,29 +23,9 @@ func words(msg string) string { return one(msg) }
 // controls but tab and newline (the caller splits on newlines), DEL, C1
 // controls, and the bidi controls U+202A to U+202E and U+2066 to U+2069.
 // Everything a server or a file in the place wrote goes through it.
-func serverText(s string) string {
-	if !strings.ContainsFunc(s, unwanted) {
-		return s
-	}
-	return strings.Map(func(r rune) rune {
-		if unwanted(r) {
-			return -1
-		}
-		return r
-	}, s)
-}
+func serverText(s string) string { return clean.Text(s) }
 
-func unwanted(r rune) bool {
-	switch {
-	case r == '\t' || r == '\n':
-		return false
-	case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f:
-		return true
-	case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
-		return true
-	}
-	return false
-}
+func unwanted(r rune) bool { return clean.Unwanted(r) }
 
 // oneLine is s with every white space run, a newline among them, a space.
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
