@@ -168,7 +168,7 @@ The config is one JSON object, and an unknown field is refused:
 | `network.allow` | the hosts an `allow` network reaches, as the proxy's allow list takes them: a host, `*.domain`, or `*`, each with an optional `:port`; required with `allow`, refused with any other `internet` |
 | `servers` | the box's units, the MCP servers a client may start beside the place (see [Units](#units)) |
 | `checks` | the named checks the model may run over a snapshot of its place (see [Checks](#checks)) |
-| `check_kept_runs` | how many runs' output the maker keeps for each place, which the box also reports and expires by; zero is 8 |
+| `check_kept_runs` | how many runs' output the maker keeps for each place; zero is the maker's default (8). The box reads the number back from the maker, which the result reports and `check_output` expires by |
 | `check_clip_bytes` | how much of the end of a command's output a check's result carries; zero is 4096 |
 
 A place's ecosystems are the shipped ones, and those the `--dir` project is
@@ -217,8 +217,9 @@ no project code meant to run in it), a `run` step (each command in a container
 of its own, where the person's tests run), the `restore` patterns laid over the
 tree from the pin, the `remove` patterns, and bounds. Paths are relative to the
 location, and `{out}` names a directory the build step writes and the run step
-reads. A restore pattern is a path, `**/name` (a file name at any depth) or
-`dir/**`, and no other wildcard.
+reads. A restore pattern is agentworkspace's `RestorePattern`: a path, `**/name`
+(a file name at any depth), `**/<glob>` (`**/*_test.go`: a glob in the final
+segment), `dir/**` or `**/<dir>/**` (`**/testdata/**`); no brace and no `[!`.
 
 The config is the server's own file. It is never read from the place's working
 tree, so nothing the model writes can add a check or change what one restores.
@@ -234,7 +235,9 @@ check is configured. Its tool descriptions list the checks.
   number the session counts from 1, given only to a run that was made), `state`
   (`passed` or `failed`; `why` names the command), `definitive`, `trees`
   (the tree of each repository the run was of), `covers`, `restored`, `removed`,
-  `changed` (paths that differ from the pin outside the restored set), `unsplit`,
+  `changed` (paths that differ from the pin and were not restored: what the agent
+  changed or added outside the restored set, and a new file under a restored
+  pattern, which is kept: the agent's own test counts), `unsplit`,
   `no_pin`, `notes`, `kept_runs`, and under `steps` each command's `argv`, `dir`,
   `ran`, `exit`, `timed_out`, `overflow`, `bytes` and `output`, the end of the
   output clipped with a marker saying how much was cut. A run that could not be
@@ -266,10 +269,16 @@ outside that was in neither the run nor the tree it names. `definitive` is false
 for a run of a place with no pin, which restored nothing.
 
 With `refuse_writes`, the box refuses the `write` and `edit` tools a path the
-plan's `restore` patterns name, before the call reaches the place. The refusal
-says the path is in a set the check restores from the person's version: if the
-file exists there, the run uses that version and an edit here does not count; a
-new file is kept (the box does not yet tell which). The tools' paths are
+plan's `restore` patterns name, before the call reaches the place. When the maker
+can read the pin (agentworkspace's `PinReader`, as the docker maker can) the
+refusal is exact: it is made only for a file the person has at the pin, which
+the run lays back (an edit does not count), and a new file under the pattern is
+allowed with no refusal, because the run keeps it. A place with no pin
+(`ErrNoPin`) restores nothing, so nothing is refused; any other error reading
+the pin refuses, with a reference whose details go to the server's log. With a
+maker that cannot read the pin, every path a pattern names is refused, and the
+refusal says that a file the person has is replaced by the run and a new file
+is kept. The tools' paths are
 relative to the workspace root, the place's work directory, which is the
 location's `workdir` directory; patterns are relative to the location, so the
 box joins the two (and takes an absolute path below the root first). A path

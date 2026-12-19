@@ -747,7 +747,7 @@ func TestLocationRelAndRestoredBy(t *testing.T) {
 	s := &Server{checks: &checks{
 		byName:   map[string]Check{"t": {RefuseWrites: true}},
 		names:    []string{"t"},
-		patterns: map[string][]restorePattern{"t": {mustPattern(t, "tests/**")}},
+		patterns: map[string][]workspace.RestorePattern{"t": {mustPattern(t, "tests/**")}},
 	}}
 	sess := &session{srv: s, made: true, m: workspace.Made{Descriptor: workspace.Descriptor{Root: "/work/repo"}}}
 	for _, tc := range []struct {
@@ -774,62 +774,13 @@ func TestLocationRelAndRestoredBy(t *testing.T) {
 	}
 }
 
-func mustPattern(t *testing.T, p string) restorePattern {
+func mustPattern(t *testing.T, p string) workspace.RestorePattern {
 	t.Helper()
-	q, err := parsePattern("test", p)
+	q, err := workspace.ParseRestore(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return q
-}
-
-// TestRestorePatterns is the grammar and matching of checkout's plan.go
-// (parsePattern and matches), which checkmatch.go copies. checkout has no
-// table of its own for them; these rows are its rules: a literal path, **/name
-// at any depth, dir/** for everything under dir, no other wildcard, no .git
-// element and no {out}.
-func TestRestorePatterns(t *testing.T) {
-	for _, tc := range []struct {
-		pattern string
-		bad     bool
-		path    string
-		match   bool
-	}{
-		{pattern: "a/b/c.go", path: "a/b/c.go", match: true},
-		{pattern: "a/b/c.go", path: "a/b/c.go.orig"},
-		{pattern: "a/b/c.go", path: "x/a/b/c.go"},
-		{pattern: "**/runner.sh", path: "runner.sh", match: true},
-		{pattern: "**/runner.sh", path: "a/b/runner.sh", match: true},
-		{pattern: "**/runner.sh", path: "a/b/xrunner.sh"},
-		{pattern: "**/runner.sh", path: "runner.sh/x"},
-		{pattern: "tests/**", path: "tests/a", match: true},
-		{pattern: "tests/**", path: "tests/a/b", match: true},
-		{pattern: "tests/**", path: "tests"},
-		{pattern: "tests/**", path: "testsuite/a"},
-		{pattern: "a/tests/**", path: "tests/a"},
-		{pattern: "**/a/b", bad: true},
-		{pattern: "*_test.go", bad: true},
-		{pattern: "a/*/b", bad: true},
-		{pattern: "a?b", bad: true},
-		{pattern: "a[1]", bad: true},
-		{pattern: "{a,b}", bad: true},
-		{pattern: "**/", bad: true},
-		{pattern: "/**", bad: true},
-		{pattern: "", bad: true},
-		{pattern: ".git/config", bad: true},
-		{pattern: "a/.git/**", bad: true},
-		{pattern: "**/.git", bad: true},
-		{pattern: "{out}/x", bad: true},
-	} {
-		q, err := parsePattern("restore", tc.pattern)
-		if (err != nil) != tc.bad {
-			t.Errorf("parsePattern(%q) = %v; bad = %v", tc.pattern, err, tc.bad)
-			continue
-		}
-		if err == nil && q.matches(tc.path) != tc.match {
-			t.Errorf("%q matches %q = %v; want %v", tc.pattern, tc.path, !tc.match, tc.match)
-		}
-	}
 }
 
 func TestChecksConfigIsValidated(t *testing.T) {
@@ -844,7 +795,8 @@ func TestChecksConfigIsValidated(t *testing.T) {
 		{"a name that starts with a digit", map[string]Check{"1a": {Plan: good}}, "check name"},
 		{"a plan with no run", map[string]Check{"a": {}}, `check "a"`},
 		{"a restore path with ..", map[string]Check{"a": {Plan: workspace.Plan{Run: good.Run, Restore: []string{"../x"}}}}, "restore pattern"},
-		{"a restore pattern the maker would refuse", map[string]Check{"a": {Plan: workspace.Plan{Run: good.Run, Restore: []string{"*_test.go"}}}}, "wildcard"},
+		{"a restore pattern the maker would refuse", map[string]Check{"a": {Plan: workspace.Plan{Run: good.Run, Restore: []string{"a/*/b"}}}}, "wildcard"},
+		{"a brace", map[string]Check{"a": {Plan: workspace.Plan{Run: good.Run, Restore: []string{"**/*.{go,py}"}}}}, "brace"},
 		{"refusing writes with nothing restored", map[string]Check{"a": {Plan: good, RefuseWrites: true}}, "restores no path"},
 		{"a description with a newline", map[string]Check{"a": {Plan: good, Description: "a\nb"}}, "one line"},
 	} {
@@ -857,7 +809,7 @@ func TestChecksConfigIsValidated(t *testing.T) {
 		})
 	}
 	o := newCheckMaker(t).options()
-	o.Checks = map[string]Check{"a-b_1": {Plan: good}}
+	o.Checks = map[string]Check{"a-b_1": {Plan: workspace.Plan{Run: good.Run, Restore: []string{"**/*_test.go", "**/testdata/**"}}}}
 	srv, err := NewServer(o)
 	if err != nil {
 		t.Fatalf("a good config: %v", err)
@@ -1215,5 +1167,117 @@ func TestTheGuardRefusesTheSameFileByARelativeAndAnAbsolutePath(t *testing.T) {
 	// The same file is not protected when the Workdir is another directory.
 	if text, isErr := c.do("write", fmt.Sprintf(`{"path":%q,"content":"x"}`, m.dir+"/../x_test.go")); strings.Contains(text, `check "t"`) {
 		t.Errorf("a path outside the root was refused as the check's: %q, %v", text, isErr)
+	}
+}
+
+// pinMaker is a checkMaker that reads the pin: the files the person has.
+type pinMaker struct {
+	*checkMaker
+	pmu   sync.Mutex
+	has   map[string]bool
+	err   error
+	asked [][]string
+}
+
+func (m *pinMaker) PinHas(_ context.Context, _ string, paths []string) ([]bool, error) {
+	m.pmu.Lock()
+	defer m.pmu.Unlock()
+	m.asked = append(m.asked, slices.Clone(paths))
+	if m.err != nil {
+		return nil, m.err
+	}
+	out := make([]bool, len(paths))
+	for i, p := range paths {
+		out[i] = m.has[p]
+	}
+	return out, nil
+}
+
+func (m *pinMaker) askedPaths() [][]string {
+	m.pmu.Lock()
+	defer m.pmu.Unlock()
+	return slices.Clone(m.asked)
+}
+
+// pinBox is a made box over a maker that reads the pin, whose check "t" refuses
+// writes to the test files by the root's new grammar.
+func pinBox(t *testing.T, pm *pinMaker) cli {
+	t.Helper()
+	return madeCheckBox(t, pm.checkMaker, false, func(o *Options) {
+		o.Maker = pm
+		o.Checks = map[string]Check{"t": {RefuseWrites: true, Plan: workspace.Plan{
+			Run: []workspace.PlanCommand{{Argv: []string{"x"}}}, Restore: []string{"**/*_test.go", "**/testdata/**"},
+		}}}
+	})
+}
+
+func TestTheGuardIsExactWhenTheMakerReadsThePin(t *testing.T) {
+	pm := &pinMaker{checkMaker: newCheckMaker(t), has: map[string]bool{"a_test.go": true, "pkg/b_test.go": true, "pkg/testdata/in.txt": true}}
+	c := pinBox(t, pm)
+	for _, tc := range []struct {
+		tool, path string
+		refused    bool
+	}{
+		{"write", "a_test.go", true},
+		{"write", "pkg/b_test.go", true},
+		{"write", "pkg/testdata/in.txt", true},
+		{"edit", "pkg/b_test.go", true},
+		{"write", "extra_test.go", false},
+		{"write", "pkg/new_test.go", false},
+		{"write", "pkg/testdata/new.txt", false},
+		{"write", "pkg/a.go", false},
+	} {
+		args := fmt.Sprintf(`{"path":%q,"content":"x"}`, tc.path)
+		if tc.tool == "edit" {
+			args = fmt.Sprintf(`{"path":%q,"old_string":"x","new_string":"y"}`, tc.path)
+		}
+		text, isErr := c.do(tc.tool, args)
+		got := isErr && strings.Contains(text, `check "t" restores it, so an edit does not count; new files under the same pattern are kept`)
+		if got != tc.refused {
+			t.Errorf("%s %s: refused = %v (%q); want %v", tc.tool, tc.path, got, text, tc.refused)
+		}
+		if _, err := os.Stat(filepath.Join(pm.dir, tc.path)); tc.tool == "write" && (err == nil) == tc.refused {
+			t.Errorf("write %s: file exists = %v with refused = %v", tc.path, err == nil, tc.refused)
+		}
+	}
+	// A path no pattern names is never put to the pin.
+	for _, a := range pm.askedPaths() {
+		if len(a) != 1 || a[0] == "pkg/a.go" {
+			t.Errorf("the pin was asked about %v", a)
+		}
+	}
+	// The statement and the tool description say what is refused.
+	if d := descriptionOf(t, c.r, toolCheck); !strings.Contains(d, "for the person's existing files; new files there are kept") {
+		t.Errorf("the description does not say the guard is exact: %s", d)
+	}
+	p, err := c.r.Place(bounded(t))
+	if err != nil || p == nil || !strings.Contains(p.Notes[len(p.Notes)-1].Text, "new files there are kept") {
+		t.Errorf("the statement: %+v, %v", p, err)
+	}
+}
+
+func TestTheGuardRefusesNothingWithoutAPin(t *testing.T) {
+	pm := &pinMaker{checkMaker: newCheckMaker(t), err: fmt.Errorf("%w: resumed", workspace.ErrNoPin)}
+	c := pinBox(t, pm)
+	if text, isErr := c.do("write", `{"path":"a_test.go","content":"x"}`); isErr {
+		t.Errorf("a write with no pin was refused: %q", text)
+	}
+}
+
+func TestTheGuardFailsClosedWhenThePinCannotBeRead(t *testing.T) {
+	pm := &pinMaker{checkMaker: newCheckMaker(t), err: errors.New("git failed in /home/someone/state")}
+	c := pinBox(t, pm)
+	text, isErr := c.do("write", `{"path":"a_test.go","content":"x"}`)
+	if !isErr || !strings.Contains(text, "reference ") || strings.Contains(text, "/home/") {
+		t.Errorf("a write with an unreadable pin gave %q, %v; want a refusal with a reference", text, isErr)
+	}
+	if _, err := os.Stat(filepath.Join(pm.dir, "a_test.go")); err == nil {
+		t.Error("the write was done")
+	}
+	pm.cmu.Lock()
+	logged := slices.Clone(pm.logged)
+	pm.cmu.Unlock()
+	if len(logged) != 1 || !strings.Contains(logged[0], "/home/someone/state") {
+		t.Errorf("the log holds %v; want the maker's text under the reference", logged)
 	}
 }

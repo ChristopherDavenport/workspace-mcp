@@ -97,9 +97,12 @@ type Check struct {
 type checks struct {
 	byName   map[string]Check
 	names    []string
-	patterns map[string][]restorePattern
-	runner   workspace.PlanRunner
-	namer    workspace.TreeNamer
+	patterns map[string][]workspace.RestorePattern
+	// pins reads what the pin holds, when the maker can: the guard then refuses
+	// only a file the person has.
+	pins   workspace.PinReader
+	runner workspace.PlanRunner
+	namer  workspace.TreeNamer
 }
 
 // CheckChecks reports the first fault of a config's checks: a name outside
@@ -115,7 +118,7 @@ func CheckChecks(cs map[string]Check) error {
 		if err := ck.Plan.Check(); err != nil {
 			return fmt.Errorf("check %q: %w", name, err)
 		}
-		ps, err := parsePatterns("check "+name+" restore pattern", ck.Plan.Restore)
+		ps, err := parseRestore(name, ck.Plan.Restore)
 		if err != nil {
 			return err
 		}
@@ -127,6 +130,19 @@ func CheckChecks(cs map[string]Check) error {
 		}
 	}
 	return nil
+}
+
+// parseRestore parses a check's restore patterns with the root's grammar.
+func parseRestore(name string, pats []string) ([]workspace.RestorePattern, error) {
+	out := make([]workspace.RestorePattern, 0, len(pats))
+	for _, p := range pats {
+		q, err := workspace.ParseRestore(p)
+		if err != nil {
+			return nil, fmt.Errorf("check %q restore pattern: %w", name, err)
+		}
+		out = append(out, q)
+	}
+	return out, nil
 }
 
 // newChecks validates cs. It is nil when the maker cannot run plans and name
@@ -143,9 +159,10 @@ func newChecks(m workspace.Maker, cs map[string]Check, kept int) (*checks, error
 	if o := kept; len(cs) > 0 && okR && okN && o <= 0 {
 		return nil, errors.New("box: Options.KeptRuns is not set: it is how many runs the maker keeps, which only the caller that built the maker knows")
 	}
-	c := &checks{byName: cs, patterns: map[string][]restorePattern{}, runner: r, namer: n}
+	c := &checks{byName: cs, patterns: map[string][]workspace.RestorePattern{}, runner: r, namer: n}
+	c.pins, _ = m.(workspace.PinReader)
 	for name, ck := range cs {
-		c.patterns[name], _ = parsePatterns("", ck.Plan.Restore)
+		c.patterns[name], _ = parseRestore(name, ck.Plan.Restore)
 		c.names = append(c.names, name)
 	}
 	slices.Sort(c.names)
@@ -270,7 +287,7 @@ func (s *Server) checkList() string {
 			b.WriteString(": " + ck.Description)
 		}
 		if ck.RefuseWrites {
-			b.WriteString(" (write and edit of the paths it restores are refused; the guard does not follow symlinked directories)")
+			b.WriteString(" (write and edit of the paths it restores are refused" + s.guardScope() + "; the guard does not follow symlinked directories)")
 		}
 	}
 	return b.String()
@@ -926,7 +943,7 @@ func (s *Server) restoredBy(p string) string {
 			continue
 		}
 		for _, q := range s.checks.patterns[n] {
-			if q.matches(p) {
+			if q.Matches(p) {
 				return n
 			}
 		}
@@ -937,7 +954,15 @@ func (s *Server) restoredBy(p string) string {
 // guardWrite refuses a write or edit of a path a check restores, before it is
 // relayed into the place. The place's tool definitions stay what the relay
 // holds; this refuses at call time only. bash is not policed: the run restores.
-func (s *session) guardWrite(tool string, args []byte) error {
+//
+// With a maker that reads the pin (workspace.PinReader) the refusal is exact: a
+// file the person has at the pin is refused, a new file under the pattern is
+// not, because the run keeps it. No pin of the person's (ErrNoPin) restores
+// nothing, so nothing is refused; any other error from the pin refuses, as the
+// sentence with a reference that a maker's error becomes (OnError has the
+// text). Without a PinReader every path a pattern names is refused, and says
+// that a new file is kept.
+func (s *session) guardWrite(ctx context.Context, tool string, args []byte) error {
 	if s.srv.checks == nil || (tool != "write" && tool != "edit") {
 		return nil
 	}
@@ -951,8 +976,32 @@ func (s *session) guardWrite(tool string, args []byte) error {
 	if !ok {
 		return nil
 	}
-	if n := s.srv.restoredBy(rel); n != "" {
+	n := s.srv.restoredBy(rel)
+	if n == "" {
+		return nil
+	}
+	pins := s.srv.checks.pins
+	if pins == nil {
 		return fmt.Errorf("%s is in a set the check %q restores from the person's version: if the file exists there, the run uses that version and an edit here does not count; a new file is kept", rel, n)
+	}
+	s.mu.Lock()
+	id := s.m.ID
+	s.mu.Unlock()
+	has, err := pins.PinHas(ctx, id, []string{rel})
+	switch {
+	case errors.Is(err, workspace.ErrNoPin):
+		return nil
+	case err != nil || len(has) != 1:
+		if err == nil {
+			err = fmt.Errorf("PinHas answered %d values for one path", len(has))
+		}
+		ref := newRef()
+		if s.srv.o.OnError != nil {
+			s.srv.o.OnError(ref, err)
+		}
+		return fmt.Errorf("%s is in a set the check %q restores, and the box could not tell whether the person has that file (reference %s; the details are in the server's log), so the write is refused", rel, n, ref)
+	case has[0]:
+		return fmt.Errorf("%s is the person's file and the check %q restores it, so an edit does not count; new files under the same pattern are kept", rel, n)
 	}
 	return nil
 }
@@ -991,6 +1040,15 @@ func (s *session) locationRel(p string) (string, bool) {
 	return path.Join(workdir, p), true
 }
 
+// guardScope says what a refusing check refuses: with a pin reader only the
+// person's existing files, since a new file under a pattern is kept.
+func (s *Server) guardScope() string {
+	if s.checks != nil && s.checks.pins != nil {
+		return ", for the person's existing files; new files there are kept"
+	}
+	return ""
+}
+
 // checkNotes are the place statement's notes for the configured checks.
 func (s *Server) checkNotes() []workspace.Note {
 	if s.checks == nil {
@@ -1004,7 +1062,7 @@ func (s *Server) checkNotes() []workspace.Note {
 			t += ": " + ck.Description
 		}
 		if ck.RefuseWrites {
-			t += " (write and edit of the paths it restores are refused; the guard does not follow symlinked directories)"
+			t += " (write and edit of the paths it restores are refused" + s.guardScope() + "; the guard does not follow symlinked directories)"
 		} else {
 			t += " (write and edit of the paths it restores are not refused)"
 		}

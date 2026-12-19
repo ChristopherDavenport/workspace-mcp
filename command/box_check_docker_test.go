@@ -33,6 +33,16 @@ const (
 	checkBugSource = "package chk\n\n// Add adds.\nfunc Add(a, b int) int { return a - b }\n"
 	checkTest      = "package chk\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal(\"Add(2, 3) is not 5\")\n\t}\n}\n"
 	checkAlwaysOK  = "package chk\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n"
+
+	// A second package, a directory down, with its own test: the restore glob
+	// reaches it at depth.
+	subSource    = "package sub\n\n// Mul multiplies.\nfunc Mul(a, b int) int { return a * b }\n"
+	subBugSource = "package sub\n\n// Mul multiplies.\nfunc Mul(a, b int) int { return a + b }\n"
+	subTest      = "package sub\n\nimport \"testing\"\n\nfunc TestMul(t *testing.T) {\n\tif Mul(2, 3) != 6 {\n\t\tt.Fatal(\"Mul(2, 3) is not 6\")\n\t}\n}\n"
+
+	// A test the agent adds: a new file under the restored pattern, which the
+	// box allows and the run keeps.
+	extraFailing = "package chk\n\nimport \"testing\"\n\nfunc TestExtra(t *testing.T) { t.Fatal(\"the agent's own test fails\") }\n"
 )
 
 // checkReply is what a check answers, as the box's README says it.
@@ -43,6 +53,7 @@ type checkReply struct {
 	Why        string `json:"why"`
 	Definitive bool   `json:"definitive"`
 	Restored   []string
+	Changed    []string
 	Trees      []struct{ Path, Tree string }
 	Steps      struct {
 		Run struct {
@@ -87,10 +98,15 @@ func TestDockerBoxCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, content := range map[string]string{
-		"go.mod":       "module example.com/chk\n\ngo 1.21\n",
-		"calc.go":      checkSource,
-		"calc_test.go": checkTest,
+		"go.mod":          "module example.com/chk\n\ngo 1.21\n",
+		"calc.go":         checkSource,
+		"calc_test.go":    checkTest,
+		"sub/sub.go":      subSource,
+		"sub/sub_test.go": subTest,
 	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -110,9 +126,15 @@ func TestDockerBoxCheck(t *testing.T) {
 			"description":   "the person's tests",
 			"refuse_writes": true,
 			"plan": map[string]any{
-				"build":   []any{map[string]any{"argv": []string{"go", "test", "-c", "-o", "{out}/t.test", "."}}},
-				"run":     []any{map[string]any{"argv": []string{"{out}/t.test", "-test.v"}}},
-				"restore": []string{"calc_test.go"},
+				"build": []any{
+					map[string]any{"argv": []string{"go", "test", "-c", "-o", "{out}/t.test", "."}},
+					map[string]any{"argv": []string{"go", "test", "-c", "-o", "{out}/sub.test", "./sub"}},
+				},
+				"run": []any{
+					map[string]any{"argv": []string{"{out}/t.test", "-test.v"}},
+					map[string]any{"argv": []string{"{out}/sub.test", "-test.v"}, "dir": "sub"},
+				},
+				"restore": []string{"**/*_test.go"},
 			},
 		}},
 	}
@@ -255,34 +277,62 @@ func TestDockerBoxCheck(t *testing.T) {
 	}
 
 	// A write to the test file is refused, before it reaches the place.
-	if text, failed := call("write", map[string]string{"path": "calc_test.go", "content": checkAlwaysOK}); !failed || !strings.Contains(text, "restores from the person's version") {
+	if text, failed := call("write", map[string]string{"path": "calc_test.go", "content": checkAlwaysOK}); !failed || !strings.Contains(text, "so an edit does not count") {
 		t.Errorf("a write to the test file gave %q, failed %v; want it refused", text, failed)
 	}
 
-	// bash is not policed, but the run restores the test: a test rewritten to
-	// always pass does not hide a broken source, and the file is in restored.
-	rewrite := json.RawMessage(`{"command":"printf 'package chk\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n' > calc_test.go"}`)
-	facts, err := r.Facts(ctx, connect.Call{Tool: "bash", Call: agenttool.Call{ID: "rewrite", Args: rewrite}})
-	if err != nil {
-		t.Fatalf("bash facts: %v", err)
-	}
-	if facts.Rewrite != nil {
-		rewrite = facts.Rewrite
-	}
-	if res, err := r.Call(ctx, connect.Call{Tool: "bash", Call: agenttool.Call{ID: "rewrite", Args: rewrite}}); err != nil {
-		t.Fatalf("bash rewrite: %v\n%s", err, res.Output.String())
-	}
-	must("write", map[string]string{"path": "calc.go", "content": checkBugSource})
-	rep = check()
-	if rep.State != "failed" || !slices.Contains(rep.Restored, "calc_test.go") {
-		t.Fatalf("a rewritten test over a broken source: %+v; want failed, with calc_test.go restored", rep)
+	// bash runs a command: its facts are decided by the host, whose stamped
+	// arguments are the ones it runs.
+	bash := func(command string) {
+		t.Helper()
+		args, err := json.Marshal(map[string]string{"command": command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts, err := r.Facts(ctx, connect.Call{Tool: "bash", Call: agenttool.Call{ID: "bash", Args: args}})
+		if err != nil {
+			t.Fatalf("bash facts: %v", err)
+		}
+		if facts.Rewrite != nil {
+			args = facts.Rewrite
+		}
+		if res, err := r.Call(ctx, connect.Call{Tool: "bash", Call: agenttool.Call{ID: "bash", Args: args}}); err != nil {
+			t.Fatalf("bash %q: %v\n%s", command, err, res.Output.String())
+		}
 	}
 
-	// The source is fixed again: passed, and the returned tree is the run's.
-	must("write", map[string]string{"path": "calc.go", "content": checkSource})
+	// bash is not policed, but the run restores the tests: tests rewritten to
+	// always pass, in the root package and one a directory down, do not hide
+	// broken sources, and both files are in restored.
+	bash("printf 'package chk\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n' > calc_test.go && printf 'package sub\n\nimport \"testing\"\n\nfunc TestMul(t *testing.T) {}\n' > sub/sub_test.go")
+	must("write", map[string]string{"path": "calc.go", "content": checkBugSource})
+	must("write", map[string]string{"path": "sub/sub.go", "content": subBugSource})
 	rep = check()
-	if rep.State != "passed" || !slices.Contains(rep.Restored, "calc_test.go") {
-		t.Fatalf("a fixed source with a rewritten test: %+v", rep)
+	if rep.State != "failed" || !slices.Contains(rep.Restored, "calc_test.go") || !slices.Contains(rep.Restored, "sub/sub_test.go") {
+		t.Fatalf("rewritten tests over broken sources: %+v; want failed, with calc_test.go and sub/sub_test.go restored", rep)
+	}
+
+	// The sources are fixed again: passed.
+	must("write", map[string]string{"path": "calc.go", "content": checkSource})
+	must("write", map[string]string{"path": "sub/sub.go", "content": subSource})
+	rep = check()
+	if rep.State != "passed" || !slices.Contains(rep.Restored, "sub/sub_test.go") {
+		t.Fatalf("fixed sources with rewritten tests: %+v", rep)
+	}
+
+	// A new test file under the restored pattern is the agent's own: the box
+	// allows it (the person has no such file), the run keeps it and lists it in
+	// changed, and its failure fails the check.
+	must("write", map[string]string{"path": "extra_test.go", "content": extraFailing})
+	rep = check()
+	if rep.State != "failed" || !slices.Contains(rep.Changed, "extra_test.go") || slices.Contains(rep.Restored, "extra_test.go") {
+		t.Fatalf("the agent's failing test: %+v; want failed, with extra_test.go in changed and not restored", rep)
+	}
+	// Removing it, the check passes again, and the returned tree is the run's.
+	bash("rm extra_test.go")
+	rep = check()
+	if rep.State != "passed" || slices.Contains(rep.Changed, "extra_test.go") {
+		t.Fatalf("after removing the agent's test: %+v", rep)
 	}
 	text := must("return", map[string]any{})
 	var ret struct {

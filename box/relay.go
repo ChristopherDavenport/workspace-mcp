@@ -66,7 +66,7 @@ type lazy struct {
 
 	// guard refuses a call before it is relayed: it returns the refusal's error,
 	// or nil. Set once, before the session serves.
-	guard func(tool string, args []byte) error
+	guard func(ctx context.Context, tool string, args []byte) error
 }
 
 var (
@@ -143,7 +143,7 @@ func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) 
 		return agenttool.Result{}, err
 	}
 	if l.guard != nil {
-		if err := l.guard(c.Tool, c.Args); err != nil {
+		if err := l.guard(ctx, c.Tool, c.Args); err != nil {
 			return failed(err, nil)
 		}
 	}

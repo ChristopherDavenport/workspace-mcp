@@ -8,7 +8,8 @@ versions may break the API.
 ## Unreleased
 
 - Added: the box serves checks (machine 1, verified work, of agentworkspace's `docs/proposals/behaviours.md`). The box config's `checks` names plans the maker runs over a snapshot of the place, and the set `workspace-mcp/check` gives the model `check`, `check_status` and `check_output`. It is offered when the maker is an agentworkspace `PlanRunner` and `TreeNamer` and a check is configured. A check's `refuse_writes` makes the box refuse `write` and `edit` of a path the plan restores; `return` says, for each check, whether the returned tree is the last run's; the place statement lists the checks. The config also takes `check_kept_runs` and `check_clip_bytes`. See the README's "Checks". A refused or cancelled attempt does not erase a check's last run (`last_attempt` is kept apart); a maker error a result cannot show becomes a sentence with a reference, its text going to the server's standard error; only known `RunResult` notes are shown; the write guard joins the place's `workdir` to the location-relative patterns; `Options.KeptRuns` is required when checks are offered.
-- Changed: requires agentworkspace, mcpworkspace and tunnel v0.0.21 (a plan's runs and tree names; `ReturnedRepo.Tree` and `Unnamed`).
+- Changed: the write guard is exact when the maker is a `PinReader`: only a file at the pin is refused, a new file under a restored pattern is kept and listed in `changed`; restore patterns are agentworkspace's `RestorePattern` (`**/*_test.go` and `**/testdata/**` among them); the kept runs are read from the maker (`KeptRuns`).
+- Changed: requires agentworkspace, mcpworkspace and tunnel v0.0.22 (v0.0.21 before) (a plan's runs and tree names; `ReturnedRepo.Tree` and `Unnamed`).
 
 ## v0.0.10 - 2026-12-18
 

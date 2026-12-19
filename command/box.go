@@ -164,7 +164,8 @@ type boxConfig struct {
 	// server's own plans, never read from the place.
 	Checks map[string]box.Check `json:"checks,omitempty"`
 	// CheckKeptRuns is how many runs' output the maker keeps for each place
-	// (checkout's MaxKeptRuns); zero is defaultKeptRuns, 8.
+	// (checkout's MaxKeptRuns); zero is checkout's default. The box reads the
+	// maker's own number back (KeptRuns), so there is one.
 	CheckKeptRuns int `json:"check_kept_runs,omitempty"`
 	// CheckClipBytes is how much of the end of a command's output a check's
 	// result carries; zero is 4096.
@@ -282,19 +283,6 @@ func boxNetwork(cfg boxConfig, sidecar *container.ProxySidecar) (*workspace.Plac
 	return nil, nil, nil, fmt.Errorf("network.internet %q: want %s, %s or %s", cfg.Network.Internet, internetOff, internetOn, internetAllow)
 }
 
-// defaultKeptRuns is how many runs a place keeps when the config does not say:
-// checkout's own default, which it does not export yet.
-const defaultKeptRuns = 8
-
-// keptRuns is the number of kept runs the maker is built with and the box
-// reports and expires by: one number, from here.
-func keptRuns(cfg boxConfig) int {
-	if cfg.CheckKeptRuns > 0 {
-		return cfg.CheckKeptRuns
-	}
-	return defaultKeptRuns
-}
-
 // boxPlan is the maker's options for cfg over dir, with self, this binary, as
 // the place's offering and as the program of the egress sidecar and the fetch
 // proxy, which it runs as o's words followed by box egress. It also returns the place's network and the names of the ecosystems
@@ -329,7 +317,7 @@ func (o Options) boxPlan(cfg boxConfig, dir, self string) (checkout.DockerOption
 		Ecosystems: all,
 		Offering:   self,
 
-		MaxKeptRuns: keptRuns(cfg),
+		MaxKeptRuns: cfg.CheckKeptRuns,
 	}
 	return opts, nw, names, nil
 }
@@ -377,7 +365,7 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		Sets:         sets,
 		MaxReadBytes: maxRead,
 		Checks:       cfg.Checks,
-		KeptRuns:     keptRuns(cfg),
+		KeptRuns:     m.KeptRuns(),
 		ClipBytes:    cfg.CheckClipBytes,
 	}
 }

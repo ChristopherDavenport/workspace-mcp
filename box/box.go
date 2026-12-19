@@ -73,8 +73,9 @@ type Options struct {
 	// also a workspace.PlanRunner and a workspace.TreeNamer.
 	Checks map[string]Check
 	// KeptRuns is how many runs' output the maker keeps, which a check's result
-	// says and check_output's expiry follows. The caller that built the maker
-	// gives its number; it is required when checks are offered.
+	// says and check_output's expiry follows. Zero reads it from the maker's
+	// KeptRuns method; it is required, by one or the other, when checks are
+	// offered.
 	KeptRuns int
 	// ClipBytes is how much of the end of a command's output a check's result
 	// carries. Zero is 4 KiB.
@@ -134,6 +135,10 @@ func NewServer(o Options) (*Server, error) {
 		return nil, errors.New("box: no Offer")
 	case o.Sets == nil:
 		return nil, errors.New("box: no Sets")
+	}
+	// How many runs the maker keeps: the caller's number, else the maker's own.
+	if k, ok := o.Maker.(interface{ KeptRuns() int }); ok && o.KeptRuns == 0 {
+		o.KeptRuns = k.KeptRuns()
 	}
 	cks, err := newChecks(o.Maker, o.Checks, o.KeptRuns)
 	if err != nil {
