@@ -104,6 +104,26 @@ func Render(p workspace.Place) string {
 			add(label("Limits", l.Source) + ": " + strings.Join(parts, ", ") + ".")
 		}
 	}
+	if kept, omitted := first(p.Services); len(kept) > 0 {
+		var svcs []string
+		for _, s := range kept {
+			var parts []string
+			if len(s.Expose) > 0 {
+				ports := make([]string, len(s.Expose))
+				for i, port := range s.Expose {
+					ports[i] = strconv.Itoa(port)
+				}
+				parts = append(parts, "port "+strings.Join(ports, ", "))
+			}
+			parts = append(parts, clean(string(s.State)))
+			svcs = append(svcs, clean(s.Name)+" ("+strings.Join(parts, ", ")+")")
+		}
+		line := label("Services", workspace.SourceMade) + ": " + joined(svcs, "; ")
+		if omitted > 0 {
+			line += "; " + moreOmitted(omitted)
+		}
+		add(line + ". Each is reached by its name from the place, and nowhere else; `services` shows where they are now.")
+	}
 	var ecosystems []string
 	for _, e := range p.Ecosystems {
 		ecosystems = append(ecosystems, ecosystemLine(e))
@@ -152,6 +172,8 @@ func network(n *workspace.Network) string {
 			hosts = append(hosts, clean(h))
 		}
 		return "allow to the hosts " + joined(hosts, ", ") + "; nothing else is reachable."
+	case workspace.NetworkInternal:
+		return "internal network: the services below and nothing else; no route out."
 	case workspace.NetworkHost:
 		return "host; the place shares the user's own network."
 	}
