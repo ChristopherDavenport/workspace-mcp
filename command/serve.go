@@ -56,7 +56,7 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 	project := fs.String("project", "", "the project's identity where --ref is not it, such as a box's name beside its image's digest; the default is the ref")
 	serversFile := fs.String("servers", "", "a JSON file declaring MCP servers a client may start, each run in --dir ({\"servers\":[{\"name\",\"description\",\"command\",\"args\",\"env\"}]}); needs --processes; outside --dir, owned by this user and writable by no other; each command an absolute path or a bare name, of a program outside --dir; no secrets, since the client can run commands here")
 	languageServers := fs.String("language-servers", "", "the language servers a query or language_server start may start, as a comma list of ecosystems ("+strings.Join(languageNames(), ", ")+") or all; empty offers no language tools. A language server runs the project's code to analyse it, so naming an ecosystem here is the consent to start its server; nothing starts one but a query or language_server start; needs a workspace that starts processes")
-	checksFile := fs.String("checks", "", "a JSON file naming checks the model may run in place ({\"checks\":{name:{plan,description}},\"check_kept_runs\":N,\"check_clip_bytes\":N}, the box config's shape): read once at start from this machine, outside --dir; each runs its plan's commands in --dir through the workspace, so its result says definitive:false; restore, remove, baseline and refuse_writes are refused")
+	checksFile := fs.String("checks", "", "a JSON file naming checks the model may run in place ({\"checks\":{name:{plan,description}},\"check_kept_runs\":N,\"check_clip_bytes\":N}, the box config's shape): read once at start from this machine, outside --dir; each runs its plan's commands in --dir through the workspace, so its result says definitive:false; restore, remove, baseline and refuse_writes are refused. The file and its commands are out of reach of the file tools, not of bash, which runs as the same user on this machine; one serve process shares its check state across all its sessions")
 	languageMax := fs.Int("language-servers-max", 0, "the most language servers that run at once (0 is the library's default, 4): a start past it stops the one idle longest, and says so")
 	var passEnv []string
 	fs.Func("pass-env", "a variable to pass to the tools' processes although it looks like a credential (repeat for each); it reaches every command the model runs, so it is for what is not secret", func(v string) error {
@@ -494,13 +494,13 @@ func inPlaceChecks(dir string, files *tools.Files, so serveOptions) (*check.Engi
 			}
 		},
 		Intro:  "Run a named check in this directory: the person's commands, run in place through the workspace with the plan the server's own configuration gives. You name a check; you never give its plan. The result says definitive:false: the check ran over files this session can write, so a pass is not proof against edits to the tests or what they run. The result gives the run's number and each command's status and the end of its output; check_output reads the rest. The checks:",
-		Covers: "tracked files and untracked files git does not ignore in the served repository, as they were when the run began; a file outside that was in neither the run nor the tree it names",
+		Covers: "tracked files and untracked files git does not ignore in the served repository, as they were when the run began, by content; not files git ignores (fixtures, .env, what .gitignore, .git/info/exclude or core.excludesFile hide), not changes inside a nested repository or submodule, not a change of mode alone; a file outside that was in neither the run nor the tree it names",
 		Definitive: func(workspace.RunResult) (bool, string) {
 			return false, "the check ran in place, over files this session can write"
 		},
 		Mark: func(_ string, _ check.Check, note bool) string {
 			if note {
-				return " (runs in place over files this session can write: not definitive)"
+				return " (runs in place over files this session can write: not definitive; the checks file and its commands are out of reach of the file tools, not of bash, which runs as the same user here; one serve process shares its check state across all its sessions)"
 			}
 			return ""
 		},

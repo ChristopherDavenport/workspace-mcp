@@ -320,10 +320,18 @@ command's `dir` and `env`, the two bounds, and `{out}`, a directory of the run's
 that every command may write.
 
 The state is named by a tree name of the directory when it is a git repository:
-the commit HEAD is on and the content of every file `git status` shows (changes and
-untracked files the ignore rules do not hide), read through the workspace under the
-auto-allow git environment, writing nothing. So `tree_is_run` flips when a file is
-written between the run and the status, and a mode change alone is not seen. A
+the commit HEAD is on and the content hash of every file `git ls-files` lists (the
+tracked files and the untracked files the ignore rules do not hide), the text of a
+symbolic link (never followed), listed from git with NUL separated names and hashed
+here, through the workspace, so no filter, textconv or hook a repository names ever
+runs and no file name passes a shell. It writes nothing. So `tree_is_run` flips when
+a listed file is written between the run and the status. It does not cover: files git
+ignores (fixtures, `.env`, anything `.gitignore`, `.git/info/exclude` or
+`core.excludesFile` hides), changes inside a nested repository or submodule, or a
+change of mode alone; and a tree of more than 20000 files, a file of more than 32 MiB
+or more than 256 MiB in all is `unknown`. Every result, `check_status` and
+`check_output` included, says `definitive: false` and why (`not_definitive`), so a
+`done` in place is not a proof; `check_status` also says what the name covers. A
 repository whose own configuration would run a program (a filter, a fsmonitor) is
 not read, and a directory that is not a repository has no tree name: `tree_is_run` is
 `unknown`, with the reason, and nothing is guessed. The tree is named before the run
@@ -331,10 +339,18 @@ starts, so a check that writes untracked files into the tree changes the name it
 compared with. Each run's output is kept in a private directory under the user's cache
 directory keyed by the served directory, outside it, the last `check_kept_runs` runs
 (default 8), and is read back by `check_output` through an `os.Root`; no result holds a
-host path. A `check` is a task for a client that takes tasks. The tools claim
+host path. Two serve processes on one directory share the state directory: run numbers are taken
+by making the run's directory, and a process removes only the runs it made and those
+nothing has written to for a day. The checks file and its commands are out of reach of the
+file tools, not of bash, which runs as the same user on this machine, and one serve
+process shares its check state across all its sessions. A `check` is a task for a client
+that takes tasks. The tools claim
 `check:run:<name>`, `check:status` and `check:output` (in a box, beside `place:<id>`).
 
 ### Language servers in a box
+
+A relayed tool's claim comes from the program inside the place, so a start refused by
+the policy there is enforced only by the container, not by the box process.
 
 `language_servers` in the config offers the set `workspace-mcp/language` (see
 [Language servers](#language-servers)) from the place. The config is the server's

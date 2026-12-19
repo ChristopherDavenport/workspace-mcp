@@ -80,8 +80,9 @@ type InPlace struct {
 	stateDir string
 	kept     int
 
-	mu  sync.Mutex // runs go in turn
-	seq int
+	mu   sync.Mutex // runs go in turn
+	seq  int
+	mine map[int]bool // the runs this process made, which it alone evicts
 }
 
 // InPlaceStateDir is the directory a served directory's runs keep their output in:
@@ -118,7 +119,7 @@ func NewInPlace(f *tools.Files, stateDir string, kept int) (*InPlace, error) {
 	if err := os.Chmod(stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	p := &InPlace{files: f, stateDir: stateDir, kept: kept}
+	p := &InPlace{files: f, stateDir: stateDir, kept: kept, mine: map[int]bool{}}
 	ents, err := os.ReadDir(runs)
 	if err != nil {
 		return nil, err
@@ -147,10 +148,12 @@ func (p *InPlace) Run(ctx context.Context, plan workspace.Plan) (workspace.RunRe
 	if err := ctx.Err(); err != nil {
 		return workspace.RunResult{}, err
 	}
-	p.seq++
-	dir := filepath.Join(p.stateDir, "runs", strconv.Itoa(p.seq))
+	dir, err := p.newRunDir()
+	if err != nil {
+		return workspace.RunResult{}, err
+	}
 	out := filepath.Join(dir, "out")
-	if err := os.MkdirAll(out, 0o700); err != nil {
+	if err := os.Mkdir(out, 0o700); err != nil {
 		return workspace.RunResult{}, err
 	}
 	res := workspace.RunResult{Dir: dir, Unsplit: len(plan.Build) == 0}
@@ -294,7 +297,35 @@ func (b *boundedWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// evict removes the output of the runs older than the last kept.
+// staleRun is how old a run another process made must be, since it last wrote
+// anything, for this one to remove it: far past the longest run a plan may take.
+const staleRun = 24 * time.Hour
+
+// newRunDir makes the directory of the next run. Another process serving the same
+// directory shares the state directory, so the number is taken by making the
+// directory, and a number that is taken (the directory exists) is passed over.
+func (p *InPlace) newRunDir() (string, error) {
+	runs := filepath.Join(p.stateDir, "runs")
+	for range 1000 {
+		p.seq++
+		dir := filepath.Join(runs, strconv.Itoa(p.seq))
+		err := os.Mkdir(dir, 0o700)
+		switch {
+		case err == nil:
+			p.mine[p.seq] = true
+			return dir, nil
+		case errors.Is(err, fs.ErrExist):
+			continue
+		default:
+			return "", err
+		}
+	}
+	return "", errors.New("check: no free run number")
+}
+
+// evict removes the output of the runs older than the last kept, but only the runs
+// this process made and those that nothing has written to for a day: a run of
+// another process on this directory that may still be writing is never removed.
 func (p *InPlace) evict() {
 	runs := filepath.Join(p.stateDir, "runs")
 	ents, err := os.ReadDir(runs)
@@ -309,7 +340,29 @@ func (p *InPlace) evict() {
 	}
 	slices.Sort(nums)
 	for len(nums) > p.kept {
-		_ = os.RemoveAll(filepath.Join(runs, strconv.Itoa(nums[0])))
+		n := nums[0]
 		nums = nums[1:]
+		dir := filepath.Join(runs, strconv.Itoa(n))
+		if !p.mine[n] {
+			if info, err := os.Stat(dir); err != nil || time.Since(newest(dir, info.ModTime())) < staleRun {
+				continue
+			}
+		}
+		_ = os.RemoveAll(dir)
+		delete(p.mine, n)
 	}
+}
+
+// newest is the latest of t and the modification times of what dir holds.
+func newest(dir string, t time.Time) time.Time {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return t
+	}
+	for _, e := range ents {
+		if info, err := e.Info(); err == nil && info.ModTime().After(t) {
+			t = info.ModTime()
+		}
+	}
+	return t
 }

@@ -264,6 +264,7 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 		return failed(fmt.Errorf("check %s %s: %s", name, state, why))
 	}
 	r := &checkRun{check: name, plan: ck.Plan, res: res, trees: res.Trees}
+	r.definitive, r.notDef = e.o.Definitive(res)
 	r.state, r.why = judge(ck.Plan, res)
 	e.st.record(r, true)
 	return done(e.checkResult(r), nil)
@@ -468,6 +469,10 @@ type checkRun struct {
 	plan   workspace.Plan
 	at     time.Time
 	seq    int // the order attempts were recorded in
+	// definitive says whether the run's result is proof of the tree it names, and
+	// notDef says why not when it is not: every result that reports the run says it.
+	definitive bool
+	notDef     string
 }
 
 // checkState is the session's record of its checks. For each check it keeps
@@ -731,7 +736,7 @@ type steps struct {
 // checkResult is r as a result gives it: never a host path, each command's
 // output clipped to its end.
 func (e *Engine) checkResult(r *checkRun) Report {
-	definitive, why := e.o.Definitive(r.res)
+	definitive, why := r.definitive, r.notDef
 	out := Report{
 		Definitive: definitive,
 		Check:      r.check, Run: r.number, State: r.state, Why: r.why,
@@ -836,18 +841,22 @@ func openKept(dir, output string) (*os.File, int64, error) {
 
 // OutputRead is check_output's result.
 type OutputRead struct {
-	Run        int      `json:"run"`
-	Check      string   `json:"check,omitempty"`
-	Step       string   `json:"step,omitempty"`
-	Command    int      `json:"command"`
-	Argv       []string `json:"argv,omitempty"`
-	Expired    bool     `json:"expired,omitempty"`
-	Why        string   `json:"why,omitempty"`
-	Offset     int64    `json:"offset"`
-	Size       int64    `json:"size"`
-	NextOffset int64    `json:"next_offset"`
-	EOF        bool     `json:"eof"`
-	Output     string   `json:"output"`
+	// Definitive and NotDefinitive are the run's: what is read here is the output of
+	// a run that is proof of its tree only when Definitive is true.
+	Definitive    bool     `json:"definitive"`
+	NotDefinitive string   `json:"not_definitive,omitempty"`
+	Run           int      `json:"run"`
+	Check         string   `json:"check,omitempty"`
+	Step          string   `json:"step,omitempty"`
+	Command       int      `json:"command"`
+	Argv          []string `json:"argv,omitempty"`
+	Expired       bool     `json:"expired,omitempty"`
+	Why           string   `json:"why,omitempty"`
+	Offset        int64    `json:"offset"`
+	Size          int64    `json:"size"`
+	NextOffset    int64    `json:"next_offset"`
+	EOF           bool     `json:"eof"`
+	Output        string   `json:"output"`
 }
 
 // checkOutput reads a byte range of a command's kept output.
@@ -867,6 +876,11 @@ func (e *Engine) checkOutput(a outputArgs) (agenttool.Result, error) {
 		return failed(fmt.Errorf("this session has made no run numbered %d", a.Run))
 	}
 	res := OutputRead{Run: a.Run, Step: a.Step, Command: a.Command, Offset: a.Offset}
+	if r != nil {
+		res.Definitive, res.NotDefinitive = r.definitive, r.notDef
+	} else {
+		res.Definitive, res.NotDefinitive = e.o.Definitive(workspace.RunResult{})
+	}
 	expired := func(why string) (agenttool.Result, error) {
 		res.Expired, res.Why = true, why
 		return done(res, nil)
@@ -953,12 +967,14 @@ type statusEntry struct {
 }
 
 type lastRunInfo struct {
-	Run       int                  `json:"run"`
-	State     string               `json:"state"`
-	Why       string               `json:"why,omitempty"`
-	Trees     []workspace.RepoTree `json:"trees,omitempty"`
-	TreeIsRun string               `json:"tree_is_run"`
-	Reason    string               `json:"reason,omitempty"`
+	Run           int                  `json:"run"`
+	State         string               `json:"state"`
+	Why           string               `json:"why,omitempty"`
+	Definitive    bool                 `json:"definitive"`
+	NotDefinitive string               `json:"not_definitive,omitempty"`
+	Trees         []workspace.RepoTree `json:"trees,omitempty"`
+	TreeIsRun     string               `json:"tree_is_run"`
+	Reason        string               `json:"reason,omitempty"`
 }
 
 type attemptInfo struct {
@@ -968,6 +984,13 @@ type attemptInfo struct {
 }
 
 type StatusReport struct {
+	// Definitive is false when any last run, or the source when there is none, is
+	// not proof of the tree it names; NotDefinitive says why. A pass in done is a
+	// proof only when this says so.
+	Definitive    bool   `json:"definitive"`
+	NotDefinitive string `json:"not_definitive,omitempty"`
+	// Covers says what a tree's name covers, and so what tree_is_run can tell.
+	Covers string        `json:"covers"`
 	Checks []statusEntry `json:"checks"`
 	Done   []string      `json:"done"`
 }
@@ -989,11 +1012,16 @@ func (e *Engine) checkStatus(ctx context.Context) StatusReport {
 		now, nameErr = e.o.Source.Tree(ctx)
 	}
 	rep := StatusReport{Checks: []statusEntry{}, Done: []string{}}
+	rep.Covers = e.o.Covers
+	rep.Definitive, rep.NotDefinitive = e.o.Definitive(workspace.RunResult{})
 	for _, n := range e.names {
 		ent := statusEntry{Check: n, Description: e.o.Checks[n].Description, Running: running[n]}
 		r, a := last[n], attempt[n]
 		if r != nil {
-			li := &lastRunInfo{Run: r.number, State: r.state, Why: r.why, Trees: r.trees, TreeIsRun: "unknown"}
+			li := &lastRunInfo{Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}
+			if !r.definitive && rep.Definitive {
+				rep.Definitive, rep.NotDefinitive = false, r.notDef
+			}
 			switch {
 			case len(r.trees) == 0:
 				li.Reason = "the run has no tree name"
@@ -1027,6 +1055,8 @@ func treeReason(err error) string {
 	switch {
 	case errors.Is(err, workspace.ErrTreeTooLarge):
 		return "the tree is too large to compare in the time allowed"
+	case errors.Is(err, tools.ErrTreeTooBig):
+		return "the tree is too large to compare: it has more files or bytes than are hashed"
 	case errors.Is(err, tools.ErrNotRepo):
 		return "the directory is not a git repository, so its tree has no name"
 	case errors.Is(err, tools.ErrTreeWithheld):

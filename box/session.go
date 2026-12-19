@@ -324,6 +324,8 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 	s.mu.Unlock()
 	if missing {
 		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: "language servers are configured but not offered: this place's program is older than the box and does not serve the language tools"})
+	} else if len(s.srv.o.Language.Servers) > 0 {
+		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: "language servers: a relayed tool's claim comes from the program inside the place, so a start refused there is enforced only by the container"})
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

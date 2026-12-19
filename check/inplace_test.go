@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -383,5 +384,93 @@ func TestNoCallOfTheCheckSetClaimsNothing(t *testing.T) {
 		if err != nil || len(f.Calls) == 0 {
 			t.Errorf("%s %s claims %+v, %v", c.tool, c.args, f.Calls, err)
 		}
+	}
+}
+
+// Two serve processes on one directory share the state directory: their run
+// numbers never collide, and one never removes a run the other may be writing.
+func TestTwoProcessesOnOneDirectoryShareTheStateDirSafely(t *testing.T) {
+	dir := t.TempDir()
+	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	f := tools.NewFiles(ws)
+	state := filepath.Join(t.TempDir(), "state")
+	a, err := check.NewInPlace(f, state, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := check.NewInPlace(f, state, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := run(sh("echo hi"))
+	var mu sync.Mutex
+	dirs := map[string]bool{}
+	var wg sync.WaitGroup
+	for _, src := range []*check.InPlace{a, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 8 {
+				res, err := src.Run(context.Background(), plan)
+				if err != nil {
+					t.Errorf("run: %v", err)
+					return
+				}
+				mu.Lock()
+				if dirs[res.Dir] {
+					t.Errorf("two runs share the directory %s", res.Dir)
+				}
+				dirs[res.Dir] = true
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if len(dirs) != 16 {
+		t.Errorf("%d distinct run directories for 16 runs", len(dirs))
+	}
+	// B's run in progress (a fresh directory it made) survives A's evictions.
+	res, err := b.Run(context.Background(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if _, err := a.Run(context.Background(), plan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(res.Dir); err != nil {
+		t.Errorf("a run of the other process was removed: %v", err)
+	}
+	// The runs a process made itself are evicted by it, beyond the ones kept: the
+	// last of A's remains, and the first of each is gone.
+	ents, err := os.ReadDir(filepath.Join(state, "runs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) >= 16 {
+		t.Errorf("nothing was evicted: %d runs on disk", len(ents))
+	}
+}
+
+// The status and the output of a run say that an in-place result is not proof.
+func TestEveryResultOfAnInPlaceCheckSaysItIsNotDefinitive(t *testing.T) {
+	k := newKit(t, map[string]string{"a": "a"}, true, plans(), 0, 0)
+	rep := k.report("ok")
+	if rep.Definitive || rep.NotDefinitive == "" {
+		t.Fatalf("the run: %+v", rep)
+	}
+	st := k.status()
+	e := st.Checks[indexOf(st, "ok")]
+	if st.Definitive || st.NotDefinitive == "" || e.LastRun == nil || e.LastRun.Definitive || e.LastRun.NotDefinitive == "" || !slices.Equal(st.Done, []string{"ok"}) || st.Covers == "" {
+		t.Errorf("status: %+v", st)
+	}
+	var out check.OutputRead
+	if err := json.Unmarshal([]byte(k.must("check_output", `{"run":1,"step":"run","command":0}`)), &out); err != nil || out.Definitive || out.NotDefinitive == "" {
+		t.Errorf("output: %+v, %v", out, err)
 	}
 }

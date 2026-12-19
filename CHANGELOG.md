@@ -7,6 +7,8 @@ versions may break the API.
 
 ## Unreleased
 
+- Changed: checks in place say `definitive: false` and why in `check_status` (the report and each last run) and in `check_output` too, and `check_status` says what the tree name covers. `tools.GitTreeName` lists files with `git ls-files -z` and hashes their content (and the text of a symbolic link) here, through the workspace: no `git status`, no filter, no shell parsing of names; a tree over 20000 files, 32 MiB a file or 256 MiB in all is `unknown`.
+- Fixed: two serve processes on one directory no longer collide on a run's number or remove each other's runs.
 - Added: `connect.SSHOptions.LanguageServers` and `LanguageServersMax` pass `--language-servers` and `--language-servers-max` to the remote's `serve` (names checked as `[a-z0-9-]+` or `all`); a remote program that does not serve language tools is found before it runs, with an error that says so.
 - Added: `toolset.Set.Close`, called once when the executor that built the set closes (`connect.InProcess`), and `language.Provider.OwnedBuilder`, which sets it, for a harness that builds the language set in process and owns the provider.
 - Fixed: no call of the language set or of the check set claims nothing: `language_server` status, rescan, and stop or start with no server claim a subject, and the check tools claim `check:status` and `check:output` before a place is made.
