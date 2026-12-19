@@ -99,42 +99,18 @@ func (s *session) readServices(ctx context.Context, mode workspace.MakeMode) ([]
 	anyImage := cfg.Caps
 	anyImage.AnyImage = true
 	if err := workspace.ValidateServices(svcs, anyImage); err != nil {
+		if text, ok := check.ServiceSentences(err, nil, false); ok {
+			return nil, nil, &safeError{"the services file is refused: " + text, err}
+		}
 		return nil, nil, fmt.Errorf("the services file is refused: %w", err)
 	}
 	if err := workspace.ValidateServices(svcs, cfg.Caps); err != nil {
-		// Shape is fine, so the images are what the program does not list.
-		var bad []string
-		for _, sv := range svcs {
-			if !imageListed(cfg.Caps.Images, sv.Image) && !slices.Contains(bad, sv.Image) {
-				bad = append(bad, sv.Image)
-			}
+		if text, ok := check.ServiceSentences(err, nil, false); ok {
+			return nil, nil, &safeError{text, err}
 		}
-		if len(bad) == 0 {
-			return nil, nil, errors.New("the services are refused by this server's service caps")
-		}
-		for i := range bad {
-			bad[i] = clean.Text(bad[i])
-		}
-		return nil, nil, fmt.Errorf("the image %s is not in this server's list of service images (the box config's services.images): ask the person to add it", strings.Join(bad, ", "))
+		return nil, nil, errors.New("the services are refused by this server's service caps")
 	}
 	return svcs, notes, nil
-}
-
-// imageListed says whether image is in list as workspace.ServiceCaps.Images reads it:
-// an exact entry, or repo:* for any tag of repo. It is used to name an image in a
-// refusal; the maker's own check is the one that decides.
-func imageListed(list []string, image string) bool {
-	for _, e := range list {
-		if e == image {
-			return true
-		}
-		if repo, ok := strings.CutSuffix(e, ":*"); ok && !strings.Contains(image, "@") {
-			if r, _, ok := strings.Cut(image, ":"); ok && r == repo {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // serviceMakeError is what the model is told of a make that had services and failed.
@@ -154,6 +130,9 @@ func (s *session) serviceMakeError(err error) error {
 		return &safeError{"the maker does not support the mode asked for", err}
 	case errors.Is(err, workspace.ErrTooManyPlaces):
 		return &safeError{"the maker already holds as many places as its cap allows; end one (sweep removes places a crashed run left) and call make again", err}
+	}
+	if text, ok := check.ServiceSentences(err, nil, false); ok {
+		return &safeError{text + "; nothing of the make is kept", err}
 	}
 	ref := check.NewRef()
 	if s.srv.o.OnError != nil {
@@ -310,6 +289,9 @@ func (s *session) serviceCall(ctx context.Context, f func(workspace.ServiceRunne
 	case errors.Is(err, context.DeadlineExceeded):
 		return failed(errors.New("the time allowed for the call ran out"), nil)
 	}
+	if text, ok := check.ServiceSentences(err, serviceNames(ctx, r, m.ID), true); ok {
+		return failed(&safeError{text, err}, nil)
+	}
 	ref := check.NewRef()
 	if s.srv.o.OnError != nil {
 		s.srv.o.OnError(ref, err)
@@ -351,4 +333,17 @@ func (s *session) placeServiceNames() ([]string, bool) {
 		names = append(names, p.Name)
 	}
 	return names, true
+}
+
+// serviceNames are the names of the services the place has, or nil when they cannot be read.
+func serviceNames(ctx context.Context, r workspace.ServiceRunner, id string) []string {
+	list, err := r.Services(ctx, id)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, st := range list {
+		out = append(out, st.Name)
+	}
+	return out
 }

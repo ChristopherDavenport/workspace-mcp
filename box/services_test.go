@@ -364,7 +364,7 @@ func TestACheckNamesServicesOfThePlace(t *testing.T) {
 		t.Errorf("the maker ran %+v; want the plan with the service db", plans)
 	}
 	text, isErr := c.do(toolCheck, `{"name":"bad"}`)
-	if !isErr || !strings.Contains(text, `names the service "web", which this place does not have; the services are: db`) {
+	if !isErr || !strings.Contains(text, `names service "web", which this place does not have; its services: db`) {
 		t.Errorf("check bad = %q, %v", text, isErr)
 	}
 	if m.planCount() != 1 {
@@ -394,4 +394,121 @@ func (svcCheckMaker) ServiceLogs(context.Context, string, string, workspace.Serv
 
 func (svcCheckMaker) RestartService(context.Context, string, string) (workspace.ServiceStatus, error) {
 	return workspace.ServiceStatus{}, workspace.ErrNoService
+}
+
+func svcErr(kind workspace.ServiceErrorKind, service, image string, state workspace.ServiceState, output string) error {
+	return fmt.Errorf("checkout: /home/chris/secret: %w", &workspace.ServiceError{Kind: kind, Service: service, Image: image, State: state, Output: output, Err: errors.New("raw /home/chris/secret words")})
+}
+
+func TestTypedServiceFailuresOfAMakeHaveTheirOwnSentences(t *testing.T) {
+	long := strings.Repeat("x", 5000) + "tail-of-output\x1b[2J"
+	for _, tc := range []struct {
+		name  string
+		err   error
+		wants []string
+	}{
+		{"not listed", svcErr(workspace.ServiceImageNotListed, "db", "mysql:8", "", ""), []string{`service db: image "mysql:8" is not in the box's list of service images (services.images)`}},
+		{"missing", svcErr(workspace.ServiceImageMissing, "db", "postgres:16", "", ""), []string{`service db: image "postgres:16" is not on the host; pull it on the host first`}},
+		{"not ready", svcErr(workspace.ServiceNotReady, "db", "", workspace.ServiceStateEnded, long), []string{"service db did not become ready (ended); its last output:\n  | ", "tail-of-output"}},
+		{"too many", svcErr(workspace.ServiceTooMany, "", "", "", ""), []string{"too many services are held by this box; end a place or a peer first"}},
+		{"two", errors.Join(svcErr(workspace.ServiceImageMissing, "a", "i:1", "", ""), svcErr(workspace.ServiceImageMissing, "b", "j:1", "", "")), []string{`service a: image "i:1"`, `service b: image "j:1"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newSvcFake(t)
+			o := svcOptions(m, goodReader(nil))
+			var logged int
+			o.OnError = func(string, error) { logged++ }
+			m.failMakes(tc.err)
+			r := client(t, newBox(t, o))
+			_, err := mk(t, r, `{}`)
+			if err == nil {
+				t.Fatal("make succeeded")
+			}
+			for _, w := range tc.wants {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("make = %q; want %q", err, w)
+				}
+			}
+			if strings.Contains(err.Error(), "/home/chris") || strings.ContainsRune(err.Error(), 0x1b) || strings.Contains(err.Error(), "reference") || logged != 0 {
+				t.Errorf("make = %q (logged %d): the maker's words or a reference", err, logged)
+			}
+			if tc.name == "not ready" && len(err.Error()) > 3000 {
+				t.Errorf("the output was not clipped: %d bytes", len(err.Error()))
+			}
+		})
+	}
+}
+
+func TestTypedServiceFailuresOfARestart(t *testing.T) {
+	m := newSvcFake(t)
+	r := client(t, newBox(t, svcOptions(m, goodReader(nil))))
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	m.startErr = svcErr(workspace.ServiceNotReady, "db", "", workspace.ServiceStateUnhealthy, "connection refused")
+	_, err := run(t, r, "service_restart", `{"name":"db"}`)
+	if err == nil || !strings.Contains(err.Error(), "service db did not become ready (unhealthy); its last output:\n  | connection refused") || strings.Contains(err.Error(), "/home/chris") {
+		t.Errorf("restart = %v", err)
+	}
+}
+
+func TestTypedServiceFailuresOfADerive(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"too many", svcErr(workspace.ServiceTooMany, "", "", "", ""), "too many services are held by this box; end a place or a peer first; the peer was not made"},
+		{"not ready", svcErr(workspace.ServiceNotReady, "childdb", "", workspace.ServiceStateFailed, "boom"), "service childdb did not become ready (failed)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fake *peerSvcFake
+			k := newPeerKit(t, func(o *Options) {
+				fake = &peerSvcFake{peerFake: o.Maker.(*peerFake)}
+				o.Maker = fakeDeriveErr{fake, tc.err}
+				o.Services = Services{Read: goodReader(nil), Caps: workspace.ServiceCaps{AnyImage: true}}
+			})
+			parent := k.parent()
+			text, isErr := parent.do("derive", `{}`)
+			if !isErr || !strings.Contains(text, tc.want) || strings.Contains(text, "/home/chris") {
+				t.Errorf("derive = %q, %v; want %q", text, isErr, tc.want)
+			}
+		})
+	}
+}
+
+// fakeDeriveErr is a peer maker whose Derive fails with err.
+type fakeDeriveErr struct {
+	*peerSvcFake
+	err error
+}
+
+func (f fakeDeriveErr) Derive(context.Context, string, workspace.DeriveRequest) (workspace.Made, error) {
+	return workspace.Made{}, f.err
+}
+
+func TestTypedServiceFailuresOfACheckRun(t *testing.T) {
+	m := newCheckMaker(t)
+	run := workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"go", "test"}}}}
+	c := madeCheckBox(t, m, false, func(o *Options) {
+		o.Maker = svcCheckMaker{m}
+		o.Services = Services{Read: goodReader(nil), Caps: workspace.ServiceCaps{AnyImage: true}}
+		o.Checks = map[string]Check{"svc": {Plan: run, Services: []string{"db"}}}
+	})
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{svcErr(workspace.ServiceUnknown, "web", "", "", ""), `the check names service "web", which this place does not have; its services: db`},
+		{svcErr(workspace.ServiceNotReady, "db", "", workspace.ServiceStateEnded, "out"), "service db did not become ready (ended)"},
+		{svcErr(workspace.ServiceImageMissing, "db", "postgres:16", "", ""), `service db: image "postgres:16" is not on the host; pull it on the host first`},
+		{svcErr(workspace.ServiceTooMany, "", "", "", ""), "too many services are held by this box"},
+	} {
+		err := tc.err
+		m.setRun(func(context.Context, workspace.Plan) (workspace.RunResult, error) { return workspace.RunResult{}, err })
+		text, isErr := c.do(toolCheck, `{"name":"svc"}`)
+		if !isErr || !strings.Contains(text, tc.want) || strings.Contains(text, "/home/chris") || strings.Contains(text, "reference") {
+			t.Errorf("check = %q, %v; want %q", text, isErr, tc.want)
+		}
+	}
 }

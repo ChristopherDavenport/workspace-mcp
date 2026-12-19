@@ -583,7 +583,7 @@ func (e *Engine) servicesExist(name string, ck Check) error {
 	}
 	for _, s := range ck.Services {
 		if !slices.Contains(have, s) {
-			return fmt.Errorf("the check names the service %q, which this place does not have; %s", clean.Text(s), servicesAre(have))
+			return fmt.Errorf("the check names service %q, which this place does not have; %s", clean.Text(s), servicesAre(have))
 		}
 	}
 	return nil
@@ -598,7 +598,7 @@ func servicesAre(have []string) string {
 	for i, h := range have {
 		names[i] = clean.Text(h)
 	}
-	return "the services are: " + strings.Join(names, ", ")
+	return "its services: " + strings.Join(names, ", ")
 }
 
 // CheckChecks reports the first fault of a config's checks: a name outside
@@ -817,6 +817,14 @@ func (e *Engine) explain(err error) (state, why string) {
 		return StateRefused, "this place was made before the maker recorded ignore rules, so its tree has no name and it cannot be checked; make a new place"
 	case errors.Is(err, workspace.ErrTreeTooLarge):
 		return StateRefused, "naming the place's tree took longer than the maker's time bound; ignore or remove large untracked files and call check again"
+	}
+	var have []string
+	var known bool
+	if e.o.Services != nil {
+		have, known = e.o.Services()
+	}
+	if text, ok := ServiceSentences(err, have, known); ok {
+		return StateRefused, text
 	}
 	ref := NewRef()
 	if e.o.OnError != nil {

@@ -113,7 +113,7 @@ func TestACheckNamingAServiceThePlaceLacksIsRefusedAndNoted(t *testing.T) {
 	src := &svcSource{}
 	e := svcEngine(t, src, func() ([]string, bool) { return []string{"db", "cache"}, true }, map[string]Check{"t": svcCheck("web")})
 	_, err := e.run(context.Background(), "t")
-	want := `the check names the service "web", which this place does not have; the services are: db, cache`
+	want := `the check names service "web", which this place does not have; its services: db, cache`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("err = %v; want %q", err, want)
 	}

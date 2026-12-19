@@ -527,9 +527,12 @@ offers the tools.
   and refuses the rest; its notes go in the place statement.
 - `images` is the allow-list of images. Empty allows none. The maker never pulls: the
   person pulls the images on the host first.
-- `make` fails whole if a service does not become ready. Its failure is told in fixed
-  sentences (the maker's own words may name host paths and go to the server's log under a
-  reference); an image outside `images` is named with the config member to change.
+- `make` fails whole if a service does not become ready. A failure of a service is told in fixed
+  sentences by kind (agentworkspace's `ServiceError`): an image outside `images` (named, with the config
+  member to change), an image not on the host ("pull it on the host first"), a service that did not
+  become ready (its state and its last 2 KiB of output), too many services held. The same sentences
+  tell a check run, a restart and a peer's derive. Any other failure is one sentence with a reference,
+  and the maker's own words go to the server's log, which may name host paths.
 - The place's network is `internal` (the services and nothing else, no route out), and the
   statement lists the services by name and port.
 

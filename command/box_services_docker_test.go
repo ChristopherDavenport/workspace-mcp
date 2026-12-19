@@ -284,7 +284,7 @@ func TestDockerBoxServices(t *testing.T) {
 	containersMid, networksMid, volumesMid := containers(ctx, t), networks(ctx, t), volumes(ctx, t)
 	b2 := runBox(ctx, t, bin, cfg2, repo2)
 	text, failed := b2.try("make", map[string]any{})
-	if !failed || !strings.Contains(text, "postgres:16") || !strings.Contains(text, "services.images") {
+	if !failed || !strings.Contains(text, `service db: image "postgres:16" is not in the box's list of service images (services.images)`) {
 		t.Errorf("make with an image outside the list: %q, failed %v", text, failed)
 	}
 	b2.end()

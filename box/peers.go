@@ -29,6 +29,7 @@ import (
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
@@ -439,6 +440,12 @@ func (s *session) derive(ctx context.Context) (agenttool.Result, error) {
 
 // deriveErr is a derive's error in the model's and the harness's terms.
 func (s *session) deriveErr(err error) error {
+	if text, ok := check.ServiceSentences(err, nil, false); ok {
+		if strings.Contains(text, "too many services are held by this box") {
+			text += "; the peer was not made"
+		}
+		return &safeError{text, err}
+	}
 	switch {
 	case errors.Is(err, workspace.ErrDerivedDerives):
 		return errors.New("a derived place derives nothing")
@@ -644,6 +651,9 @@ func (s *session) openDerived(ctx context.Context, secret string) (agenttool.Res
 			}
 			if errors.Is(err, workspace.ErrPlaceGone) || errors.Is(err, workspace.ErrNotResting) {
 				return refuse()
+			}
+			if text, ok := check.ServiceSentences(err, nil, false); ok {
+				return failed(&safeError{"the derived place could not be opened again: " + text, err}, nil)
 			}
 			return failed(fmt.Errorf("the derived place could not be opened again: %w", s.cleanErr(err)), nil)
 		}
