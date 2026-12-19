@@ -175,11 +175,15 @@ func TestDockerBoxPeer(t *testing.T) {
 	if out, err := bash(parent, "git log -1 --format=%s "+ref); err != nil || !strings.Contains(out, "child work") {
 		t.Errorf("the parent cannot read the brought commit: %v, %q", err, out)
 	}
-	out, err := bash(parent, "git for-each-ref --format=%(refname) refs/remotes/derived")
+	out, err := bash(parent, "git for-each-ref --format='%(refname)' refs/remotes/derived")
 	if err != nil || strings.TrimSpace(out) == "" {
 		t.Fatalf("the refs under derived/: %v, %q", err, out)
 	}
 	for _, line := range strings.Fields(out) {
+		// bash's result ends with its own "[exit 0]" line, which is no ref.
+		if !strings.HasPrefix(line, "refs/") {
+			continue
+		}
 		if !strings.HasPrefix(line, "refs/remotes/derived/"+d.Handle+"/") {
 			t.Errorf("a ref is not under the handle: %q", line)
 		}
