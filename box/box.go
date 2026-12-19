@@ -5,12 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/language"
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -91,6 +96,11 @@ type Options struct {
 	// at once (0 is the library's). With none, the set is not relayed. A place
 	// whose program does not serve the set does not fail the make: the language
 	// tools say they are not available there, and its statement says so.
+	//
+	// NewServer applies it whole, so that it cannot be half applied: it adds the
+	// language set to Sets unless Sets already hold it, and adds --language-servers
+	// (and --language-servers-max) to the argv Offer gives unless that argv has the
+	// flag already. A harness sets Language and nothing else of it.
 	Language Language
 	// Peers bound the derived places a parent's session holds, when the maker keeps
 	// them (workspace.Deriver, PeerPlaces and Bringer): how many at once, and how long
@@ -133,6 +143,8 @@ type Server struct {
 	rel *relay
 	// statements are the units' statements, by name; nil without Units.
 	statements map[string]workspace.Place
+	// langProv is the provider Options.Language made, closed with the server.
+	langProv *language.Provider
 	// peerReg holds the redeem secrets and the derived places of every session.
 	peerReg *peerRegistry
 	// checks are the validated checks; nil when none is offered.
@@ -171,7 +183,14 @@ func NewServer(o Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's sets: %w", err)
 	}
-	s := &Server{o: o, rel: rel, checks: cks, peerReg: newPeerRegistry(), holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
+	var langProv *language.Provider
+	if len(o.Language.Servers) > 0 {
+		var lerr error
+		if o, rel, langProv, lerr = applyLanguage(o, rel); lerr != nil {
+			return nil, lerr
+		}
+	}
+	s := &Server{o: o, rel: rel, langProv: langProv, checks: cks, peerReg: newPeerRegistry(), holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
 	if o.Units != nil {
 		if s.statements, err = unitStatements(o.Units); err != nil {
 			return nil, err
@@ -277,9 +296,46 @@ func (s *Server) Close() error {
 		_ = ss.Close()
 	}
 	s.ends.Wait()
+	var perr error
+	if s.langProv != nil {
+		perr = s.langProv.Close()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return errors.Join(s.errs...)
+	return errors.Join(append(slices.Clone(s.errs), perr)...)
+}
+
+// applyLanguage makes Options.Language whole: the language set is among the sets the
+// box relays, and the argv of the place's program says which servers it runs. The
+// provider it makes (nil when the harness's sets held the set already) only lets the
+// relay know the set's definitions; the place's program runs the servers.
+func applyLanguage(o Options, rel *relay) (Options, *relay, *language.Provider, error) {
+	var prov *language.Provider
+	if !slices.ContainsFunc(rel.sets, func(s handshake.SetID) bool { return s.ID == language.ID }) {
+		var err error
+		if prov, err = language.New(language.Options{Enabled: o.Language.Servers, MaxRunning: o.Language.Max}); err != nil {
+			return o, rel, nil, fmt.Errorf("box: Language: %w", err)
+		}
+		sets := append(slices.Clone(o.Sets), prov.Builder())
+		nrel, err := newRelay(sets, o.MaxReadBytes)
+		if err != nil {
+			prov.Close()
+			return o, rel, nil, fmt.Errorf("box: the place's sets: %w", err)
+		}
+		o.Sets, rel = sets, nrel
+	}
+	offer, lang := o.Offer, o.Language
+	o.Offer = func(m workspace.Made) []string {
+		argv := slices.Clone(offer(m))
+		if !slices.ContainsFunc(argv, func(a string) bool { return strings.HasPrefix(a, "--language-servers") }) {
+			argv = append(argv, "--language-servers", strings.Join(lang.Servers, ","))
+			if lang.Max > 0 {
+				argv = append(argv, "--language-servers-max", strconv.Itoa(lang.Max))
+			}
+		}
+		return argv
+	}
+	return o, rel, prov, nil
 }
 
 // beginMake counts a make in flight, so that Close waits for it. A make that

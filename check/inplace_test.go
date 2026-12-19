@@ -474,3 +474,39 @@ func TestEveryResultOfAnInPlaceCheckSaysItIsNotDefinitive(t *testing.T) {
 		t.Errorf("output: %+v, %v", out, err)
 	}
 }
+
+// The engine a harness builds in process says what serve says.
+func TestNewInPlaceEngineSaysWhatServeSays(t *testing.T) {
+	dir := t.TempDir()
+	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	eng, err := check.NewInPlaceEngine(tools.NewFiles(ws), plans(), check.InPlaceOptions{Dir: dir, StateDir: filepath.Join(t.TempDir(), "s")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := eng.Set()
+	var desc string
+	for _, tl := range set.Tools {
+		if tl.Name() == "check" {
+			desc = tl.Description()
+		}
+	}
+	if !strings.Contains(desc, "definitive:false") || !strings.Contains(desc, "- ok: passes") {
+		t.Errorf("the check tool's description: %s", desc)
+	}
+	var notes []string
+	for _, n := range eng.Notes() {
+		notes = append(notes, n.Text)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "not definitive") {
+		t.Errorf("the notes: %v", notes)
+	}
+	// What an in-place set cannot honour is refused, as serve refuses it.
+	bad := map[string]check.Check{"r": {Plan: workspace.Plan{Run: []workspace.PlanCommand{sh("true")}, Restore: []string{"a"}}}}
+	if _, err := check.NewInPlaceEngine(tools.NewFiles(ws), bad, check.InPlaceOptions{Dir: dir}); err == nil || !strings.Contains(err.Error(), "restore") {
+		t.Errorf("a plan that restores: %v", err)
+	}
+}

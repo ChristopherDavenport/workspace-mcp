@@ -550,9 +550,11 @@ func TestBoxConfigLanguageServers(t *testing.T) {
 	if !slices.Equal(o.Language.Servers, []string{"go", "rust"}) || o.Language.Max != 2 {
 		t.Errorf("box language options %+v", o.Language)
 	}
+	// The flags and the set are the box's to add from Language (box.NewServer); the
+	// command's argv is the program's own words.
 	argv := o.Offer(workspace.Made{Descriptor: workspace.Descriptor{Root: "/work/repo"}})
 	line := strings.Join(argv, " ")
-	if !strings.Contains(line, "serve --dir /work/repo") || !strings.Contains(line, "--language-servers go,rust --language-servers-max 2") {
+	if !strings.Contains(line, "serve --dir /work/repo") || strings.Contains(line, "--language-servers") {
 		t.Errorf("the place's program is run as %q", line)
 	}
 	// With none configured the place's program is not told of language servers.

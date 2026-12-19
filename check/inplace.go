@@ -366,3 +366,75 @@ func newest(dir string, t time.Time) time.Time {
 	}
 	return t
 }
+
+// DefaultKeptRuns is how many runs' output an in-place check keeps when none is said:
+// checkout's own default for a made place.
+const DefaultKeptRuns = 8
+
+// InPlaceOptions say how NewInPlaceEngine keeps and tells a check's runs.
+type InPlaceOptions struct {
+	// Dir is the served directory on this machine, which names the state directory when
+	// StateDir is empty (InPlaceStateDir).
+	Dir string
+	// StateDir is where the runs keep their output, absolute and outside the served
+	// directory; empty is under the user's cache directory.
+	StateDir string
+	// KeptRuns is how many runs' output are kept; zero is DefaultKeptRuns.
+	KeptRuns int
+	// ClipBytes is how much of the end of a command's output a result carries; zero is
+	// the engine's.
+	ClipBytes int
+	// OnError is told the text of an error a result does not show, under its reference.
+	OnError func(ref string, err error)
+}
+
+// NewInPlaceEngine is the checks that serve offers: the engine over the served directory,
+// with the words of its description, what a tree's name covers, and the result's
+// not-definitive reason, so that a program that builds the set in process says what serve
+// says. The checks are held to ValidateInPlace. The set is Engine.Set.
+func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions) (*Engine, error) {
+	if err := ValidateInPlace(checks); err != nil {
+		return nil, err
+	}
+	state := o.StateDir
+	if state == "" {
+		var err error
+		if state, err = InPlaceStateDir(o.Dir); err != nil {
+			return nil, fmt.Errorf("checks: the state directory: %w", err)
+		}
+	}
+	kept := o.KeptRuns
+	if kept == 0 {
+		kept = DefaultKeptRuns
+	}
+	src, err := NewInPlace(f, state, kept)
+	if err != nil {
+		return nil, fmt.Errorf("checks: %w", err)
+	}
+	return New(Options{
+		Checks:    checks,
+		Source:    src,
+		KeptRuns:  kept,
+		ClipBytes: o.ClipBytes,
+		OnError:   o.OnError,
+		Intro:     InPlaceIntro,
+		Covers:    InPlaceCovers,
+		Definitive: func(workspace.RunResult) (bool, string) {
+			return false, "the check ran in place, over files this session can write"
+		},
+		Mark: func(_ string, _ Check, note bool) string {
+			if note {
+				return " (runs in place over files this session can write: not definitive; the checks file and its commands are out of reach of the file tools, not of bash, which runs as the same user here; one serve process shares its check state across all its sessions)"
+			}
+			return ""
+		},
+	})
+}
+
+// The words of an in-place check set.
+const (
+	// InPlaceIntro leads the check tool's description.
+	InPlaceIntro = "Run a named check in this directory: the person's commands, run in place through the workspace with the plan the server's own configuration gives. You name a check; you never give its plan. The result says definitive:false: the check ran over files this session can write, so a pass is not proof against edits to the tests or what they run. The result gives the run's number and each command's status and the end of its output; check_output reads the rest. The checks:"
+	// InPlaceCovers says what a tree's name covers.
+	InPlaceCovers = "tracked files and untracked files git does not ignore in the served repository, as they were when the run began, by content; not files git ignores (fixtures, .env, what .gitignore, .git/info/exclude or core.excludesFile hide), not changes inside a nested repository or submodule, not a change of mode alone; a file outside that was in neither the run nor the tree it names"
+)

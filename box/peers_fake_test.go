@@ -36,8 +36,15 @@ type peerFake struct {
 	returnGate, returnEntered chan struct{}
 	// extraNote is added to the notes of a parent's end, as a maker says what it did.
 	extraNote string
-	// failBring makes Bring fail with a message that names the place.
+	// failBring makes BringAs fail with a message that names the place.
 	failBring bool
+	// brought records what a bring wrote, by child: the name it was written as, and the refs.
+	brought map[string]fakeBrought
+}
+
+type fakeBrought struct {
+	into, as string
+	refs     []workspace.BroughtRef
 }
 
 type fakeKid struct {
@@ -223,9 +230,10 @@ func (m *peerFake) endChildren(parent, kind string, ret *workspace.Returned) {
 	}
 }
 
-// Bring writes the child's held heads in the repository, under the child's id, as
-// the maker does.
-func (m *peerFake) Bring(_ context.Context, into, from string) (workspace.Brought, error) {
+// BringAs writes the child's held heads in the repository under the name the caller gives,
+// as the maker does: the first time it writes them, and a repeated one answers from the
+// record and names the refs that are gone.
+func (m *peerFake) BringAs(_ context.Context, into, from, as string) (workspace.Brought, error) {
 	if m.failBring {
 		return workspace.Brought{}, fmt.Errorf("checkout: bundle the work held for place %s: exit status 128", from)
 	}
@@ -236,8 +244,27 @@ func (m *peerFake) Bring(_ context.Context, into, from string) (workspace.Brough
 		return workspace.Brought{}, fmt.Errorf("checkout: place %s is not a returned derived place", from)
 	}
 	k.state = workspace.StateBrought
+	if m.brought == nil {
+		m.brought = map[string]fakeBrought{}
+	}
+	if rec, ok := m.brought[from]; ok {
+		m.pmu.Unlock()
+		if rec.as != as || rec.into != into {
+			return workspace.Brought{}, fmt.Errorf("checkout: place %s was brought as another name", "<derived place>")
+		}
+		out := workspace.Brought{Repos: []workspace.BroughtRepo{{Path: ".", Refs: rec.refs}}}
+		for _, r := range rec.refs {
+			check := exec.Command("git", "rev-parse", "--verify", "-q", r.Name)
+			check.Dir = m.dir
+			if got, err := check.Output(); err != nil || strings.TrimSpace(string(got)) != r.OID {
+				out.Missing = append(out.Missing, ".: "+r.Name)
+			}
+		}
+		return out, nil
+	}
+	ref := "refs/remotes/derived/" + as + "/work"
+	m.brought[from] = fakeBrought{into: into, as: as, refs: []workspace.BroughtRef{{Name: ref, OID: m.oid}}}
 	m.pmu.Unlock()
-	ref := "refs/remotes/derived/" + from + "/work"
 	cmd := exec.Command("git", "update-ref", ref, m.oid)
 	cmd.Dir = m.dir
 	if out, err := cmd.CombinedOutput(); err != nil {

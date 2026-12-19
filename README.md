@@ -387,10 +387,13 @@ Model tools, in the peer set (`workspace-mcp/peer`):
 
 - `bring {handle}` works from held or brought: it writes the peer's heads as
   `refs/remotes/derived/<handle>/<branch>` in the parent's repositories and answers
-  `{handle, repos: [{repo, heads: [{name, oid}]}]}`; again, the same refs. From offered,
-  working or resting it is refused, naming the state. The maker names those refs with the
-  child's place id, which the box takes out at once, through the place, so that only the handle
-  is ever there. Merging is the model's own git.
+  `{handle, repos: [{repo, heads: [{name, oid}]}], missing?, note?}`. The maker writes the refs
+  under the handle itself (`BringAs`), so no name it holds for the derived place is ever in the
+  parent's repository; it then frees what the derived place held, so a brought child holds
+  neither a slot nor disk. A repeated bring answers from the maker's record with the same refs
+  and checks they are still there: `missing` names those that are not ("these refs are no longer
+  in your repository at the oid that was brought"), and they are not written again. From offered,
+  working or resting it is refused, naming the state. Merging is the model's own git.
 - `derived {}` lists each handle with its state (`offered`, `working`, `resting`, `held`,
   `brought` or `gone`, with how it ended: `abandoned`, `dropped`, `expired: not opened in
   time`, `parent returned`...) and, for held and brought places, the heads.
@@ -423,6 +426,13 @@ client in another process that wants a second session needs a listener on the sa
 HTTP handler calling `Server.Connect` for each session), which is not built.
 
 ### Language servers in a box
+
+`box.Options.Language` is applied whole by `NewServer`: it adds the language set to the relayed
+sets unless they hold it, and `--language-servers` (and `--language-servers-max`) to the argv
+`Offer` gives unless that argv has the flag already. A harness that builds `box.Options` itself sets
+`Language` and nothing else of it; the command's config does the same. `check.NewInPlaceEngine`
+builds the in-place check set that `serve --checks` offers, words included, for a harness that
+builds it in process.
 
 A relayed tool's claim comes from the program inside the place, so a start refused by
 the policy there is enforced only by the container, not by the box process.

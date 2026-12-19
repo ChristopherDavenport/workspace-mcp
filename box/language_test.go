@@ -225,3 +225,47 @@ func newFewNotes(t *testing.T) string {
 	}
 	return strings.Join(texts, "\n")
 }
+
+// Options.Language is applied whole by NewServer: the set among the relayed ones, and the
+// flags in the argv of the place's program; a harness that already did either is not
+// doubled.
+func TestLanguageOptionsAreAppliedWhole(t *testing.T) {
+	m := newFakeMaker(t)
+	o := testOptions(m)
+	o.Language = Language{Servers: []string{"go", "rust"}, Max: 2}
+	srv := newBox(t, o)
+	var ids []string
+	for _, s := range srv.rel.sets {
+		ids = append(ids, s.ID)
+	}
+	if !strings.Contains(strings.Join(ids, " "), language.ID) {
+		t.Errorf("the relay's sets are %v; want the language set added", ids)
+	}
+	argv := strings.Join(srv.o.Offer(workspace.Made{}), " ")
+	if !strings.HasSuffix(argv, "--language-servers go,rust --language-servers-max 2") {
+		t.Errorf("the place's program is run as %q", argv)
+	}
+	// Sets that hold the set, and an argv that has the flag: nothing is added twice.
+	prov, err := language.New(language.Options{Enabled: []string{"go"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { prov.Close() })
+	o2 := testOptions(m)
+	o2.Sets = []toolset.Builder{toolset.Standard(), prov.Builder()}
+	o2.Offer = func(workspace.Made) []string { return []string{"offer", "--language-servers=go"} }
+	o2.Language = Language{Servers: []string{"go"}}
+	srv2 := newBox(t, o2)
+	count := 0
+	for _, s := range srv2.rel.sets {
+		if s.ID == language.ID {
+			count++
+		}
+	}
+	if got := srv2.o.Offer(workspace.Made{}); count != 1 || len(got) != 2 {
+		t.Errorf("the language set %d times, argv %v", count, got)
+	}
+	if srv2.langProv != nil {
+		t.Error("the box made a provider of its own for a set the harness gave")
+	}
+}

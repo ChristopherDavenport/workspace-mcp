@@ -24,7 +24,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -164,10 +166,44 @@ func TestDockerBoxPeer(t *testing.T) {
 	}
 
 	// bring writes the peer's heads under the handle, and the parent reads the commit.
+	// While it runs the parent's refs are sampled: checkout writes them under the handle
+	// itself, so no ref of the parent ever shows a place id.
+	var (
+		mu      sync.Mutex
+		sampled []string
+	)
+	stop := make(chan struct{})
+	sampling := make(chan struct{})
+	go func() {
+		defer close(sampling)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if out, err := bash(parent, "git for-each-ref --format='%(refname)'"); err == nil {
+				mu.Lock()
+				sampled = append(sampled, out)
+				mu.Unlock()
+			}
+		}
+	}()
 	var br box.BringResult
 	if err := json.Unmarshal([]byte(call(parent, "bring", map[string]string{"handle": d.Handle})), &br); err != nil || len(br.Repos) == 0 || len(br.Repos[0].Heads) == 0 {
 		t.Fatalf("bring: %+v, %v", br, err)
 	}
+	close(stop)
+	<-sampling
+	hex12 := regexp.MustCompile(`[0-9a-f]{12}`)
+	mu.Lock()
+	for _, out := range sampled {
+		if hex12.MatchString(out) {
+			t.Errorf("a sample of the parent's refs shows a place id: %q", out)
+		}
+	}
+	mu.Unlock()
+	t.Logf("%d samples of the parent's refs during bring", len(sampled))
 	ref := br.Repos[0].Heads[0].Name
 	if !strings.HasPrefix(ref, "refs/remotes/derived/"+d.Handle+"/") {
 		t.Errorf("the brought ref is %q; want it under the handle", ref)
@@ -188,7 +224,25 @@ func TestDockerBoxPeer(t *testing.T) {
 			t.Errorf("a ref is not under the handle: %q", line)
 		}
 	}
-	if out := call(parent, "return", map[string]any{}); !strings.Contains(out, "repos") {
-		t.Errorf("the parent's return: %s", out)
+	// A repeated bring answers from checkout's record and finds the refs in place.
+	if again := call(parent, "bring", map[string]string{"handle": d.Handle}); strings.Contains(again, `"missing"`) {
+		t.Errorf("a second bring says refs are missing: %s", again)
+	}
+
+	// A second peer is working: the parent's return is refused, naming it, and goes
+	// through with drop_peers.
+	var d2 box.DeriveResult
+	if err := json.Unmarshal([]byte(call(parent, "derive", map[string]any{})), &d2); err != nil || d2.Handle == "" {
+		t.Fatalf("a second derive: %+v, %v", d2, err)
+	}
+	second := session()
+	defer second.Close()
+	call(second, "make", map[string]any{"secret": d2.Secret})
+	refusal, err := parent.Call(ctx, connect.Call{Tool: "return", Call: agenttool.Call{ID: "return", Args: json.RawMessage(`{}`)}})
+	if err == nil || !strings.Contains(err.Error()+refusal.Output.String(), d2.Handle+" is working") {
+		t.Errorf("the parent's return with a working peer: %v, %q", err, refusal.Output.String())
+	}
+	if out := call(parent, "return", map[string]any{"drop_peers": true}); !strings.Contains(out, "repos") || !strings.Contains(out, `"handle":"`+d2.Handle+`"`) {
+		t.Errorf("the parent's return with drop_peers: %s", out)
 	}
 }

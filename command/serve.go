@@ -16,7 +16,6 @@ import (
 	"unicode"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
-	"github.com/ChristopherDavenport/agentworkspace/checkout"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/check"
@@ -466,43 +465,15 @@ func loadChecks(path string) (checksFile, error) {
 }
 
 // inPlaceChecks is the checks of serve: the check engine over the served directory,
-// whose runs keep their output outside it.
+// whose runs keep their output outside it. package check builds it, words and all, so
+// a harness that builds the set in process says the same.
 func inPlaceChecks(dir string, files *tools.Files, so serveOptions) (*check.Engine, error) {
-	state := so.checkState
-	if state == "" {
-		var err error
-		if state, err = check.InPlaceStateDir(dir); err != nil {
-			return nil, fmt.Errorf("checks: the state directory: %w", err)
-		}
-	}
-	kept := so.checkKept
-	if kept == 0 {
-		kept = checkout.DefaultMaxKeptRuns
-	}
-	src, err := check.NewInPlace(files, state, kept)
-	if err != nil {
-		return nil, fmt.Errorf("checks: %w", err)
-	}
-	return check.New(check.Options{
-		Checks:    so.checks,
-		Source:    src,
-		KeptRuns:  kept,
-		ClipBytes: so.checkClip,
+	return check.NewInPlaceEngine(files, so.checks, check.InPlaceOptions{
+		Dir: dir, StateDir: so.checkState, KeptRuns: so.checkKept, ClipBytes: so.checkClip,
 		OnError: func(ref string, err error) {
 			if so.stderr != nil {
 				fmt.Fprintf(so.stderr, "workspace-mcp: check %s: %v\n", ref, err)
 			}
-		},
-		Intro:  "Run a named check in this directory: the person's commands, run in place through the workspace with the plan the server's own configuration gives. You name a check; you never give its plan. The result says definitive:false: the check ran over files this session can write, so a pass is not proof against edits to the tests or what they run. The result gives the run's number and each command's status and the end of its output; check_output reads the rest. The checks:",
-		Covers: "tracked files and untracked files git does not ignore in the served repository, as they were when the run began, by content; not files git ignores (fixtures, .env, what .gitignore, .git/info/exclude or core.excludesFile hide), not changes inside a nested repository or submodule, not a change of mode alone; a file outside that was in neither the run nor the tree it names",
-		Definitive: func(workspace.RunResult) (bool, string) {
-			return false, "the check ran in place, over files this session can write"
-		},
-		Mark: func(_ string, _ check.Check, note bool) string {
-			if note {
-				return " (runs in place over files this session can write: not definitive; the checks file and its commands are out of reach of the file tools, not of bash, which runs as the same user here; one serve process shares its check state across all its sessions)"
-			}
-			return ""
 		},
 	})
 }

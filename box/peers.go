@@ -20,7 +20,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,14 +103,14 @@ const (
 type peerMaker struct {
 	derive workspace.Deriver
 	places workspace.PeerPlaces
-	bring  workspace.Bringer
+	bring  workspace.BringerAs
 	namer  workspace.TreeNamer // optional
 }
 
 func newPeerMaker(m workspace.Maker) (peerMaker, bool) {
 	d, okD := m.(workspace.Deriver)
 	p, okP := m.(workspace.PeerPlaces)
-	b, okB := m.(workspace.Bringer)
+	b, okB := m.(workspace.BringerAs)
 	if !okD || !okP || !okB {
 		return peerMaker{}, false
 	}
@@ -1108,6 +1107,10 @@ func (s *session) derivedList(ctx context.Context) (agenttool.Result, error) {
 type BringResult struct {
 	Handle string     `json:"handle"`
 	Repos  []HeadRepo `json:"repos"`
+	// Missing names the refs a repeated bring found gone, or at another oid, as
+	// "<repository>: <ref>"; the work was brought before and is not written again.
+	Missing []string `json:"missing,omitempty"`
+	Note    string   `json:"note,omitempty"`
 }
 
 // bring writes the held heads of the child into this place, under the handle.
@@ -1141,86 +1144,26 @@ func (s *session) bring(ctx context.Context, handle string) (agenttool.Result, e
 	default:
 		return failed(fmt.Errorf("%s is %s: nothing is held yet; its peer has not returned", handle, state), nil)
 	}
-	brought, err := pm.bring.Bring(ctx, m.ID, c.id)
+	// The maker writes the refs under the handle itself: no name it holds for the derived
+	// place reaches this one.
+	brought, err := pm.bring.BringAs(ctx, m.ID, c.id, c.handle)
 	if err != nil {
 		return failed(s.cleanErr(err), nil)
 	}
-	renamed, err := s.nameRefs(ctx, m, c, brought)
-	if err != nil {
-		return failed(err, nil)
-	}
 	s.srv.peerReg.transition(c, peerBrought, peerHeld, peerBrought)
-	return done(BringResult{Handle: handle, Repos: renamed}, nil)
-}
-
-// nameRefs gives the brought refs the handle in place of the child's place id, in the
-// parent's repositories, through the place: the model's own git would show the id
-// otherwise. It returns the refs under the handle.
-func (s *session) nameRefs(ctx context.Context, m workspace.Made, c *child, brought workspace.Brought) ([]HeadRepo, error) {
-	var out []HeadRepo
-	workdir := ""
-	if w := m.Workdir; w != "" && path.Clean(w) == w && !path.IsAbs(w) && w != "." {
-		workdir = w
-	}
-	idPart := "/derived/" + c.id + "/"
-	handlePart := "/derived/" + c.handle + "/"
+	res := BringResult{Handle: handle}
 	for _, r := range brought.Repos {
-		dir := r.Path
-		if workdir != "" {
-			if rel, err := relUnder(workdir, r.Path); err == nil {
-				dir = rel
-			}
-		}
-		if dir == "" {
-			dir = "."
-		}
-		var tx strings.Builder
-		tx.WriteString("start\n")
 		hr := HeadRepo{Repo: r.Path}
 		for _, ref := range r.Refs {
-			if !strings.Contains(ref.Name, idPart) {
-				return nil, errors.New("bring could not name the refs by the handle")
-			}
-			name := strings.ReplaceAll(ref.Name, idPart, handlePart)
-			fmt.Fprintf(&tx, "update %s %s\ndelete %s\n", name, ref.OID, ref.Name)
-			hr.Heads = append(hr.Heads, HeadRef{Name: name, OID: ref.OID})
+			hr.Heads = append(hr.Heads, HeadRef{Name: ref.Name, OID: ref.OID})
 		}
-		tx.WriteString("prepare\ncommit\n")
-		res, err := s.v.Exec(ctx, workspace.Command{
-			Args:  []string{"git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "update-ref", "--stdin"},
-			Dir:   dir,
-			Stdin: []byte(tx.String()),
-		})
-		if err != nil || res.ExitCode != 0 {
-			s.removeIDRefs(ctx, dir, r)
-			return nil, errors.New("bring could not name the refs by the handle; they were removed, and bring can be tried again")
-		}
-		out = append(out, hr)
+		res.Repos = append(res.Repos, hr)
 	}
-	return out, nil
-}
-
-// removeIDRefs removes, best effort, the refs a failed naming left under the id.
-func (s *session) removeIDRefs(ctx context.Context, dir string, r workspace.BroughtRepo) {
-	var tx strings.Builder
-	tx.WriteString("start\n")
-	for _, ref := range r.Refs {
-		fmt.Fprintf(&tx, "delete %s\n", ref.Name)
+	if len(brought.Missing) > 0 {
+		res.Missing = brought.Missing
+		res.Note = "these refs are no longer in your repository at the oid that was brought: " + strings.Join(brought.Missing, ", ") + "; bring does not write them again"
 	}
-	tx.WriteString("prepare\ncommit\n")
-	_, _ = s.v.Exec(ctx, workspace.Command{Args: []string{"git", "-c", "core.hooksPath=/dev/null", "update-ref", "--stdin"}, Dir: dir, Stdin: []byte(tx.String())})
-}
-
-// relUnder is p, relative to the location, as a path relative to dir, which is
-// relative to the location too.
-func relUnder(dir, p string) (string, error) {
-	if p == dir {
-		return ".", nil
-	}
-	if rest, ok := strings.CutPrefix(p, dir+"/"); ok {
-		return rest, nil
-	}
-	return "", fmt.Errorf("%s is not under %s", p, dir)
+	return done(res, nil)
 }
 
 // peerNotes are the notes of a derived place's statement: whose it is.

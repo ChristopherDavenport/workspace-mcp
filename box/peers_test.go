@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -237,6 +238,16 @@ func TestAPeersPlaceFromDeriveToBring(t *testing.T) {
 	}
 	if !strings.Contains(k.m.refs(t), "refs/remotes/derived/p1/work") || strings.Contains(k.m.refs(t), k.m.ids()[0]) {
 		t.Errorf("refs after a second bring: %s", k.m.refs(t))
+	}
+	// A repeated bring answers from the maker's record and says which refs are gone.
+	del := exec.Command("git", "update-ref", "-d", "refs/remotes/derived/p1/work")
+	del.Dir = k.m.dir
+	if out, err := del.CombinedOutput(); err != nil {
+		t.Fatalf("git update-ref -d: %v\n%s", err, out)
+	}
+	var gone BringResult
+	if err := json.Unmarshal([]byte(parent.must("bring", `{"handle":"p1"}`)), &gone); err != nil || len(gone.Missing) != 1 || !strings.Contains(gone.Missing[0], "refs/remotes/derived/p1/work") || !strings.Contains(gone.Note, "no longer in your repository at the oid that was brought") {
+		t.Errorf("a bring of refs that are gone: %+v, %v", gone, err)
 	}
 	// A handle that is not one.
 	if text, isErr := parent.do("bring", `{"handle":"p9"}`); !isErr || !strings.Contains(text, "no derived place") {
@@ -692,5 +703,18 @@ func TestASessionDerivesAtMostSoManyPlaces(t *testing.T) {
 	}
 	if text, isErr := parent.do("derive", `{}`); !isErr || !strings.Contains(text, "the most it may in all") {
 		t.Errorf("a derive past the bound: %q, %v", text, isErr)
+	}
+}
+
+func TestAHeldHeadIsAPlainBranchName(t *testing.T) {
+	for in, want := range map[string]string{
+		"refs/returned/heads/derived":   "derived",
+		"refs/returned/heads/feature/x": "feature/x",
+		"refs/returned/detached/1":      "detached/1",
+		"refs/returned/heads/work":      "work",
+	} {
+		if got := plainHead(in); got != want {
+			t.Errorf("plainHead(%q) = %q; want %q", in, got, want)
+		}
 	}
 }

@@ -384,14 +384,8 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 			if maxRead > 0 {
 				argv = append(argv, "--max-read", strconv.FormatInt(maxRead, 10))
 			}
-			// The place's own program runs the language servers, in the place; its
-			// own options hold the start policy.
-			if len(cfg.LanguageServers) > 0 {
-				argv = append(argv, "--language-servers", strings.Join(cfg.LanguageServers, ","))
-				if cfg.LanguageServersMax > 0 {
-					argv = append(argv, "--language-servers-max", strconv.Itoa(cfg.LanguageServersMax))
-				}
-			}
+			// The language servers, if the config names any, are the box's to add
+			// (box.Options.Language): the place's own program runs them, in the place.
 			return argv
 		},
 		Sets:         sets,

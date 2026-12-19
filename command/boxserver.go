@@ -12,7 +12,6 @@ import (
 	"github.com/ChristopherDavenport/agentworkspace/container"
 
 	"github.com/ChristopherDavenport/workspace-mcp/box"
-	lang "github.com/ChristopherDavenport/workspace-mcp/language"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/unit"
 )
@@ -134,17 +133,8 @@ func (o Options) NewBoxServer(ctx context.Context, b BoxServerOptions) (*BoxServ
 	if err != nil {
 		return fail(err, false)
 	}
-	// The language set is relayed from the place like the standard one: the box
-	// builds it here to know its definitions, and the place's program serves it.
-	// Nothing in this process asks a server anything.
-	if len(cfg.LanguageServers) > 0 {
-		prov, err := lang.New(lang.Options{Enabled: cfg.LanguageServers, MaxRunning: cfg.LanguageServersMax, AllowStart: o.AllowStart})
-		if err != nil {
-			return fail(err, true)
-		}
-		bs.closers = append(bs.closers, prov.Close)
-		sets = append(sets, prov.Builder())
-	}
+	// The language set and the flags that make the place's program run the servers are
+	// the box's own to add when box.Options.Language names them.
 	opts := o.boxOptions(cfg, boxFlags{dir: b.Dir, maxRead: b.MaxRead, allowRW: b.AllowRW, allowPersistent: b.AllowPersistent}, m, nw, names, sets)
 	if err := checkRequest(opts.Request); err != nil {
 		return fail(err, true)
