@@ -76,7 +76,7 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 		pre, preHash := s.preProject, s.preHash
 		s.mu.Unlock()
 		if pre && preHash != rootHash {
-			kp.Notes = append(kp.Notes, "workspace.md changed while the place was made: the checks are from the place's copy, the services from the earlier one")
+			kp.Notes = append(kp.Notes, "workspace.md changed while the place was made: its checks are from the copy in the place, its services from the file as it was read just before the make")
 		}
 		if kp.InForce && o.Services.Read == nil && o.Services.Project == nil {
 			for _, f := range kp.Files {

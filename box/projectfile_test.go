@@ -202,16 +202,25 @@ func TestThePersonsOwnServicesFileWinsAndTheProjectIsOffInRWOrWhenOff(t *testing
 
 func TestAFileChangedWhileThePlaceWasMadeIsSaid(t *testing.T) {
 	m := newCheckMaker(t)
-	writeTree(t, m.dir, map[string]string{"workspace.md": "---\nservices:\n  file: compose.yaml\n---\n"})
+	writeTree(t, m.dir, map[string]string{"workspace.md": "---\nchecks:\n  unit:\n    run: [\"true\"]\n    restore: [\"**/*_test.go\"]\nservices:\n  file: compose.yaml\n---\n"})
 	var calls int
 	o := checkOptions(m)
+	o.Checks = nil
 	o.Maker = svcCheckMaker{m}
 	o.Services = Services{Project: projectReader(&calls, "not-the-hash"), Caps: workspace.ServiceCaps{MaxServices: 8, Images: []string{"postgres:*"}}}
 	c := cli{t: t, r: client(t, newBox(t, o))}
 	if _, err := mk(t, c.r, `{}`); err != nil {
 		t.Fatal(err)
 	}
-	if text := statementText(t, c); !strings.Contains(text, "workspace.md changed while the place was made: the checks are from the place's copy, the services from the earlier one") {
+	// The services are the earlier file's (what the maker was asked to start); the checks
+	// are the place's copy's.
+	if len(m.reqs) != 1 || len(m.reqs[0].Services) != 1 || m.reqs[0].Services[0].Name != "db" {
+		t.Errorf("the services of the earlier file were not the ones started: %+v", m.reqs)
+	}
+	if got := statusNames(t, c); !slices.Contains(got, "unit") {
+		t.Errorf("the checks of the place's copy are not in force: %v", got)
+	}
+	if text := statementText(t, c); !strings.Contains(text, "workspace.md changed while the place was made: its checks are from the copy in the place, its services from the file as it was read just before the make") {
 		t.Errorf("the statement:\n%s", text)
 	}
 }
