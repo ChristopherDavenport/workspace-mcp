@@ -394,10 +394,32 @@ and ends with it.
   listed as `unsettled`.
 
 A query starts the server that covers its file when the policy allows it, and
-nothing else does (`symbols` with a query and `diagnostics` with no file start none).
-A start that is not allowed says so, naming the flag. A Go program that serves the
-set itself passes `command.Options.LanguageAllow` (it sees every start, a query's
-too) or builds a `language.Provider` with its own `AllowStart`.
+nothing else does (`symbols` with a query and `diagnostics` with no file start none);
+a query that starts one says `started: <ecosystem> <dir> (start N)` first. A start
+that is not allowed says so, naming the flag. A Go program that serves the set
+itself passes `command.Options.AllowStart` or builds a `language.Provider` with
+its own `AllowStart`: it is asked for every start, explicit or a query's, and
+under `serve` the flag is the consent. When it refuses a start a query asked for,
+the refusal is remembered for that pair: later queries answer "not started: refused
+(<reason>); language_server start asks again" without asking, and an explicit
+`language_server start` always asks and clears the memory, whatever the answer.
+
+The servers belong to the workspace, shared by every session of the server (they
+are kept by the workspace's kind and root, so one root has one manager whatever
+workspace value a session holds, and the first value's workspace runs the servers),
+so `stop` and `start` act for every session.
+
+Claims: a query claims the file it reads, and, when the server that covers the
+file is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
+policy that allows reads does not thereby allow a start; `language_server` claims
+`language_server:<action>:<ecosystem>:<dir>` (dir `.` is the root), for each pair
+when none is named.
+
+What a server wrote is never trusted to shape a result. It is cleaned of control
+characters, DEL, C1 controls and bidi controls, shown on one line where it is a
+name, a message or a file, and where it is longer (hover text, what a failed server
+printed, a rename's new text of several lines) it is a block under a label of ours
+with every line prefixed `  | `, so only the tool's own words begin a line.
 
 Results are text, one location a line as `path:line:col: text`, with a first line
 for what the model must know: `not answered: <why>` (and the state, and the pairs

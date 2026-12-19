@@ -69,8 +69,11 @@ until it is switched to this one.
   pairs there are. Tools only: nothing is pushed, no event and nothing
   attached to a write's result. Its tools' text is one `path:line:col: text`
   a line with a first line for what the model must know. `command`'s `serve`
-  offers it with `--language-servers`, and `command.Options.LanguageAllow` is a
-  Go caller's start policy. It imports `tools` and `toolset`.
+  offers it with `--language-servers`, and `command.Options.AllowStart` is a
+  Go caller's start policy. A server's own words (hover text, what a failed
+  server printed, symbol names, messages) are cleaned of control and bidi
+  characters and shown on one line or as a block under a label of ours, each
+  line prefixed `  | `, so only the tool's own words begin a line. It imports `tools` and `toolset`.
 - `handshake`: the capability a server offers at initialize and a client
   asks (`Key`, `Version`, `OldKey`, `Offering`, `Asked`, and their
   helpers), and the digest of the servers a workspace declares

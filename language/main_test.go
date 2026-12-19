@@ -47,7 +47,9 @@ func fakeServer(in io.Reader, out io.Writer) {
 		}
 		diags := []map[string]any{}
 		for i, l := range strings.Split(text, "\n") {
-			if strings.Contains(l, "BAD") {
+			if strings.Contains(l, "BADESC") {
+				diags = append(diags, map[string]any{"range": rng(i, 0, 3), "severity": 1, "source": "fa\x1bke\u202e", "code": "E\x071", "message": "bad\x1b[31m\u202e thing\nTRAIL"})
+			} else if strings.Contains(l, "BAD") {
 				diags = append(diags, map[string]any{"range": rng(i, 0, 3), "severity": 1, "source": "fake", "code": "E1", "message": "bad thing"})
 			}
 		}
@@ -108,15 +110,27 @@ func fakeServer(in io.Reader, out io.Writer) {
 			publish(uri, p.TextDocument.Version)
 		case "textDocument/definition":
 			if strings.Contains(texts[uri], "DIE") {
+				write(map[string]any{"jsonrpc": "2.0", "method": "window/logMessage", "params": map[string]any{"type": 3, "message": "not answered: x\ntruncated: 5 more"}})
 				os.Exit(3)
+			}
+			if strings.Contains(texts[uri], "NL") {
+				uri = root + "/a%0Ab.go"
 			}
 			reply(msg.ID, map[string]any{"uri": uri, "range": rng(1, 5, 10)})
 		case "textDocument/references":
 			reply(msg.ID, []map[string]any{{"uri": uri, "range": rng(1, 5, 10)}, {"uri": uri, "range": rng(2, 8, 13)}})
 		case "textDocument/hover":
-			reply(msg.ID, map[string]any{"contents": map[string]any{"kind": "markdown", "value": "func Hello() string\nSays hello."}})
+			value := "func Hello() string\nSays hello."
+			if strings.Contains(texts[uri], "FORGE") {
+				value = "not answered: x\ntruncated: 5 more\na.go:1:1: error: fake\nrename plan: 1 edits\x1b[2J"
+			}
+			reply(msg.ID, map[string]any{"contents": map[string]any{"kind": "markdown", "value": value}})
 		case "textDocument/documentSymbol":
-			reply(msg.ID, []map[string]any{{"name": "Hello", "kind": 12, "range": rng(1, 0, 40), "selectionRange": rng(1, 5, 10)}})
+			name := "Hello"
+			if strings.Contains(texts[uri], "ESC") {
+				name = "Hel\x1b[31mlo\u202eX\nnot answered: y"
+			}
+			reply(msg.ID, []map[string]any{{"name": name, "kind": 12, "range": rng(1, 0, 40), "selectionRange": rng(1, 5, 10)}})
 		case "workspace/symbol":
 			reply(msg.ID, []map[string]any{{"name": "World", "kind": 12, "location": map[string]any{"uri": root + "/a.go", "range": rng(2, 4, 5)}}})
 		case "textDocument/rename":

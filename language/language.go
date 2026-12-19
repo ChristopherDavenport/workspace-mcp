@@ -47,13 +47,19 @@ type Options struct {
 	// Enabled are the ecosystems whose language servers are on offer, as
 	// Resolve gives them. None means the set is not offered.
 	Enabled []string
-	// AllowStart decides whether a server may be started. nil allows the
-	// ecosystems in Enabled: consent given beforehand in the server's own
-	// configuration, and a refusal names the flag. A Go caller passes its own
-	// policy, which sees every start, a query's included.
+	// AllowStart decides whether a server may be started: a nil error allows it,
+	// and an error's text is told to the model with the refusal. It is asked
+	// for every start, an explicit language_server start and one a query asks
+	// for alike, with this exception: when it refuses a start that a query asked
+	// for, the refusal is remembered for that pair and later queries answer from
+	// the memory without asking again, until a language_server start asks (and
+	// clears the memory, whatever the answer). nil allows the ecosystems in
+	// Enabled: consent given beforehand in the server's own configuration (under
+	// serve the flag is that consent), and a refusal names the flag. A Go caller
+	// passes its own policy.
 	AllowStart func(ctx context.Context, p lsp.Pair) error
-	// LSP are the bounds of the manager. Its Allow is ignored: AllowStart is
-	// the policy.
+	// LSP are the bounds of the manager. Its Allow must be nil: AllowStart is the
+	// policy, and New refuses a manager's own.
 	LSP lsp.Options
 	// MaxResultBytes is the most text a result holds; zero is the package's
 	// MaxResultBytes.
@@ -114,17 +120,36 @@ type Provider struct {
 
 	mu     sync.Mutex
 	closed bool
-	mgrs   map[workspace.Starter]*lsp.Manager
+	mgrs   map[string]*lsp.Manager // by the workspace's kind and root
+	// refused are the starts a query asked for that the policy refused, by pair,
+	// with the reason.
+	refused map[string]string
 }
+
+// explicitKey marks a context of an explicit language_server start.
+type explicitKey struct{}
+
+// workspaceKey names the workspace a manager serves: its kind and root. Two
+// values over one root are one workspace to the manager, which uses the first;
+// the key is a string, so any workspace type, comparable or not, has one.
+func workspaceKey(ws workspace.Workspace) string {
+	d := ws.Descriptor()
+	return d.Kind + "\x00" + d.Root
+}
+
+func pairKey(p lsp.Pair) string { return p.Ecosystem + "\x00" + p.Dir }
 
 // New is a Provider for o. It refuses an ecosystem that is not shipped.
 func New(o Options) (*Provider, error) {
+	if o.LSP.Allow != nil {
+		return nil, errors.New("language: Options.LSP.Allow is set: the policy is Options.AllowStart")
+	}
 	enabled, err := Resolve(o.Enabled)
 	if err != nil {
 		return nil, err
 	}
 	o.Enabled = enabled
-	return &Provider{o: o, mgrs: map[workspace.Starter]*lsp.Manager{}}, nil
+	return &Provider{o: o, mgrs: map[string]*lsp.Manager{}, refused: map[string]string{}}, nil
 }
 
 // Offered says whether the set is offered over ws: some ecosystem is enabled
@@ -183,7 +208,8 @@ func (p *Provider) manager(ws workspace.Starter) (*lsp.Manager, error) {
 	if p.closed {
 		return nil, lsp.ErrClosed
 	}
-	if m := p.mgrs[ws]; m != nil {
+	key := workspaceKey(ws)
+	if m := p.mgrs[key]; m != nil {
 		return m, nil
 	}
 	o := p.o.LSP
@@ -192,7 +218,7 @@ func (p *Provider) manager(ws workspace.Starter) (*lsp.Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.mgrs[ws] = m
+	p.mgrs[key] = m
 	return m, nil
 }
 
@@ -206,6 +232,30 @@ func (p *Provider) pairsFor(ws workspace.Workspace) []lsp.Pair {
 
 // allow is the manager's start policy.
 func (p *Provider) allow(ctx context.Context, pr lsp.Pair) error {
+	key := pairKey(pr)
+	explicit := ctx.Value(explicitKey{}) != nil
+	if !explicit {
+		p.mu.Lock()
+		reason, ok := p.refused[key]
+		p.mu.Unlock()
+		if ok {
+			return fmt.Errorf("not started: refused (%s); language_server start asks again", reason)
+		}
+	}
+	err := p.decide(ctx, pr)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case explicit:
+		delete(p.refused, key)
+	case err != nil && ctx.Err() == nil:
+		p.refused[key] = err.Error()
+	}
+	return err
+}
+
+// decide asks the policy.
+func (p *Provider) decide(ctx context.Context, pr lsp.Pair) error {
 	if p.o.AllowStart != nil {
 		return p.o.AllowStart(ctx, pr)
 	}
@@ -224,7 +274,7 @@ func (p *Provider) Close() error {
 	for _, m := range p.mgrs {
 		ms = append(ms, m)
 	}
-	p.mgrs = map[workspace.Starter]*lsp.Manager{}
+	p.mgrs = map[string]*lsp.Manager{}
 	p.mu.Unlock()
 	var errs []error
 	for _, m := range ms {

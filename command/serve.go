@@ -310,7 +310,7 @@ func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so se
 	// The language servers end before the workspace they run in does.
 	var prov *lang.Provider
 	if len(so.language) > 0 {
-		prov, err = lang.New(lang.Options{Enabled: so.language, AllowStart: o.LanguageAllow})
+		prov, err = lang.New(lang.Options{Enabled: so.language, AllowStart: o.AllowStart})
 		if err != nil {
 			return errors.Join(err, ws.Close())
 		}

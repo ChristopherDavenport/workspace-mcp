@@ -142,6 +142,7 @@ func (t *toolkit) server() agenttool.Tool {
 		"Starting a server runs it, and a language server runs the project's code to analyse it; a start needs the server's own configuration to allow it. " +
 		"A query (definition, references, hover, symbols of a file, rename, diagnostics of a file) starts the server that covers its file when it is allowed; nothing restarts a server that failed, and start does. " +
 		"Name an ecosystem (and dir) for one server, or none for all. " +
+		"The servers are shared by every session of this server: stop and start act for all of them. " +
 		"Enabled here: " + strings.Join(t.p.o.Enabled, ", ") + "."
 	return tools.ExactArgs[serverArgs](agenttool.New(toolServer, desc,
 		func(ctx context.Context, in serverArgs) (agenttool.Result, error) {
@@ -162,12 +163,15 @@ func (t *toolkit) server() agenttool.Tool {
 			}
 			calls := []agenttool.FactCall{}
 			if in.Action == "start" || in.Action == "stop" {
-				ecos := t.p.o.Enabled
-				if in.Ecosystem != "" {
-					ecos = []string{in.Ecosystem}
+				for _, pr := range t.p.pairsFor(t.ws) {
+					if in.Ecosystem != "" && (pr.Ecosystem != in.Ecosystem || pr.Dir != strings.Trim(in.Dir, "/")) {
+						continue
+					}
+					calls = append(calls, subject("language_server:"+in.Action+":"+pr.Ecosystem+":"+dirName(pr.Dir)))
 				}
-				for _, e := range ecos {
-					calls = append(calls, subject("language_server:"+in.Action+":"+e))
+				if len(calls) == 0 && in.Ecosystem != "" {
+					// A pair that does not exist is still named, so a policy sees it.
+					calls = append(calls, subject("language_server:"+in.Action+":"+in.Ecosystem+":"+dirName(strings.Trim(in.Dir, "/"))))
 				}
 			}
 			return agenttool.Facts{Calls: calls}, nil
@@ -207,7 +211,7 @@ func (t *toolkit) serverAction(ctx context.Context, m *lsp.Manager, in serverArg
 			lines = append(lines, statusLines([]lsp.PairStatus{st})...)
 			continue
 		}
-		res, err := m.Start(ctx, s.Ecosystem, s.Dir)
+		res, err := m.Start(context.WithValue(ctx, explicitKey{}, true), s.Ecosystem, s.Dir)
 		if err != nil {
 			return nil, err
 		}
@@ -219,136 +223,193 @@ func (t *toolkit) serverAction(ctx context.Context, m *lsp.Manager, in serverArg
 	return lines, nil
 }
 
-// fileTool is a tool that takes a file: its claim names the file as read's does.
-func fileTool[A any](t *toolkit, name, desc, def, field string, run func(ctx context.Context, m *lsp.Manager, in A) ([]string, error)) agenttool.Tool {
+// answer is what a query's run gives back: the manager's Meta, and the lines.
+type answer struct {
+	meta  lsp.Meta
+	lines []string
+}
+
+// fileTool is a tool that takes a file: its claim names the file as read's
+// does, and adds the start it may make.
+func fileTool[A any](t *toolkit, name, desc, def, field string, run func(ctx context.Context, m *lsp.Manager, in A) (answer, error)) agenttool.Tool {
 	return tools.ExactArgs[A](agenttool.New(name, desc,
 		func(ctx context.Context, in A) (agenttool.Result, error) {
 			m, err := t.manager()
 			if err != nil {
 				return agenttool.Result{}, err
 			}
-			lines, err := run(ctx, m, in)
+			before := m.Status()
+			a, err := run(ctx, m, in)
 			if err != nil {
 				return agenttool.Result{}, err
 			}
-			return t.result(lines), nil
-		}, tools.FileClaim(t.files, name, field, def)))
+			return t.result(append(startedLines(a.meta, before), a.lines...)), nil
+		}, t.claim(name, def, field)))
+}
+
+// claim is the claim of a tool that takes a file: the file read, and when the
+// server that covers it is off or failed, the start the query would make, so a
+// policy that allows reads does not thereby allow a start.
+func (t *toolkit) claim(name, def, field string) agenttool.Option {
+	base := tools.FileFacts(t.files, name, field, def)
+	return agenttool.WithFacts(func(ctx context.Context, raw json.RawMessage) (agenttool.Facts, error) {
+		f, err := base(ctx, raw)
+		if err != nil {
+			return f, err
+		}
+		if sub := t.startSubject(raw, field); sub != "" {
+			f.Calls = append(f.Calls, subject(sub))
+		}
+		return f, nil
+	})
+}
+
+// startSubject is the subject of the start a query on the file in raw's field
+// would make, or "" when none: no file, no pair covers it, or its server runs.
+func (t *toolkit) startSubject(raw json.RawMessage, field string) string {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	var file string
+	if json.Unmarshal(m[field], &file) != nil || file == "" {
+		return ""
+	}
+	rel, err := t.files.Rel(file)
+	if err != nil {
+		return ""
+	}
+	mgr, err := t.p.manager(t.ws)
+	if err != nil {
+		return ""
+	}
+	var best *lsp.PairStatus
+	st := mgr.Status()
+	for i := range st {
+		if covers(st[i], rel) && (best == nil || len(st[i].Dir) > len(best.Dir)) {
+			best = &st[i]
+		}
+	}
+	if best == nil || (best.State != lsp.StateOff && best.State != lsp.StateFailed) {
+		return ""
+	}
+	return "language_server:start:" + best.Ecosystem + ":" + dirName(best.Dir)
 }
 
 func (t *toolkit) definition() agenttool.Tool {
 	return fileTool(t, toolDefinition,
 		"Find where the symbol at a position is defined, from the language server. "+posHelp,
-		"", "file", func(ctx context.Context, m *lsp.Manager, in posArgs) ([]string, error) {
+		"", "file", func(ctx context.Context, m *lsp.Manager, in posArgs) (answer, error) {
 			p, err := t.position(toolDefinition, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
 			if err != nil {
-				return nil, err
+				return answer{}, err
 			}
 			res, err := m.Definition(ctx, p)
 			if err != nil {
-				return nil, err
+				return answer{}, err
 			}
-			return locationLines(res.Meta, res.Locations, "no definition found"), nil
+			return answer{res.Meta, locationLines(res.Meta, res.Locations, "no definition found")}, nil
 		})
 }
 
 func (t *toolkit) references() agenttool.Tool {
 	return fileTool(t, toolReferences,
 		"Find the references to the symbol at a position, from the language server. "+posHelp,
-		"", "file", func(ctx context.Context, m *lsp.Manager, in referencesArgs) ([]string, error) {
+		"", "file", func(ctx context.Context, m *lsp.Manager, in referencesArgs) (answer, error) {
 			p, err := t.position(toolReferences, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
 			if err != nil {
-				return nil, err
+				return answer{}, err
 			}
 			res, err := m.References(ctx, p, in.IncludeDeclaration)
 			if err != nil {
-				return nil, err
+				return answer{}, err
 			}
-			return locationLines(res.Meta, res.Locations, "no references found"), nil
+			return answer{res.Meta, locationLines(res.Meta, res.Locations, "no references found")}, nil
 		})
 }
 
 func (t *toolkit) hover() agenttool.Tool {
 	return fileTool(t, toolHover,
 		"Show what the language server says about the symbol at a position: its type and documentation. "+posHelp,
-		"", "file", func(ctx context.Context, m *lsp.Manager, in posArgs) ([]string, error) {
+		"", "file", func(ctx context.Context, m *lsp.Manager, in posArgs) (answer, error) {
 			p, err := t.position(toolHover, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
 			if err != nil {
-				return nil, err
+				return answer{}, err
 			}
 			res, err := m.Hover(ctx, p)
 			if err != nil {
-				return nil, err
+				return answer{}, err
 			}
-			return hoverLines(res), nil
+			return answer{res.Meta, hoverLines(res)}, nil
 		})
 }
 
 func (t *toolkit) symbols() agenttool.Tool {
 	return fileTool(t, toolSymbols,
 		"List the symbols of a file (file), or search the workspace's symbols (query) across the language servers that are running; a query starts none.",
-		".", "file", func(ctx context.Context, m *lsp.Manager, in symbolsArgs) ([]string, error) {
+		".", "file", func(ctx context.Context, m *lsp.Manager, in symbolsArgs) (answer, error) {
 			if err := t.files.CheckFile(toolSymbols, ".", in.File, in.Stamp); err != nil {
-				return nil, err
+				return answer{}, err
 			}
 			if (in.File == "") == (in.Query == "") {
-				return nil, errors.New("give either file or query, one of the two")
+				return answer{}, errors.New("give either file or query, one of the two")
 			}
 			var res lsp.SymbolsResult
 			var err error
 			if in.File != "" {
 				var rel string
 				if rel, err = t.rel(in.File); err != nil {
-					return nil, err
+					return answer{}, err
 				}
 				res, err = m.Symbols(ctx, rel)
 			} else {
 				res, err = m.WorkspaceSymbols(ctx, in.Query)
 			}
 			if err != nil {
-				return nil, err
+				return answer{}, err
 			}
-			return symbolLines(res), nil
+			return answer{res.Meta, symbolLines(res)}, nil
 		})
 }
 
 func (t *toolkit) rename() agenttool.Tool {
 	return fileTool(t, toolRename,
 		"Ask the language server for the edits that rename the symbol at a position. It applies nothing and writes nothing: it returns the edit list, and you apply each edit yourself with the edit tool (within a file from the last edit to the first, so the lines you have not reached keep their places). "+posHelp,
-		"", "file", func(ctx context.Context, m *lsp.Manager, in renameArgs) ([]string, error) {
+		"", "file", func(ctx context.Context, m *lsp.Manager, in renameArgs) (answer, error) {
 			p, err := t.position(toolRename, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
 			if err != nil {
-				return nil, err
+				return answer{}, err
 			}
 			if in.NewName == "" {
-				return nil, errors.New("new_name is required")
+				return answer{}, errors.New("new_name is required")
 			}
 			res, err := m.Rename(ctx, p, in.NewName)
 			if err != nil {
-				return nil, err
+				return answer{}, err
 			}
-			return renameLines(res), nil
+			return answer{res.Meta, renameLines(res)}, nil
 		})
 }
 
 func (t *toolkit) diagnostics() agenttool.Tool {
 	return fileTool(t, toolDiagnostics,
 		"Read the language server's diagnostics (errors, warnings) for a file, or with no file for the whole place from the servers that are running (that starts none). Nothing is pushed to you: edit, then call this. A file the server has not answered for since its last change is listed as unsettled, and the list is not final until it is settled.",
-		".", "file", func(ctx context.Context, m *lsp.Manager, in diagnosticsArgs) ([]string, error) {
+		".", "file", func(ctx context.Context, m *lsp.Manager, in diagnosticsArgs) (answer, error) {
 			if err := t.files.CheckFile(toolDiagnostics, ".", in.File, in.Stamp); err != nil {
-				return nil, err
+				return answer{}, err
 			}
 			rel := ""
 			if in.File != "" {
 				var err error
 				if rel, err = t.rel(in.File); err != nil {
-					return nil, err
+					return answer{}, err
 				}
 			}
 			res, err := m.Diagnostics(ctx, rel)
 			if err != nil {
-				return nil, err
+				return answer{}, err
 			}
-			return diagnosticLines(res), nil
+			return answer{res.Meta, diagnosticLines(res)}, nil
 		})
 }
 

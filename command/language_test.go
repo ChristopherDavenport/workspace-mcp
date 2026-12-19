@@ -92,10 +92,10 @@ func TestServeRefusesAnEcosystemWithNoLanguageServer(t *testing.T) {
 	}
 }
 
-// TestServeLetsAGoCallerSetThePolicy: Options.LanguageAllow decides every start.
+// TestServeLetsAGoCallerSetThePolicy: Options.AllowStart decides every start.
 func TestServeLetsAGoCallerSetThePolicy(t *testing.T) {
 	var asked []string
-	s := startServerWith(t, Options{LanguageAllow: func(_ context.Context, p lsp.Pair) error {
+	s := startServerWith(t, Options{AllowStart: func(_ context.Context, p lsp.Pair) error {
 		asked = append(asked, p.Ecosystem)
 		return errors.New("the caller's policy says no")
 	}}, "--dir", t.TempDir(), "--language-servers", "go")
