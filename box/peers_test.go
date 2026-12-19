@@ -3,6 +3,7 @@ package box
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -61,6 +62,7 @@ type peerKit struct {
 	t     *testing.T
 	m     *peerFake
 	srv   *Server
+	loc   string
 	clock *fakeClock
 	all   []*psession
 }
@@ -75,7 +77,14 @@ func newPeerKit(t *testing.T, edit func(*Options)) *peerKit {
 	if edit != nil {
 		edit(&o)
 	}
-	return &peerKit{t: t, m: m, srv: newBox(t, o), clock: clock}
+	// A parent that still holds derived places when the server closes is left for the sweep,
+	// which is an error of the close that these tests do not all mean to look at.
+	srv, err := NewServer(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeWithin(t, srv) })
+	return &peerKit{t: t, m: m, srv: srv, clock: clock, loc: o.Request.Location}
 }
 
 // session is a new session of the one server.
@@ -680,7 +689,7 @@ func TestAPlaceTakenOverDropsTheChildrenItHoldsNoHandleFor(t *testing.T) {
 		t.Errorf("the maker dropped %v; want the two resting children", k.m.dropped)
 	}
 	p, err := parent.r.Place(bounded(t))
-	if err != nil || p == nil || !strings.Contains(notesOf(p), "2 derived places left behind by an earlier server were dropped") {
+	if err != nil || p == nil || !strings.Contains(notesOf(p), "0 adopted, with their handles, and 2 dropped") {
 		t.Errorf("the statement: %v, %v", p, err)
 	}
 	for _, id := range k.m.ids() {
@@ -716,5 +725,239 @@ func TestAHeldHeadIsAPlainBranchName(t *testing.T) {
 		if got := plainHead(in); got != want {
 			t.Errorf("plainHead(%q) = %q; want %q", in, got, want)
 		}
+	}
+}
+
+// persistentKit is a peer kit whose parents are persistent places: a session that ends
+// leaves the place, and the next session's make finds it again.
+type persistentKit struct {
+	*peerKit
+	mu     sync.Mutex
+	stored *workspace.Made
+}
+
+func newPersistentKit(t *testing.T) *persistentKit {
+	t.Helper()
+	pk := &persistentKit{}
+	pk.peerKit = newPeerKit(t, func(o *Options) {
+		o.Allow.Persistent = true
+		o.Persistent = func(context.Context, string) (workspace.Made, bool, error) {
+			pk.mu.Lock()
+			defer pk.mu.Unlock()
+			if pk.stored != nil {
+				return *pk.stored, true, nil
+			}
+			return workspace.Made{}, false, nil
+		}
+	})
+	return pk
+}
+
+// parent is a session that made the persistent place, the first time.
+func (pk *persistentKit) parent() *psession {
+	pk.t.Helper()
+	p := pk.session()
+	p.must("make", `{"persistent":true}`)
+	pk.mu.Lock()
+	made, _, _ := pk.m.recorded()
+	made0 := workspace.Made{ID: made[0], Workdir: pk.m.dir, Place: fakePlace(), Persistent: true}
+	pk.stored = &made0
+	pk.mu.Unlock()
+	return p
+}
+
+// close ends a session and waits until the server has let go of the place.
+func (pk *persistentKit) close(p *psession) {
+	pk.t.Helper()
+	if err := p.r.Close(); err != nil {
+		pk.t.Fatal(err)
+	}
+	eventually(pk.t, "the server to let go of the place", func() bool {
+		pk.srv.mu.Lock()
+		defer pk.srv.mu.Unlock()
+		return pk.srv.holds[pk.loc] == nil
+	})
+}
+
+// A persistent parent's end keeps its children; the session that takes the place over
+// adopts what this server holds, with the handles, and drops what it does not know.
+func TestAPersistentParentKeepsItsChildrenAndTheNextSessionAdoptsThem(t *testing.T) {
+	t.Run("a resting child", func(t *testing.T) {
+		k := newPersistentKit(t)
+		a := k.parent()
+		d := k.derive(a)
+		child := k.open(d.Secret)
+		child.r.Close()
+		eventually(t, "the child to rest", func() bool { return k.views(a)["p1"].State == "resting" })
+		k.close(a)
+		if len(k.m.dropped) != 0 || len(k.m.returned) != 0 {
+			t.Fatalf("a persistent parent's end dropped %v, returned %v", k.m.dropped, k.m.returned)
+		}
+		b := k.session()
+		b.must("make", `{"persistent":true}`)
+		if v := k.views(b)["p1"]; v.State != "resting" {
+			t.Errorf("the adopted handle: %+v", v)
+		}
+		p, err := b.r.Place(bounded(t))
+		if err != nil || p == nil || !strings.Contains(notesOf(p), "1 adopted, with their handles, and 0 dropped") {
+			t.Errorf("the statement: %v, %v", p, err)
+		}
+		// The old secret still opens it, and handles go on after the adopted ones.
+		again := k.open(d.Secret)
+		if v := k.views(b)["p1"]; v.State != "working" {
+			t.Errorf("after the redeem: %+v", v)
+		}
+		again.must("write", `{"path":"r.txt","content":"x"}`)
+		if next := k.derive(b); next.Handle != "p2" {
+			t.Errorf("the next handle: %+v", next)
+		}
+		k.noLeak(b, []string{d.Secret}, true)
+	})
+	t.Run("a working child", func(t *testing.T) {
+		k := newPersistentKit(t)
+		a := k.parent()
+		d := k.derive(a)
+		child := k.open(d.Secret)
+		child.must("write", `{"path":"w.txt","content":"x"}`)
+		k.close(a)
+		b := k.session()
+		b.must("make", `{"persistent":true}`)
+		// Its session goes on untouched.
+		child.must("write", `{"path":"w2.txt","content":"x"}`)
+		if v := k.views(b)["p1"]; v.State != "working" {
+			t.Errorf("the adopted handle: %+v", v)
+		}
+		if text, isErr := b.do("bring", `{"handle":"p1"}`); !isErr || !strings.Contains(text, "p1 is working") {
+			t.Errorf("bring of a working child: %q, %v", text, isErr)
+		}
+		// And it returns to its new parent.
+		child.must("return", `{}`)
+		if v := k.views(b)["p1"]; v.State != "held" {
+			t.Errorf("after its return: %+v", v)
+		}
+		b.must("bring", `{"handle":"p1"}`)
+	})
+	t.Run("a held child", func(t *testing.T) {
+		k := newPersistentKit(t)
+		a := k.parent()
+		d := k.derive(a)
+		k.open(d.Secret).must("return", `{}`)
+		k.close(a)
+		b := k.session()
+		b.must("make", `{"persistent":true}`)
+		if v := k.views(b)["p1"]; v.State != "held" || len(v.Heads) != 1 {
+			t.Errorf("the adopted handle: %+v", v)
+		}
+		var br BringResult
+		if err := json.Unmarshal([]byte(b.must("bring", `{"handle":"p1"}`)), &br); err != nil || len(br.Repos) != 1 || br.Repos[0].Heads[0].Name != "refs/remotes/derived/p1/work" {
+			t.Errorf("bring after the resume: %+v, %v", br, err)
+		}
+	})
+	t.Run("a child no one knows", func(t *testing.T) {
+		k := newPersistentKit(t)
+		a := k.parent()
+		d := k.derive(a)
+		k.open(d.Secret).r.Close()
+		// A child of a server that ended: the maker holds it, no registry entry does.
+		parentID, _, _ := k.m.recorded()
+		const unknown = "abcdef0123ff"
+		k.m.pmu.Lock()
+		k.m.kids[unknown] = &fakeKid{id: unknown, parent: parentID[0], state: workspace.StateResting}
+		k.m.order = append(k.m.order, unknown)
+		k.m.pmu.Unlock()
+		eventually(t, "the child to rest", func() bool { return k.views(a)["p1"].State == "resting" })
+		k.close(a)
+		b := k.session()
+		text := b.must("make", `{"persistent":true}`)
+		if len(k.m.dropped) != 1 || k.m.dropped[0] != unknown {
+			t.Errorf("the maker dropped %v; want only the unknown child", k.m.dropped)
+		}
+		p, err := b.r.Place(bounded(t))
+		if err != nil || p == nil || !strings.Contains(notesOf(p), "1 adopted, with their handles, and 1 dropped") {
+			t.Errorf("the statement: %v, %v", p, err)
+		}
+		if strings.Contains(notesOf(p), unknown) || strings.Contains(text, unknown) {
+			t.Errorf("an id is told")
+		}
+		if v := k.views(b)["p1"]; v.State != "resting" {
+			t.Errorf("the known child: %+v", v)
+		}
+	})
+}
+
+// A transport that closes does not end a non-persistent parent that holds a peer's work:
+// the place is left for the sweep, and the close says what is left.
+func TestANonPersistentParentWithLivePeersIsLeftNotReturned(t *testing.T) {
+	k := newPeerKit(t, nil)
+	parent := k.parent()
+	d := k.derive(parent)
+	child := k.open(d.Secret)
+	child.must("write", `{"path":"w.txt","content":"x"}`)
+	d2 := k.derive(parent)
+	k.open(d2.Secret).must("return", `{}`)
+	if err := parent.r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err := closeWithin(t, k.srv)
+	if err == nil || !strings.Contains(err.Error(), "was left, not returned") || !strings.Contains(err.Error(), "p1 working") || !strings.Contains(err.Error(), "p2 held") {
+		t.Fatalf("the close: %v", err)
+	}
+	for _, id := range k.m.ids() {
+		if strings.Contains(err.Error(), id) {
+			t.Errorf("the error names a child: %v", err)
+		}
+	}
+	made, returned, _ := k.m.recorded()
+	for _, id := range returned {
+		if id == made[0] {
+			t.Errorf("the parent was returned: %v", returned)
+		}
+	}
+	if len(k.m.dropped) != 0 {
+		t.Errorf("the maker dropped %v", k.m.dropped)
+	}
+}
+
+func TestANonPersistentParentWhoseChildrenAreOverIsReturned(t *testing.T) {
+	k := newPeerKit(t, nil)
+	parent := k.parent()
+	d := k.derive(parent)
+	k.open(d.Secret).must("return", `{}`)
+	parent.must("bring", `{"handle":"p1"}`)
+	d2 := k.derive(parent)
+	_ = d2
+	parent.must("drop", `{"handle":"p2"}`)
+	if err := parent.r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := closeWithin(t, k.srv); err != nil {
+		t.Errorf("the close: %v", err)
+	}
+	made, returned, _ := k.m.recorded()
+	found := false
+	for _, id := range returned {
+		if id == made[0] {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the parent was not returned: %v", returned)
+	}
+}
+
+// What was cleaned is still the error it was, for errors.Is.
+func TestACleanedErrorUnwrapsToTheOriginal(t *testing.T) {
+	k := newPeerKit(t, nil)
+	parent := k.parent()
+	k.derive(parent)
+	s, _ := k.srv.newSession()
+	s.issued = map[string]string{"abcdef012399": "p9"}
+	orig := fmt.Errorf("place abcdef012399 is gone: %w", workspace.ErrPlaceGone)
+	got := s.cleanErr(orig)
+	if strings.Contains(got.Error(), "abcdef012399") || !strings.Contains(got.Error(), "p9") || !errors.Is(got, workspace.ErrPlaceGone) {
+		t.Errorf("cleanErr = %v (is gone: %v)", got, errors.Is(got, workspace.ErrPlaceGone))
+	}
+	if same := s.cleanErr(errors.New("nothing to clean")); same.Error() != "nothing to clean" {
+		t.Errorf("an error with no id: %v", same)
 	}
 }

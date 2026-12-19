@@ -49,6 +49,7 @@ func languageMaker(t *testing.T, withLanguage bool) (*fakeMaker, Options) {
 	t.Cleanup(func() { prov.Close() })
 	o.Sets = []toolset.Builder{toolset.Standard(), prov.Builder()}
 	o.Language = Language{Servers: []string{"go"}}
+	o.Offer = func(workspace.Made) []string { return []string{"offer", "serve"} }
 	return m, o
 }
 
@@ -232,6 +233,7 @@ func newFewNotes(t *testing.T) string {
 func TestLanguageOptionsAreAppliedWhole(t *testing.T) {
 	m := newFakeMaker(t)
 	o := testOptions(m)
+	o.Offer = func(workspace.Made) []string { return []string{"offer", "serve", "--dir", "/x"} }
 	o.Language = Language{Servers: []string{"go", "rust"}, Max: 2}
 	srv := newBox(t, o)
 	var ids []string
@@ -242,7 +244,7 @@ func TestLanguageOptionsAreAppliedWhole(t *testing.T) {
 		t.Errorf("the relay's sets are %v; want the language set added", ids)
 	}
 	argv := strings.Join(srv.o.Offer(workspace.Made{}), " ")
-	if !strings.HasSuffix(argv, "--language-servers go,rust --language-servers-max 2") {
+	if argv != "offer serve --language-servers go,rust --language-servers-max 2 --dir /x" {
 		t.Errorf("the place's program is run as %q", argv)
 	}
 	// Sets that hold the set, and an argv that has the flag: nothing is added twice.
@@ -253,7 +255,7 @@ func TestLanguageOptionsAreAppliedWhole(t *testing.T) {
 	t.Cleanup(func() { prov.Close() })
 	o2 := testOptions(m)
 	o2.Sets = []toolset.Builder{toolset.Standard(), prov.Builder()}
-	o2.Offer = func(workspace.Made) []string { return []string{"offer", "--language-servers=go"} }
+	o2.Offer = func(workspace.Made) []string { return []string{"offer", "serve", "--language-servers=go"} }
 	o2.Language = Language{Servers: []string{"go"}}
 	srv2 := newBox(t, o2)
 	count := 0
@@ -262,10 +264,69 @@ func TestLanguageOptionsAreAppliedWhole(t *testing.T) {
 			count++
 		}
 	}
-	if got := srv2.o.Offer(workspace.Made{}); count != 1 || len(got) != 2 {
+	if got := srv2.o.Offer(workspace.Made{}); count != 1 || len(got) != 3 {
 		t.Errorf("the language set %d times, argv %v", count, got)
 	}
 	if srv2.langProv != nil {
 		t.Error("the box made a provider of its own for a set the harness gave")
+	}
+}
+
+// A flag is found exactly: --language-servers-max is not --language-servers.
+func TestHasFlagIsExact(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		name string
+		want bool
+	}{
+		{[]string{"serve", "--language-servers", "go"}, "language-servers", true},
+		{[]string{"serve", "--language-servers=go"}, "language-servers", true},
+		{[]string{"serve", "-language-servers", "go"}, "language-servers", true},
+		{[]string{"serve", "-language-servers=go"}, "language-servers", true},
+		{[]string{"serve", "--language-servers-max", "2"}, "language-servers", false},
+		{[]string{"serve", "--language-servers-max=2"}, "language-servers", false},
+		{[]string{"serve", "-language-servers-max=2"}, "language-servers", false},
+		{[]string{"serve", "--language-servers-max", "2"}, "language-servers-max", true},
+		{[]string{"serve", "--language-serversX"}, "language-servers", false},
+		{[]string{"serve", "go"}, "language-servers", false},
+		{nil, "language-servers", false},
+	} {
+		if got := hasFlag(tc.argv, tc.name); got != tc.want {
+			t.Errorf("hasFlag(%v, %q) = %v; want %v", tc.argv, tc.name, got, tc.want)
+		}
+	}
+}
+
+// The flags go right after the serve word, each added only when it is missing, and an
+// argv with no serve word is refused when the server is made.
+func TestLanguageFlagsGoAfterTheServeWord(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		argv []string
+		max  int
+		want string
+	}{
+		{"neither", []string{"p", "serve", "--dir", "/x"}, 3, "p serve --language-servers go --language-servers-max 3 --dir /x"},
+		{"servers there", []string{"p", "serve", "--language-servers=go", "--dir", "/x"}, 3, "p serve --language-servers-max 3 --language-servers=go --dir /x"},
+		{"max there, not servers", []string{"p", "serve", "--language-servers-max=3"}, 3, "p serve --language-servers go --language-servers-max=3"},
+		{"both there", []string{"p", "serve", "-language-servers", "go", "-language-servers-max", "3"}, 3, "p serve -language-servers go -language-servers-max 3"},
+		{"no cap asked", []string{"p", "serve", "--", "cmd"}, 0, "p serve --language-servers go -- cmd"},
+		{"words before serve", []string{"dax", "workspace-mcp", "serve"}, 0, "dax workspace-mcp serve --language-servers go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := testOptions(newFakeMaker(t))
+			o.Offer = func(workspace.Made) []string { return tc.argv }
+			o.Language = Language{Servers: []string{"go"}, Max: tc.max}
+			srv := newBox(t, o)
+			if got := strings.Join(srv.o.Offer(workspace.Made{}), " "); got != tc.want {
+				t.Errorf("argv = %q; want %q", got, tc.want)
+			}
+		})
+	}
+	o := testOptions(newFakeMaker(t))
+	o.Offer = func(workspace.Made) []string { return []string{"offer", "--dir", "/x"} }
+	o.Language = Language{Servers: []string{"go"}}
+	if _, err := NewServer(o); err == nil || !strings.Contains(err.Error(), "no serve word") {
+		t.Errorf("an argv with no serve word: %v", err)
 	}
 }

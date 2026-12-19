@@ -325,17 +325,46 @@ func applyLanguage(o Options, rel *relay) (Options, *relay, *language.Provider, 
 		o.Sets, rel = sets, nrel
 	}
 	offer, lang := o.Offer, o.Language
-	o.Offer = func(m workspace.Made) []string {
-		argv := slices.Clone(offer(m))
-		if !slices.ContainsFunc(argv, func(a string) bool { return strings.HasPrefix(a, "--language-servers") }) {
-			argv = append(argv, "--language-servers", strings.Join(lang.Servers, ","))
-			if lang.Max > 0 {
-				argv = append(argv, "--language-servers-max", strconv.Itoa(lang.Max))
-			}
+	// The flags go in right after the serve word, where they are the program's own and
+	// not words of a command it runs: an argv with none cannot take them.
+	if !slices.Contains(offer(workspace.Made{}), "serve") {
+		if prov != nil {
+			prov.Close()
 		}
-		return argv
+		return o, rel, nil, errors.New("box: Options.Language is set, but the argv Options.Offer gives has no serve word to put --language-servers after")
+	}
+	o.Offer = func(m workspace.Made) []string {
+		argv := offer(m)
+		at := slices.Index(argv, "serve")
+		if at < 0 {
+			return slices.Clone(argv)
+		}
+		var add []string
+		if !hasFlag(argv, "language-servers") {
+			add = append(add, "--language-servers", strings.Join(lang.Servers, ","))
+		}
+		if lang.Max > 0 && !hasFlag(argv, "language-servers-max") {
+			add = append(add, "--language-servers-max", strconv.Itoa(lang.Max))
+		}
+		out := make([]string, 0, len(argv)+len(add))
+		out = append(out, argv[:at+1]...)
+		out = append(out, add...)
+		return append(out, argv[at+1:]...)
 	}
 	return o, rel, prov, nil
+}
+
+// hasFlag says whether argv has the flag name exactly, as --name, --name=value, -name or
+// -name=value: not a longer flag that starts with it (--name-max is not --name).
+func hasFlag(argv []string, name string) bool {
+	return slices.ContainsFunc(argv, func(a string) bool {
+		for _, dash := range []string{"--", "-"} {
+			if a == dash+name || strings.HasPrefix(a, dash+name+"=") {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // beginMake counts a make in flight, so that Close waits for it. A make that

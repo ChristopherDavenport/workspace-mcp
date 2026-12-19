@@ -402,9 +402,14 @@ The parent's `return` and `abandon` are refused while any derived place is offer
 resting, or held and not brought: the refusal lists each handle with its state and, for a held
 one, its heads, and says what would be lost. `drop_peers: true` ends the place anyway and drops
 them, and the result says what was dropped; a brought or gone place never blocks. (A session that
-simply ends drops them as before.) When a server takes over a persistent parent place that an
-earlier server's derived places belonged to, it drops those it holds no handle for (their
-handles and secrets died with that server) and says how many in the statement.
+simply ends drops them as before.) When a session takes over a persistent parent place, the derived places this server still knows
+(their secrets alive, or held or brought) are adopted: they move into its book with their handles,
+handles go on after the highest adopted, an old secret still redeems, and a working peer's session
+goes on untouched. A derived place no entry of this server knows was left by a server that ended (its
+handle and secret died with it); it is dropped. The statement says how many of each. A persistent
+parent's end keeps its children. A non-persistent parent whose session ends without a call
+(the transport closed) while it holds a peer's work is not returned: the place is left for the sweep
+as a failed end is, and closing the server reports the handles and states left.
 
 The model never sees a place id of a child: the ids of every place the session was ever issued
 are taken out of every result of the parent's session, the peer set's included, even after the
