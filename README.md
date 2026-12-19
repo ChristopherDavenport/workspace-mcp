@@ -169,6 +169,7 @@ The config is one JSON object, and an unknown field is refused:
 | `servers` | the box's units, the MCP servers a client may start beside the place (see [Units](#units)) |
 | `checks` | the named checks the model may run over a snapshot of its place (see [Checks](#checks)) |
 | `language_servers` | the ecosystems whose language servers a session may start in its place, or `["all"]` (see [Language servers in a box](#language-servers-in-a-box)); none offers no language tools |
+| `peers_max` | how many derived places a parent's session holds at once (offered, working or resting); zero is 4 (see [A peer's place](#a-peers-place)) |
 | `language_servers_max` | the most language servers running at once in a place; zero is the library's default |
 | `check_kept_runs` | how many runs' output the maker keeps for each place; zero is the maker's default (8). The box reads the number back from the maker, which the result reports and `check_output` expires by |
 | `check_clip_bytes` | how much of the end of a command's output a check's result carries; zero is 4096 |
@@ -346,6 +347,66 @@ file tools, not of bash, which runs as the same user on this machine, and one se
 process shares its check state across all its sessions. A `check` is a task for a client
 that takes tasks. The tools claim
 `check:run:<name>`, `check:status` and `check:output` (in a box, beside `place:<id>`).
+
+### A peer's place
+
+Machine 2 of agentworkspace's `docs/proposals/behaviours.md`: a peer works in a copy of the
+parent's place as it stood, its work reaches the parent only when the parent brings it,
+and the parent cannot read the copy. It needs a maker that keeps peers' places
+(`workspace.Deriver`, `PeerPlaces` and `Bringer`; the docker maker does, on agentworkspace's
+`peer-place` work, not yet released: this branch requires an unreleased commit of it).
+Without them `derive` says the maker keeps none and the peer set is not offered.
+
+A `derive` gives two names. The **handle** (`p1`, `p2`, never reused in the session) is
+public and means something only in the parent's session. The **redeem secret** (32 random
+bytes, base64url) goes to the harness alone, once; the box keeps only its SHA-256 hash,
+and it is in no result the model sees, no ref name, statement, error or log line. The parent
+never learns the child's place id, and no tool takes a handle and returns a file.
+
+Harness tools, in the place set (`workspace-mcp/place`, version 2, which a harness hides
+from its model beside `make` and `return`):
+
+- `derive {}` answers `{handle, secret, tree, offered_for}`, `tree` naming the tree the copy
+  was taken from. A derived place derives nothing and is never wider than its parent; the
+  parent holds at most `peers_max` at once.
+- `drop {handle}` ends the child in any state: a working peer's next call of any tool (the
+  standard set relayed included) is refused, saying its parent dropped it, and its offering is
+  closed; held heads are dropped and named. It answers `{handle, was, heads}`.
+- `make {secret}` opens a derived place in a new session of the same server process: from
+  offered (first open) or resting (reopened). A secret that is unknown, forgotten, in use, or
+  of a place in another state is refused in one sentence, "this secret opens nothing". One
+  session at a time per secret. The peer's session is an ordinary one over the derived place;
+  its statement says its `return` gives its work to the parent session, not to the person. Its
+  `return` holds the heads (the parent sees held) and its `abandon` ends it. When its session
+  ends unreturned the place rests, and the secret opens it again. The secret is forgotten at
+  drop, expiry, the peer's return or abandon, and the parent's end.
+
+Model tools, in the peer set (`workspace-mcp/peer`):
+
+- `bring {handle}` works from held or brought: it writes the peer's heads as
+  `refs/remotes/derived/<handle>/<branch>` in the parent's repositories and answers
+  `{handle, repos: [{repo, heads: [{name, oid}]}]}`; again, the same refs. From offered,
+  working or resting it is refused, naming the state. The maker names those refs with the
+  child's place id, which the box takes out at once, through the place, so that only the handle
+  is ever there. Merging is the model's own git.
+- `derived {}` lists each handle with its state (`offered`, `working`, `resting`, `held`,
+  `brought` or `gone`, with how it ended: `abandoned`, `dropped`, `expired: not opened in
+  time`, `parent returned`...) and, for held and brought places, the heads.
+
+Claims: `peer:derive`, `peer:drop:<handle>`, `peer:open` (never the secret), `peer:bring:<handle>`
+and `peer:derived`, beside `place:<id>` once the place is made. A derived place not opened
+within the bound (`box.Options.Peers.OfferedMaxAge`, ten minutes) is dropped. The parent's
+`return` and `abandon` name each handle and what became of it (`derived`) in place of the
+maker's list of place ids, and every other result of the parent's session has the children's
+ids taken out of its text. A child's tools are refused with "the parent place ended
+(returned)" once its parent has.
+
+One server process holds a parent and its children, because a place has one holder. A secret
+is redeemed at the server that made it, in a session of that server: `box.Server.Connect` once
+for each session, in process (`command.Options.NewBoxServer` makes the server a Go program serves
+itself, as dax does). The `box` command serves standard input and output, one session, so a
+client in another process that wants a second session needs a listener on the same server (an
+HTTP handler calling `Server.Connect` for each session), which is not built.
 
 ### Language servers in a box
 

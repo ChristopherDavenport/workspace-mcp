@@ -275,7 +275,7 @@ func (s *Server) restoredBy(p string) string {
 // text). Without a PinReader every path a pattern names is refused, and says
 // that a new file is kept.
 func (s *session) guardWrite(ctx context.Context, tool string, args []byte) error {
-	if err := s.guardLanguage(tool); err != nil {
+	if err := s.unavailableTool(tool); err != nil {
 		return err
 	}
 	if s.srv.checks == nil || (tool != "write" && tool != "edit") {
@@ -369,8 +369,12 @@ func (s *Server) guardScope() string {
 // says, for each check, whether the tree the return carried is the tree its
 // last run was of. A client that reads the value as a workspace.Returned
 // ignores the member.
-func (s *session) shapeEnd(name string, res workspace.Returned, err error) (agenttool.Result, error) {
-	if err != nil || name != toolReturn || s.srv.checks == nil {
+func (s *session) shapeEnd(name string, res workspace.Returned, err error, ends []DerivedEnd) (agenttool.Result, error) {
+	// The maker names each derived place by its id, which the session never learns:
+	// the handles, and what became of each, say it.
+	res.Derived = nil
+	withChecks := err == nil && name == toolReturn && s.engine != nil
+	if err != nil || (!withChecks && len(ends) == 0) {
 		return done(res, err)
 	}
 	b, merr := json.Marshal(res)
@@ -384,16 +388,35 @@ func (s *session) shapeEnd(name string, res workspace.Returned, err error) (agen
 	if m == nil {
 		m = map[string]json.RawMessage{}
 	}
-	cb, merr := json.Marshal(s.returnedChecks(res))
-	if merr != nil {
-		return agenttool.Result{}, merr
+	if withChecks {
+		cb, merr := json.Marshal(s.returnedChecks(res))
+		if merr != nil {
+			return agenttool.Result{}, merr
+		}
+		m["checks"] = cb
 	}
-	m["checks"] = cb
+	if len(ends) > 0 {
+		eb, merr := json.Marshal(ends)
+		if merr != nil {
+			return agenttool.Result{}, merr
+		}
+		m["derived"] = eb
+	}
 	out, merr := json.Marshal(m)
 	if merr != nil {
 		return agenttool.Result{}, merr
 	}
 	return agenttool.Text(string(out)), nil
+}
+
+// unavailableTool refuses a call of any tool once the session's place is over (the
+// parent dropped it, or ended), and a call of a language tool where the place's
+// program does not serve them.
+func (s *session) unavailableTool(tool string) error {
+	if err := s.gone(); err != nil {
+		return err
+	}
+	return s.guardLanguage(tool)
 }
 
 // guardLanguage refuses a call of a language tool in a place whose program does

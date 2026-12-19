@@ -1,0 +1,1054 @@
+package box
+
+// Machine 2, a peer's place (agentworkspace's docs/proposals/behaviours.md): a
+// parent's session derives a place for a peer; the peer's own session opens it with
+// a redeem secret; its work reaches the parent only when the parent brings it.
+//
+// The parent holds a handle and nothing else of the child: never its place id, and no
+// tool takes a handle and returns a file. The secret goes to the harness alone, once,
+// and is kept as a SHA-256 hash that maps to the child. One server process holds the
+// parent and its children, so a secret is redeemed at the server that made it.
+//
+// derive and drop are harness tools (the place set, which a harness hides from its
+// model beside make and return). bring and derived are the model's (the peer set).
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ChristopherDavenport/agenttool"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/workspace-mcp/toolset"
+)
+
+// PeerSetID and PeerSetVersion identify the peer set: bring and derived, offered to
+// the model when the maker keeps a peer's places.
+const (
+	PeerSetID      = "workspace-mcp/peer"
+	PeerSetVersion = "1"
+)
+
+const (
+	toolDerive  = "derive"
+	toolDrop    = "drop"
+	toolBring   = "bring"
+	toolDerived = "derived"
+)
+
+// The defaults of Peers.
+const (
+	defaultPeersMax      = 4
+	defaultOfferedMaxAge = 10 * time.Minute
+	// maxEnded bounds the handles of a parent that are over and still told of.
+	maxEnded = 32
+)
+
+// Peers are the bounds of a parent's derived places.
+type Peers struct {
+	// Max is how many derived places a parent holds at once (offered, working or
+	// resting); zero is 4.
+	Max int
+	// OfferedMaxAge is how long a derived place waits to be opened before it is
+	// dropped; zero is ten minutes.
+	OfferedMaxAge time.Duration
+	// Now is the clock the bound is read on; nil is time.Now, with a timer that drops
+	// an unopened place when it passes. A test gives its own, and nothing drops by itself.
+	Now func() time.Time
+}
+
+func (p Peers) max() int {
+	if p.Max > 0 {
+		return p.Max
+	}
+	return defaultPeersMax
+}
+
+func (p Peers) age() time.Duration {
+	if p.OfferedMaxAge > 0 {
+		return p.OfferedMaxAge
+	}
+	return defaultOfferedMaxAge
+}
+
+func (p Peers) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// The states a handle is in, as the parent is told.
+const (
+	peerOffered = "offered"
+	peerWorking = "working"
+	peerResting = "resting"
+	peerHeld    = "held"
+	peerBrought = "brought"
+	peerGone    = "gone"
+	secretOpens = "this secret opens nothing"
+)
+
+// peerMaker is what a maker needs to keep a peer's places.
+type peerMaker struct {
+	derive workspace.Deriver
+	places workspace.PeerPlaces
+	bring  workspace.Bringer
+	namer  workspace.TreeNamer // optional
+}
+
+func newPeerMaker(m workspace.Maker) (peerMaker, bool) {
+	d, okD := m.(workspace.Deriver)
+	p, okP := m.(workspace.PeerPlaces)
+	b, okB := m.(workspace.Bringer)
+	if !okD || !okP || !okB {
+		return peerMaker{}, false
+	}
+	n, _ := m.(workspace.TreeNamer)
+	return peerMaker{derive: d, places: p, bring: b, namer: n}, true
+}
+
+// child is one derived place, as the server knows it. Its place id is never in a
+// result the parent's session sees.
+type child struct {
+	parent *session
+	handle string
+	id     string
+	made   workspace.Made // as Derive made it: the statement of its first opening
+	hash   [sha256.Size]byte
+
+	// The rest is under peerRegistry.mu.
+	state     string // offered, working, resting, held, brought or gone
+	reason    string // how a gone place ended
+	opened    bool   // a session opened it once
+	holder    *session
+	derivedAt time.Time
+	timer     *time.Timer
+	hasSecret bool
+}
+
+// peerRegistry is the server's: the secrets, by hash, and the children.
+type peerRegistry struct {
+	mu      sync.Mutex
+	secrets map[[sha256.Size]byte]*child
+	all     map[*child]struct{}
+}
+
+func newPeerRegistry() *peerRegistry {
+	return &peerRegistry{secrets: map[[sha256.Size]byte]*child{}, all: map[*child]struct{}{}}
+}
+
+// forget takes the child's secret out; the caller holds r.mu.
+func (r *peerRegistry) forget(c *child) {
+	if c.hasSecret {
+		delete(r.secrets, c.hash)
+		c.hasSecret = false
+	}
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+}
+
+// book is a parent session's record of its handles.
+type book struct {
+	next     int
+	children map[string]*child
+	order    []string
+	ended    []string // the handles of gone children, oldest first
+}
+
+func (s *session) book() *book {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peers == nil {
+		s.peers = &book{children: map[string]*child{}}
+	}
+	return s.peers
+}
+
+// peerErr is an error of a peer's place as the model is told it: the place ids and
+// the parent's are not in it.
+func (s *session) peerErr(err error) error {
+	var pe *workspace.ParentEndedError
+	switch {
+	case errors.As(err, &pe):
+		return fmt.Errorf("the parent place ended (%s), so this place is over", pe.Kind)
+	case errors.Is(err, workspace.ErrPlaceGone):
+		return errors.New("this place is over")
+	}
+	return err
+}
+
+// clean takes the place ids of the session's children out of text, so that nothing
+// a maker said names one.
+func (s *session) clean(text string) string {
+	s.mu.Lock()
+	b := s.peers
+	s.mu.Unlock()
+	if b == nil {
+		return text
+	}
+	s.srv.peerReg.mu.Lock()
+	defer s.srv.peerReg.mu.Unlock()
+	for _, c := range b.children {
+		text = strings.ReplaceAll(text, c.id, c.handle)
+	}
+	return text
+}
+
+// cleanErr is err with the children's place ids taken out of its text.
+func (s *session) cleanErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if t := s.clean(err.Error()); t != err.Error() {
+		return errors.New(t)
+	}
+	return err
+}
+
+// cleanResult is res with the children's place ids taken out of its text.
+func (s *session) cleanResult(res agenttool.Result, err error) (agenttool.Result, error) {
+	res.Output.Text = s.clean(res.Output.Text)
+	return res, s.cleanErr(err)
+}
+
+// --- derive and drop: the harness's ---
+
+// DeriveResult is what derive answers: the harness's, with the redeem secret, which
+// appears nowhere else.
+type DeriveResult struct {
+	// Handle is short and public: it means something only inside the parent's session.
+	Handle string `json:"handle"`
+	// Secret opens the derived place from a new session of this server, once at a time
+	// (make with it), and again after that session ended unreturned.
+	Secret string `json:"secret"`
+	// Tree names the tree the place was taken from.
+	Tree []workspace.RepoTree `json:"tree,omitempty"`
+	// OfferedFor is how long the place waits to be opened.
+	OfferedFor string `json:"offered_for"`
+}
+
+type deriveArgs struct {
+	Stamp string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+}
+
+type dropArgs struct {
+	Handle string `json:"handle" desc:"The derived place's handle, from derive"`
+	Stamp  string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+}
+
+func (s *session) deriveTool() agenttool.Tool {
+	return tool(toolDerive,
+		"Derive a place for a peer from this session's place as it stands: a copy that the peer works in, whose work reaches this place only when it is brought. It answers a handle, the redeem secret (which goes to the peer's harness alone: it opens the derived place from a new session of this server with make, once at a time) and the tree the copy was taken from. A derived place derives nothing, and is never wider than this one.",
+		func(ctx context.Context, _ deriveArgs) (agenttool.Result, error) {
+			return s.derive(ctx)
+		},
+		func(deriveArgs) agenttool.Facts {
+			f := s.claim(noArgs{})
+			return append1(f, subject("peer:derive"))
+		})
+}
+
+func (s *session) dropTool() agenttool.Tool {
+	return tool(toolDrop,
+		"Drop a derived place by its handle, in whatever state it is: a working peer is stopped (its next call is refused, saying this place's parent dropped it), a held place's heads are dropped. It answers what was ended.",
+		func(ctx context.Context, a dropArgs) (agenttool.Result, error) {
+			return s.drop(ctx, a.Handle)
+		},
+		func(a dropArgs) agenttool.Facts {
+			f := s.claim(noArgs{})
+			return append1(f, subject("peer:drop:"+oneToken(a.Handle)))
+		})
+}
+
+// append1 adds a subject to a claim: the claim is never empty, before a place is made
+// as after, and the call itself says why it cannot run.
+func append1(f agenttool.Facts, c agenttool.FactCall) agenttool.Facts {
+	f.Calls = append(slices.Clone(f.Calls), c)
+	return f
+}
+
+// oneToken is a handle as it goes into a subject: letters and digits, at most 16.
+func oneToken(h string) string {
+	var b strings.Builder
+	for _, r := range h {
+		if b.Len() >= 16 {
+			break
+		}
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "none"
+	}
+	return b.String()
+}
+
+// peers is the maker's peer interfaces, or the refusal that says it keeps none.
+func (s *session) peerMaker() (peerMaker, error) {
+	pm, ok := newPeerMaker(s.srv.o.Maker)
+	if !ok {
+		return peerMaker{}, errors.New("this server's maker keeps no peers' places: derive is not available")
+	}
+	return pm, nil
+}
+
+// derive makes a derived place of the session's place.
+func (s *session) derive(ctx context.Context) (agenttool.Result, error) {
+	pm, err := s.peerMaker()
+	if err != nil {
+		return failed(err, nil)
+	}
+	m, err := s.livePlace()
+	if err != nil {
+		return failed(err, nil)
+	}
+	if s.child != nil {
+		return failed(errors.New("a derived place derives nothing"), nil)
+	}
+	reg := s.srv.peerReg
+	s.srv.expireOffered(ctx)
+	b := s.book()
+	// A slot is taken before the maker is asked, so two derives at once do not pass the cap.
+	reg.mu.Lock()
+	holding := 0
+	for _, c := range b.children {
+		if c.state == peerOffered || c.state == peerWorking || c.state == peerResting {
+			holding++
+		}
+	}
+	if holding >= s.srv.o.Peers.max() {
+		reg.mu.Unlock()
+		return failed(fmt.Errorf("this place already holds %d derived places, the most it may: drop one, or wait for one to be returned", holding), nil)
+	}
+	b.next++
+	handle := "p" + strconv.Itoa(b.next)
+	c := &child{parent: s, handle: handle, state: peerOffered, derivedAt: s.srv.o.Peers.now()}
+	b.children[handle] = c
+	b.order = append(b.order, handle)
+	reg.all[c] = struct{}{}
+	reg.mu.Unlock()
+	giveUp := func() {
+		reg.mu.Lock()
+		delete(b.children, handle)
+		b.order = slices.DeleteFunc(b.order, func(h string) bool { return h == handle })
+		delete(reg.all, c)
+		reg.mu.Unlock()
+	}
+
+	var tree []workspace.RepoTree
+	if pm.namer != nil {
+		if t, err := pm.namer.Tree(ctx, m.ID); err == nil {
+			tree = t
+		}
+	}
+	made, err := pm.derive.Derive(ctx, m.ID, workspace.DeriveRequest{})
+	if err != nil {
+		giveUp()
+		return failed(s.deriveErr(err), nil)
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		giveUp()
+		_, _ = pm.places.Drop(context.WithoutCancel(ctx), made.ID)
+		return failed(errors.New("derive could not make a secret"), nil)
+	}
+	secret := base64.RawURLEncoding.EncodeToString(raw[:])
+	reg.mu.Lock()
+	c.id, c.made = made.ID, made
+	c.hash = sha256.Sum256([]byte(secret))
+	reg.secrets[c.hash] = c
+	c.hasSecret = true
+	if s.srv.o.Peers.Now == nil {
+		c.timer = time.AfterFunc(s.srv.o.Peers.age(), func() { s.srv.expireChild(c) })
+	}
+	reg.mu.Unlock()
+	return done(DeriveResult{Handle: handle, Secret: secret, Tree: tree, OfferedFor: s.srv.o.Peers.age().String()}, nil)
+}
+
+// deriveErr is a derive's error in the model's and the harness's terms.
+func (s *session) deriveErr(err error) error {
+	switch {
+	case errors.Is(err, workspace.ErrDerivedDerives):
+		return errors.New("a derived place derives nothing")
+	case errors.Is(err, workspace.ErrTooManyPlaces):
+		return errors.New("the maker holds as many places as it may: end one, and derive again")
+	case errors.Is(err, workspace.ErrWider):
+		return errors.New("the derived place may not be wider than this one")
+	case errors.Is(err, workspace.ErrNotDerivable):
+		return errors.New("this place cannot be derived from (it is in mode rw, itself derived, not running, or made before pins were kept)")
+	}
+	return s.cleanErr(err)
+}
+
+// DropResult is what drop answers.
+type DropResult struct {
+	Handle string `json:"handle"`
+	// Was is the state the place was in.
+	Was string `json:"was"`
+	// Heads are the heads that were held and are dropped.
+	Heads []HeadRepo `json:"heads,omitempty"`
+}
+
+// drop ends the derived place with the handle.
+func (s *session) drop(ctx context.Context, handle string) (agenttool.Result, error) {
+	pm, err := s.peerMaker()
+	if err != nil {
+		return failed(err, nil)
+	}
+	if _, err := s.livePlace(); err != nil {
+		return failed(err, nil)
+	}
+	c, err := s.childOf(handle)
+	if err != nil {
+		return failed(err, nil)
+	}
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	state, holder := c.state, c.holder
+	if state == peerGone {
+		reg.mu.Unlock()
+		return failed(fmt.Errorf("%s is gone already (%s)", handle, c.reason), nil)
+	}
+	reg.mu.Unlock()
+	// The peer's session is cut off first, so that nothing holds the place.
+	if holder != nil {
+		holder.markGone(errors.New("this place was dropped by its parent"))
+	}
+	dropped, err := pm.places.Drop(ctx, c.id)
+	if err != nil && !errors.Is(err, workspace.ErrPlaceGone) {
+		return failed(s.cleanErr(err), nil)
+	}
+	s.endChild(c, "dropped")
+	res := DropResult{Handle: handle, Was: state, Heads: headRepos(dropped.Held)}
+	if res.Was == peerWorking && !c.openedOnce() {
+		res.Was = peerOffered
+	}
+	return done(res, nil)
+}
+
+// openedOnce says whether a session ever opened the child.
+func (c *child) openedOnce() bool {
+	c.parent.srv.peerReg.mu.Lock()
+	defer c.parent.srv.peerReg.mu.Unlock()
+	return c.opened
+}
+
+// childOf is the child with the handle in this session's book, or the refusal.
+func (s *session) childOf(handle string) (*child, error) {
+	b := s.book()
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	c, ok := b.children[handle]
+	if !ok {
+		return nil, fmt.Errorf("there is no derived place with the handle %q in this session", oneToken(handle))
+	}
+	return c, nil
+}
+
+// endChild records that the child is gone, forgets its secret and leaves its
+// handle among the ended ones, which are bounded.
+func (s *session) endChild(c *child, reason string) {
+	reg := s.srv.peerReg
+	b := s.book()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if c.state != peerGone {
+		c.state, c.reason = peerGone, reason
+		b.ended = append(b.ended, c.handle)
+	}
+	reg.forget(c)
+	c.holder = nil
+	for len(b.ended) > maxEnded {
+		old := b.ended[0]
+		b.ended = b.ended[1:]
+		if oc := b.children[old]; oc != nil {
+			delete(reg.all, oc)
+		}
+		delete(b.children, old)
+		b.order = slices.DeleteFunc(b.order, func(h string) bool { return h == old })
+	}
+}
+
+// expireOffered drops every derived place that was not opened within its bound.
+func (r *Server) expireOffered(ctx context.Context) {
+	reg := r.peerReg
+	now := r.o.Peers.now()
+	var late []*child
+	reg.mu.Lock()
+	for c := range reg.all {
+		if c.state == peerOffered && !c.opened && c.id != "" && now.Sub(c.derivedAt) >= r.o.Peers.age() {
+			late = append(late, c)
+		}
+	}
+	reg.mu.Unlock()
+	for _, c := range late {
+		r.expireChild(c)
+	}
+}
+
+// expireChild drops the child if it is still unopened.
+func (r *Server) expireChild(c *child) {
+	reg := r.peerReg
+	reg.mu.Lock()
+	if c.state != peerOffered || c.opened || c.id == "" {
+		reg.mu.Unlock()
+		return
+	}
+	reg.forget(c)
+	id := c.id
+	reg.mu.Unlock()
+	if pm, ok := newPeerMaker(r.o.Maker); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), r.returnTimeout())
+		_, _ = pm.places.Drop(ctx, id)
+		cancel()
+	}
+	c.parent.endChild(c, "expired: not opened in time")
+}
+
+// --- opening a derived place from a new session ---
+
+// openDerived is make with a redeem secret: the new session opens the derived place,
+// from offered or resting. It answers as make does. A secret that opens nothing is
+// refused in one sentence, whatever the reason.
+func (s *session) openDerived(ctx context.Context, secret string) (agenttool.Result, error) {
+	refuse := func() (agenttool.Result, error) { return failed(errors.New(secretOpens), nil) }
+	pm, ok := newPeerMaker(s.srv.o.Maker)
+	if !ok {
+		return refuse()
+	}
+	s.srv.expireOffered(ctx)
+	s.mu.Lock()
+	busy := s.making
+	s.making = true
+	s.mu.Unlock()
+	if busy {
+		return failed(errMadeAlready, nil)
+	}
+	unmake := func() {
+		s.mu.Lock()
+		s.making = false
+		s.mu.Unlock()
+	}
+	reg := s.srv.peerReg
+	sum := sha256.Sum256([]byte(secret))
+	reg.mu.Lock()
+	var c *child
+	for h, cand := range reg.secrets {
+		if subtle.ConstantTimeCompare(h[:], sum[:]) == 1 {
+			c = cand
+		}
+	}
+	// One session at a time per secret; only an offered or a resting place opens.
+	if c == nil || c.holder != nil || (c.state != peerOffered && c.state != peerResting) {
+		reg.mu.Unlock()
+		unmake()
+		return refuse()
+	}
+	c.holder = s
+	first := c.state == peerOffered
+	id := c.id
+	made := c.made
+	reg.mu.Unlock()
+	release := func(state string) {
+		reg.mu.Lock()
+		c.holder = nil
+		if state != "" {
+			c.state = state
+		}
+		reg.mu.Unlock()
+	}
+	if !first {
+		var err error
+		made, err = pm.places.Reopen(ctx, id)
+		if err != nil {
+			release("")
+			unmake()
+			var pe *workspace.ParentEndedError
+			if errors.As(err, &pe) {
+				s.parentDeadReason(c, pe.Kind)
+				return refuse()
+			}
+			if errors.Is(err, workspace.ErrPlaceGone) || errors.Is(err, workspace.ErrNotResting) {
+				return refuse()
+			}
+			return failed(fmt.Errorf("the derived place could not be opened again: %w", s.cleanErr(err)), nil)
+		}
+	}
+	remote, err := s.start(ctx, made)
+	if err != nil {
+		// The place is kept, resting, for another try.
+		_ = pm.places.Rest(context.WithoutCancel(ctx), id)
+		release(peerResting)
+		unmake()
+		return failed(s.cleanErr(err), nil)
+	}
+	s.mu.Lock()
+	s.made, s.m, s.remote, s.child = true, made, remote, c
+	late := s.closing
+	s.mu.Unlock()
+	reg.mu.Lock()
+	c.state, c.opened = peerWorking, true
+	reg.mu.Unlock()
+	if late {
+		s.endMu.Lock()
+		err := s.settle(made, false)
+		s.endMu.Unlock()
+		s.srv.record(err)
+		return failed(errors.New("the session ended while its place was opened"), nil)
+	}
+	st, err := s.statement(ctx)
+	if err != nil {
+		return done(map[string]any{"made": made, "found": !first}, nil)
+	}
+	return done(map[string]any{"made": made, "found": !first, "place": st}, nil)
+}
+
+// parentDeadReason records that a child's parent ended.
+func (s *session) parentDeadReason(c *child, kind string) {
+	c.parent.endChild(c, "parent "+kind)
+}
+
+// markGone ends this session's use of its place: every tool is refused with err, and
+// the offering is closed.
+func (s *session) markGone(err error) {
+	s.mu.Lock()
+	if s.goneErr == nil {
+		s.goneErr = err
+	}
+	s.mu.Unlock()
+	if r := s.detach(); r != nil {
+		r.Close()
+	}
+}
+
+// gone is the refusal of a session whose place is over, or nil.
+func (s *session) gone() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.goneErr
+}
+
+// childFinished is called when the child's own return or abandon ended its place.
+func (s *session) childFinished(name string, err error) {
+	c := s.child
+	if c == nil {
+		return
+	}
+	reg := s.srv.peerReg
+	if err != nil {
+		var pe *workspace.ParentEndedError
+		if errors.As(err, &pe) {
+			s.markGone(fmt.Errorf("the parent place ended (%s), so this place is over", pe.Kind))
+			c.parent.endChild(c, "parent "+pe.Kind)
+		}
+		return
+	}
+	if name == toolAbandon {
+		c.parent.endChild(c, "abandoned")
+		return
+	}
+	reg.mu.Lock()
+	c.state = peerHeld
+	c.holder = nil
+	reg.forget(c)
+	reg.mu.Unlock()
+}
+
+// settleChild is the end of a child's session whose place is not returned: the place
+// rests, and the secret opens it again.
+func (s *session) settleChild(m workspace.Made) error {
+	c := s.child
+	if r := s.detach(); r != nil {
+		r.Close()
+	}
+	reg := s.srv.peerReg
+	pm, ok := newPeerMaker(s.srv.o.Maker)
+	ctx, cancel := context.WithTimeout(context.Background(), s.srv.returnTimeout())
+	defer cancel()
+	if !ok {
+		return errors.New("the derived place was left: the maker keeps no peers' places")
+	}
+	if s.gone() != nil {
+		// The place is over: the parent dropped it, or ended.
+		reg.mu.Lock()
+		c.holder = nil
+		reg.mu.Unlock()
+		return nil
+	}
+	if err := pm.places.Rest(ctx, m.ID); err != nil {
+		var pe *workspace.ParentEndedError
+		if errors.As(err, &pe) {
+			c.parent.endChild(c, "parent "+pe.Kind)
+			return nil
+		}
+		reg.mu.Lock()
+		c.holder = nil
+		reg.mu.Unlock()
+		return fmt.Errorf("the derived place was not put to rest: %w", err)
+	}
+	reg.mu.Lock()
+	c.state, c.holder = peerResting, nil
+	reg.mu.Unlock()
+	s.mu.Lock()
+	s.ended = true
+	s.mu.Unlock()
+	return nil
+}
+
+// --- the parent's end ---
+
+// parentEnded is called when the parent's place was returned or abandoned: each child
+// is over, its session is cut off, and the result names what became of it.
+func (s *session) parentEnded(kind string, ret workspace.Returned) []DerivedEnd {
+	s.mu.Lock()
+	b := s.peers
+	s.mu.Unlock()
+	if b == nil {
+		return nil
+	}
+	byID := map[string]workspace.DerivedChild{}
+	for _, d := range ret.Derived {
+		byID[d.ID] = d
+	}
+	reg := s.srv.peerReg
+	var out []DerivedEnd
+	reg.mu.Lock()
+	handles := slices.Clone(b.order)
+	reg.mu.Unlock()
+	for _, h := range handles {
+		reg.mu.Lock()
+		c := b.children[h]
+		if c == nil || c.state == peerGone {
+			reg.mu.Unlock()
+			continue
+		}
+		was, holder := c.state, c.holder
+		reg.mu.Unlock()
+		if holder != nil {
+			holder.markGone(fmt.Errorf("the parent place ended (%s), so this place is over", kind))
+		}
+		end := DerivedEnd{Handle: h, Was: was}
+		if d, ok := byID[c.id]; ok {
+			end.Reason = d.Reason
+			end.Heads = headRepos(d.Held)
+		}
+		if end.Reason == "" {
+			end.Reason = "parent " + kind
+		}
+		s.endChild(c, end.Reason)
+		out = append(out, end)
+	}
+	return out
+}
+
+// DerivedEnd is what became of a derived place when its parent ended.
+type DerivedEnd struct {
+	Handle string     `json:"handle"`
+	Was    string     `json:"was"`
+	Reason string     `json:"reason"`
+	Heads  []HeadRepo `json:"dropped_heads,omitempty"`
+}
+
+// --- bring and derived: the model's ---
+
+// HeadRepo is a repository's heads of a held or brought place.
+type HeadRepo struct {
+	Repo  string    `json:"repo"`
+	Heads []HeadRef `json:"heads"`
+}
+
+// HeadRef is one head: its name and the oid the host listed.
+type HeadRef struct {
+	Name string `json:"name"`
+	OID  string `json:"oid"`
+}
+
+func headRepos(in []workspace.BroughtRepo) []HeadRepo {
+	var out []HeadRepo
+	for _, r := range in {
+		hr := HeadRepo{Repo: r.Path}
+		for _, ref := range r.Refs {
+			hr.Heads = append(hr.Heads, HeadRef{Name: strings.TrimPrefix(ref.Name, "refs/held/"), OID: ref.OID})
+		}
+		out = append(out, hr)
+	}
+	return out
+}
+
+// PeerView is a handle as derived tells it.
+type PeerView struct {
+	Handle string     `json:"handle"`
+	State  string     `json:"state"`
+	Reason string     `json:"reason,omitempty"`
+	Heads  []HeadRepo `json:"heads,omitempty"`
+}
+
+type bringArgs struct {
+	Handle string `json:"handle" desc:"The derived place's handle, from derived"`
+	Stamp  string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+}
+
+// peerSet is the session's peer set, offered when the maker keeps peers' places.
+func (s *session) peerSet() toolset.Builder {
+	return func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{
+			ID:       PeerSetID,
+			Version:  PeerSetVersion,
+			Tools:    []agenttool.Tool{s.bringTool(), s.derivedTool()},
+			ReadOnly: []string{toolDerived},
+		}, nil
+	}
+}
+
+func (s *session) bringTool() agenttool.Tool {
+	return tool(toolBring,
+		"Bring the work a derived place returned into this place: its heads are written as the refs refs/remotes/derived/<handle>/<branch> in this place's repositories, and the answer lists them with their oids. It works for a place whose work is held (its peer returned) or brought already, and brings the same refs again. Merging them is yours, with git. Nothing else of the derived place is readable from here.",
+		func(ctx context.Context, a bringArgs) (agenttool.Result, error) {
+			return s.bring(ctx, a.Handle)
+		},
+		func(a bringArgs) agenttool.Facts { return s.peerFacts("bring:" + oneToken(a.Handle)) })
+}
+
+func (s *session) derivedTool() agenttool.Tool {
+	return tool(toolDerived,
+		"List this place's derived places by handle: each one's state (offered, working, resting, held, brought or gone, with how it ended) and, for held and brought ones, the heads they hold.",
+		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
+			return s.derivedList(ctx)
+		},
+		func(noArgs) agenttool.Facts { return s.peerFacts("derived") })
+}
+
+// peerFacts is a claim of the peer set: the place, when it is made, and the peer subject.
+func (s *session) peerFacts(sub string) agenttool.Facts {
+	var calls []agenttool.FactCall
+	if m, err := s.madePlace(); err == nil {
+		calls = append(calls, subject("place:"+m.ID))
+	}
+	return agenttool.Facts{Calls: append(calls, subject("peer:"+sub))}
+}
+
+// view is the child as derived tells it, from the maker's list of the parent's children.
+func (s *session) peerViews(ctx context.Context, pm peerMaker, m workspace.Made) ([]PeerView, error) {
+	s.srv.expireOffered(ctx)
+	list, err := pm.places.Derived(ctx, m.ID)
+	if err != nil {
+		return nil, s.cleanErr(err)
+	}
+	byID := map[string]workspace.DerivedChild{}
+	for _, d := range list {
+		byID[d.ID] = d
+	}
+	b := s.book()
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	handles := slices.Clone(b.order)
+	reg.mu.Unlock()
+	var out []PeerView
+	for _, h := range handles {
+		reg.mu.Lock()
+		c := b.children[h]
+		if c == nil {
+			reg.mu.Unlock()
+			continue
+		}
+		mine, reason, opened := c.state, c.reason, c.opened
+		reg.mu.Unlock()
+		v := PeerView{Handle: h, State: mine, Reason: reason}
+		if mine != peerGone {
+			d, ok := byID[c.id]
+			switch {
+			case !ok:
+				v.State, v.Reason = peerGone, "no longer held"
+			case d.State == workspace.StateGone:
+				v.State, v.Reason = peerGone, d.Reason
+			case d.State == workspace.StateWorking && !opened:
+				v.State = peerOffered
+			default:
+				v.State = string(d.State)
+			}
+			v.Heads = headRepos(d.Held)
+			// What the maker sees is what the handle is.
+			reg.mu.Lock()
+			if v.State == peerHeld || v.State == peerBrought || v.State == peerGone {
+				reg.forget(c)
+			}
+			if c.state != peerGone {
+				c.state, c.reason = v.State, v.Reason
+				if v.State == peerGone {
+					b.ended = append(b.ended, c.handle)
+				}
+			}
+			reg.mu.Unlock()
+		}
+		if v.State != peerHeld && v.State != peerBrought {
+			v.Heads = nil
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (s *session) derivedList(ctx context.Context) (agenttool.Result, error) {
+	pm, err := s.peerMaker()
+	if err != nil {
+		return failed(err, nil)
+	}
+	m, err := s.livePlace()
+	if err != nil {
+		return failed(err, nil)
+	}
+	views, err := s.peerViews(ctx, pm, m)
+	if err != nil {
+		return failed(err, nil)
+	}
+	if views == nil {
+		views = []PeerView{}
+	}
+	return done(map[string]any{"derived": views}, nil)
+}
+
+// BringResult is what bring answers.
+type BringResult struct {
+	Handle string     `json:"handle"`
+	Repos  []HeadRepo `json:"repos"`
+}
+
+// bring writes the held heads of the child into this place, under the handle.
+func (s *session) bring(ctx context.Context, handle string) (agenttool.Result, error) {
+	pm, err := s.peerMaker()
+	if err != nil {
+		return failed(err, nil)
+	}
+	m, err := s.livePlace()
+	if err != nil {
+		return failed(err, nil)
+	}
+	c, err := s.childOf(handle)
+	if err != nil {
+		return failed(err, nil)
+	}
+	views, err := s.peerViews(ctx, pm, m)
+	if err != nil {
+		return failed(err, nil)
+	}
+	var state, reason string
+	for _, v := range views {
+		if v.Handle == handle {
+			state, reason = v.State, v.Reason
+		}
+	}
+	switch state {
+	case peerHeld, peerBrought:
+	case peerGone:
+		return failed(fmt.Errorf("%s is gone (%s): nothing is held", handle, reason), nil)
+	default:
+		return failed(fmt.Errorf("%s is %s: nothing is held yet; its peer has not returned", handle, state), nil)
+	}
+	brought, err := pm.bring.Bring(ctx, m.ID, c.id)
+	if err != nil {
+		return failed(s.cleanErr(err), nil)
+	}
+	renamed, err := s.nameRefs(ctx, m, c, brought)
+	if err != nil {
+		return failed(err, nil)
+	}
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	c.state = peerBrought
+	reg.mu.Unlock()
+	return done(BringResult{Handle: handle, Repos: renamed}, nil)
+}
+
+// nameRefs gives the brought refs the handle in place of the child's place id, in the
+// parent's repositories, through the place: the model's own git would show the id
+// otherwise. It returns the refs under the handle.
+func (s *session) nameRefs(ctx context.Context, m workspace.Made, c *child, brought workspace.Brought) ([]HeadRepo, error) {
+	var out []HeadRepo
+	workdir := ""
+	if w := m.Workdir; w != "" && path.Clean(w) == w && !path.IsAbs(w) && w != "." {
+		workdir = w
+	}
+	idPart := "/derived/" + c.id + "/"
+	handlePart := "/derived/" + c.handle + "/"
+	for _, r := range brought.Repos {
+		dir := r.Path
+		if workdir != "" {
+			if rel, err := relUnder(workdir, r.Path); err == nil {
+				dir = rel
+			}
+		}
+		if dir == "" {
+			dir = "."
+		}
+		var tx strings.Builder
+		tx.WriteString("start\n")
+		hr := HeadRepo{Repo: r.Path}
+		for _, ref := range r.Refs {
+			if !strings.Contains(ref.Name, idPart) {
+				return nil, errors.New("bring could not name the refs by the handle")
+			}
+			name := strings.Replace(ref.Name, idPart, handlePart, 1)
+			fmt.Fprintf(&tx, "update %s %s\ndelete %s\n", name, ref.OID, ref.Name)
+			hr.Heads = append(hr.Heads, HeadRef{Name: name, OID: ref.OID})
+		}
+		tx.WriteString("prepare\ncommit\n")
+		res, err := s.v.Exec(ctx, workspace.Command{
+			Args:  []string{"git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "update-ref", "--stdin"},
+			Dir:   dir,
+			Stdin: []byte(tx.String()),
+		})
+		if err != nil || res.ExitCode != 0 {
+			s.removeIDRefs(ctx, dir, r)
+			return nil, errors.New("bring could not name the refs by the handle; they were removed, and bring can be tried again")
+		}
+		out = append(out, hr)
+	}
+	return out, nil
+}
+
+// removeIDRefs removes, best effort, the refs a failed naming left under the id.
+func (s *session) removeIDRefs(ctx context.Context, dir string, r workspace.BroughtRepo) {
+	var tx strings.Builder
+	tx.WriteString("start\n")
+	for _, ref := range r.Refs {
+		fmt.Fprintf(&tx, "delete %s\n", ref.Name)
+	}
+	tx.WriteString("prepare\ncommit\n")
+	_, _ = s.v.Exec(ctx, workspace.Command{Args: []string{"git", "-c", "core.hooksPath=/dev/null", "update-ref", "--stdin"}, Dir: dir, Stdin: []byte(tx.String())})
+}
+
+// relUnder is p, relative to the location, as a path relative to dir, which is
+// relative to the location too.
+func relUnder(dir, p string) (string, error) {
+	if p == dir {
+		return ".", nil
+	}
+	if rest, ok := strings.CutPrefix(p, dir+"/"); ok {
+		return rest, nil
+	}
+	return "", fmt.Errorf("%s is not under %s", p, dir)
+}
+
+// peerNotes are the notes of a derived place's statement: whose it is.
+func (s *session) peerNotes() []workspace.Note {
+	if s.child == nil {
+		return nil
+	}
+	return []workspace.Note{{Source: workspace.SourceMade, Text: "this place is derived for a peer: its return gives its work to the parent session, not to the person, and nothing of it reaches the parent until the parent brings it; it derives nothing; when the parent ends, so does it"}}
+}

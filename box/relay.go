@@ -146,14 +146,16 @@ func (l *lazy) Replay(ctx context.Context, c bind.Call) agenttool.Replay {
 
 // Call runs the call in the place, or fails with errNoPlace.
 func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) {
-	x, err := l.place()
-	if err != nil {
-		return agenttool.Result{}, err
-	}
+	// A refusal is told before the lack of a place: a session whose place is over has
+	// none, and says why.
 	if l.guard != nil {
 		if err := l.guard(ctx, c.Tool, c.Args); err != nil {
 			return failed(err, nil)
 		}
+	}
+	x, err := l.place()
+	if err != nil {
+		return agenttool.Result{}, err
 	}
 	return x.Call(ctx, c)
 }

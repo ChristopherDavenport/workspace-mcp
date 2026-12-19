@@ -59,6 +59,10 @@ type session struct {
 	stmt    *workspace.Place // the place statement, once read
 
 	languageMissing bool // the place's program serves no language tools, though they are configured
+
+	peers   *book  // the handles of the derived places this session's place has
+	child   *child // the derived place this session opened, when it did
+	goneErr error  // why every tool is refused: the place is over (dropped, or its parent ended)
 }
 
 // newSession is a session with no place.
@@ -73,7 +77,7 @@ func (s *Server) newSession() (*session, error) {
 		}
 	}
 	l.guard = sess.guardWrite
-	l.unavailable = sess.guardLanguage
+	l.unavailable = sess.unavailableTool
 	return sess, nil
 }
 
@@ -89,6 +93,12 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 		return failed(err, nil)
 	}
 	defer s.srv.ends.Done()
+	if a.Secret != "" {
+		if a.Mode != "" || a.Persistent {
+			return failed(errors.New("a secret opens a derived place, which takes no mode or persistence"), nil)
+		}
+		return s.openDerived(ctx, a.Secret)
+	}
 	o := s.srv.o
 	mode := a.Mode
 	if mode == "" {
@@ -346,6 +356,7 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 		st.Notes = append(slices.Clone(st.Notes), workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("the place's program served %d more notes than the %d a statement carries; they were left out", leftOut, maxPlaceNotes)})
 	}
 	st.Notes = append(slices.Clone(st.Notes), s.checkNotes()...)
+	st.Notes = append(st.Notes, s.peerNotes()...)
 	s.mu.Lock()
 	missing := s.languageMissing
 	s.mu.Unlock()
@@ -368,6 +379,8 @@ func (s *session) livePlace() (workspace.Made, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
+	case s.goneErr != nil:
+		return workspace.Made{}, s.goneErr
 	case !s.made:
 		return workspace.Made{}, errNoPlace
 	case s.ended:
@@ -380,6 +393,9 @@ func (s *session) livePlace() (workspace.Made, error) {
 func (s *session) madePlace() (workspace.Made, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.goneErr != nil {
+		return workspace.Made{}, s.goneErr
+	}
 	if !s.made {
 		return workspace.Made{}, errNoPlace
 	}
@@ -429,6 +445,18 @@ func (s *session) endWith(ctx context.Context, name string, end func(context.Con
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.srv.returnTimeout())
 	res, err := end(actx, m.ID)
 	cancel()
+	if s.child != nil {
+		s.childFinished(name, err)
+		err = s.peerErr(err)
+	}
+	var ends []DerivedEnd
+	if err == nil && s.child == nil {
+		kind := "returned"
+		if name == toolAbandon {
+			kind = "abandoned"
+		}
+		ends = s.parentEnded(kind, res)
+	}
 	if err == nil {
 		// A success clears the failed end of an earlier call: the place is ended,
 		// so the session's end has nothing left to settle.
@@ -442,7 +470,19 @@ func (s *session) endWith(ctx context.Context, name string, end func(context.Con
 		s.endName, s.endErr = name, err
 		s.mu.Unlock()
 	}
-	return s.shapeEnd(name, res, err)
+	out, oerr := s.shapeEnd(name, res, err, ends)
+	return s.cleanEnd(out, oerr)
+}
+
+// cleanEnd is the result of an end with the place ids of the session's derived
+// places taken out, in its text and in the partial result beside an error.
+func (s *session) cleanEnd(res agenttool.Result, err error) (agenttool.Result, error) {
+	res, err = s.cleanResult(res, err)
+	if f, ok := res.Details.(failure); ok && f.Partial != nil {
+		f.Partial = json.RawMessage(s.clean(string(f.Partial)))
+		res.Details = f
+	}
+	return res, err
 }
 
 // end is the session's end: the place is settled unless it was returned or
@@ -485,6 +525,9 @@ func (s *session) settle(m workspace.Made, persist bool) error {
 	if ended {
 		return nil
 	}
+	if s.child != nil {
+		return s.settleChild(m)
+	}
 	if r := s.detach(); r != nil {
 		r.Close()
 	}
@@ -497,11 +540,14 @@ func (s *session) settle(m workspace.Made, persist bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.srv.returnTimeout())
 	defer cancel()
-	if _, err := s.srv.o.Maker.Return(ctx, m.ID); err != nil {
+	ret, err := s.srv.o.Maker.Return(ctx, m.ID)
+	if err != nil {
 		return fmt.Errorf("the session's place %s was not returned: %w", m.ID, err)
 	}
 	s.mu.Lock()
 	s.ended = true
 	s.mu.Unlock()
+	// The place's derived places end with it.
+	s.parentEnded("returned", ret)
 	return nil
 }

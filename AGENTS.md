@@ -133,6 +133,12 @@ until it is switched to this one.
   names servers: the place's own program runs them (`serve --language-servers`),
   and a place whose program lacks the set is tolerated by `sameListing`, with the
   language tools refused by name (`guardLanguage`).
+  A peer's place (`peers.go`, machine 2): `derive` and `drop` in the place set and
+  `bring` and `derived` in the peer set, over the maker's `Deriver`, `PeerPlaces` and
+  `Bringer`. The server holds the redeem secrets (as hashes) and the children of every
+  session (`peerRegistry`), because one process holds a parent and its children. The
+  parent's session knows a child by its handle alone: every result of the parent's session
+  has the children's place ids taken out (`clean`), and no secret is in any result.
 - `unit`: MCP servers in containers of their own (a box's units): a `Set` of
   `Unit`s over `container.Starter`, offered with `workspace.Offer` and
   agentredact's `secrets` filter, with each unit's place statement and the

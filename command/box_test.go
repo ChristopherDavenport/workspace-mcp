@@ -561,3 +561,27 @@ func TestBoxConfigLanguageServers(t *testing.T) {
 		t.Errorf("without language servers: %q, %+v", l, plain.Language)
 	}
 }
+
+func TestBoxConfigPeers(t *testing.T) {
+	cfg, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","peers_max":3}`))
+	if err != nil || cfg.PeersMax != 3 {
+		t.Fatalf("%+v, %v", cfg, err)
+	}
+	if o := (Options{}).boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); o.Peers.Max != 3 {
+		t.Errorf("the box's peers: %+v", o.Peers)
+	}
+	if _, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","peers_max":-1}`)); err == nil {
+		t.Error("a negative peers_max was accepted")
+	}
+	// The docker maker keeps peers' places: the peer tools are offered by it.
+	var m any = testMaker(t)
+	if _, ok := m.(workspace.PeerPlaces); !ok {
+		t.Error("the docker maker is not a PeerPlaces")
+	}
+	if _, ok := m.(workspace.Deriver); !ok {
+		t.Error("the docker maker is not a Deriver")
+	}
+	if _, ok := m.(workspace.Bringer); !ok {
+		t.Error("the docker maker is not a Bringer")
+	}
+}

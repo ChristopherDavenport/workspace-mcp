@@ -92,6 +92,11 @@ type Options struct {
 	// whose program does not serve the set does not fail the make: the language
 	// tools say they are not available there, and its statement says so.
 	Language Language
+	// Peers bound the derived places a parent's session holds, when the maker keeps
+	// them (workspace.Deriver, PeerPlaces and Bringer): how many at once, and how long
+	// one waits to be opened. Without those interfaces the peer tools are not offered
+	// and derive says so.
+	Peers Peers
 	// ReturnTimeout bounds the return of a session's place at the session's
 	// end. Zero is ten minutes.
 	ReturnTimeout time.Duration
@@ -128,6 +133,8 @@ type Server struct {
 	rel *relay
 	// statements are the units' statements, by name; nil without Units.
 	statements map[string]workspace.Place
+	// peerReg holds the redeem secrets and the derived places of every session.
+	peerReg *peerRegistry
 	// checks are the validated checks; nil when none is offered.
 	checks *checks
 
@@ -164,7 +171,7 @@ func NewServer(o Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's sets: %w", err)
 	}
-	s := &Server{o: o, rel: rel, checks: cks, holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
+	s := &Server{o: o, rel: rel, checks: cks, peerReg: newPeerRegistry(), holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
 	if o.Units != nil {
 		if s.statements, err = unitStatements(o.Units); err != nil {
 			return nil, err
@@ -185,6 +192,9 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 	first := []toolset.Builder{sess.lifecycle(), sess.fetchSet()}
 	if s.checks != nil {
 		first = append(first, sess.checkSet())
+	}
+	if _, ok := newPeerMaker(s.o.Maker); ok {
+		first = append(first, sess.peerSet())
 	}
 	sets := append(first, s.rel.builders(sess.l)...)
 	o := offer.ServeOptions{

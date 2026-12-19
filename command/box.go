@@ -38,9 +38,7 @@ import (
 
 	"github.com/ChristopherDavenport/workspace-mcp/box"
 	lang "github.com/ChristopherDavenport/workspace-mcp/language"
-	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
-	"github.com/ChristopherDavenport/workspace-mcp/unit"
 )
 
 // offeringPath is the place's offering binary, which the maker mounts read-only
@@ -164,6 +162,9 @@ type boxConfig struct {
 	// Checks are the named checks the model may run (package box's Check): the
 	// server's own plans, never read from the place.
 	Checks map[string]box.Check `json:"checks,omitempty"`
+	// PeersMax is how many derived places a parent's session holds at once (offered,
+	// working or resting); zero is 4.
+	PeersMax int `json:"peers_max,omitempty"`
 	// LanguageServers are the ecosystems whose language servers a session may
 	// start in its place, as language.Resolve takes them (names, or "all"); none
 	// offers no language tools. The file is the server's own, which the model
@@ -242,6 +243,9 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	}
 	if err := checkServers(cfg.Servers); err != nil {
 		return boxConfig{}, err
+	}
+	if cfg.PeersMax < 0 {
+		return boxConfig{}, fmt.Errorf("peers_max %d is negative", cfg.PeersMax)
 	}
 	if cfg.LanguageServersMax < 0 {
 		return boxConfig{}, fmt.Errorf("language_servers_max %d is negative", cfg.LanguageServersMax)
@@ -393,6 +397,7 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		Sets:         sets,
 		MaxReadBytes: maxRead,
 		Language:     box.Language{Servers: cfg.LanguageServers, Max: cfg.LanguageServersMax},
+		Peers:        box.Peers{Max: cfg.PeersMax},
 		Checks:       cfg.Checks,
 		KeptRuns:     m.KeptRuns(),
 		ClipBytes:    cfg.CheckClipBytes,
@@ -482,107 +487,19 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		fmt.Fprintf(stderr, "%s: --config is required: the place's image is named there\n", name)
 		return 2
 	}
-	cfg, err := loadBoxConfig(*config)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: --config %s: %v\n", name, *config, err)
-		return 2
-	}
-	self, err := os.Executable()
+	bs, err := o.NewBoxServer(ctx, BoxServerOptions{
+		Config: *config, Dir: abs, MaxRead: *maxRead, AllowRW: *allowRW, AllowPersistent: *allowPersistent, Stderr: stderr,
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return 1
-	}
-	// The units come first: their secrets are read and taken out of this
-	// process's environment before anything is started.
-	var units *unit.Set
-	if len(cfg.Servers) > 0 {
-		if in, err := within(*config, abs); err != nil || in {
-			if err == nil {
-				err = errors.New("it declares servers, so it must be outside --dir, where the tools could rewrite it")
-			}
-			fmt.Fprintf(stderr, "%s: --config %s: %v\n", name, *config, err)
+		var u *usageError
+		if errors.As(err, &u) {
 			return 2
 		}
-		list, err := boxUnits(cfg.Servers)
-		if err != nil {
-			fmt.Fprintf(stderr, "%s: %v\n", name, err)
-			return 1
-		}
-		units, err = unit.New(list, unit.Options{
-			Proxy:   &container.ProxySidecar{Binary: self, Args: o.words("box", "egress")},
-			LockDir: cfg.LockDir,
-			Labels:  o.unitLabels(),
-			Docker:  o.docker,
-		})
-		if err != nil {
-			fmt.Fprintf(stderr, "%s: %v\n", name, err)
-			return 2
-		}
-		// Closed below before the server is; this covers a failure on the way.
-		defer units.Close()
-	}
-	plan, nw, names, err := o.boxPlan(cfg, abs, self)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return 2
-	}
-	plan.Docker = o.docker
-	m, err := checkout.NewDocker(plan)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}
-	// A program's own sets are asked for over the location, only for what
-	// they define. The standard set needs no workspace for that.
-	var (
-		ws    workspace.Workspace
-		files *tools.Files
-	)
-	if o.Sets != nil {
-		local, err := workspace.NewLocal(abs, tools.DefaultEnv(nil))
-		if err != nil {
-			fmt.Fprintf(stderr, "%s: --dir %s: %v\n", name, abs, err)
-			return 1
-		}
-		defer local.Close()
-		ws, files = local, tools.NewFiles(local)
-	}
-	sets, err := o.sets(ws, files)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return 1
-	}
-	// The language set is relayed from the place like the standard one: the box
-	// builds it here to know its definitions, and the place's program serves it.
-	// Nothing in this process asks a server anything.
-	if len(cfg.LanguageServers) > 0 {
-		prov, err := lang.New(lang.Options{Enabled: cfg.LanguageServers, MaxRunning: cfg.LanguageServersMax, AllowStart: o.AllowStart})
-		if err != nil {
-			fmt.Fprintf(stderr, "%s: %v\n", name, err)
-			return 2
-		}
-		defer prov.Close()
-		sets = append(sets, prov.Builder())
-	}
-	opts := o.boxOptions(cfg, boxFlags{dir: abs, maxRead: *maxRead, allowRW: *allowRW, allowPersistent: *allowPersistent}, m, nw, names, sets)
-	if err := checkRequest(opts.Request); err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return 2
-	}
-	// The maker's own words of a refused check are the server's log, not the
-	// model's.
-	opts.OnError = func(ref string, err error) {
-		fmt.Fprintf(stderr, "%s: check %s: %v\n", name, ref, err)
-	}
-	// A nil *unit.Set in the interface would not be nil.
-	if units != nil {
-		opts.Units = units
-	}
-	srv, err := box.NewServer(opts)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return 1
-	}
+	defer bs.Close()
+	srv, cfg := bs.Server, bs.cfg
 	// The units' sweep runs while the box serves, so that neither initialize
 	// nor a make waits for it. The box's end cuts it short, and waits for it to
 	// have stopped.
@@ -605,7 +522,7 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		// The sweep writes to stderr too, so it has stopped before this does.
 		stopSweep()
 		<-swept
-		fmt.Fprintf(stderr, "%s: %v\n", name, errors.Join(err, srv.Close()))
+		fmt.Fprintf(stderr, "%s: %v\n", name, errors.Join(err, bs.Close()))
 		return 1
 	}
 	// The input's end, the session's or the context's. A session does not end
@@ -623,10 +540,7 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	case <-ctx.Done():
 	}
 	stopSweep()
-	var unitsErr error
-	if units != nil {
-		unitsErr = units.Close()
-	}
+	unitsErr := bs.CloseUnits()
 	// The other requests are answered before Close, unless the context ended.
 	select {
 	case <-ended:
@@ -634,7 +548,7 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	}
 	// Close ends the session that is still open, and waits until its place is
 	// settled.
-	err = errors.Join(unitsErr, srv.Close())
+	err = errors.Join(unitsErr, bs.Close())
 	<-swept
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
