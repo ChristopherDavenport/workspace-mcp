@@ -833,6 +833,7 @@ func TestTheCheckSetIsOfferedOnlyWithTheInterfacesAndAtLeastOneCheck(t *testing.
 	}
 	noChecks := checkOptions(cm)
 	noChecks.Checks = nil
+	noChecks.ProjectFileOff = true
 	if has(noChecks) {
 		t.Error("the check set is offered with no check configured")
 	}

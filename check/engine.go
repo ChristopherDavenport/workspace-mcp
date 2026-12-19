@@ -361,13 +361,16 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	}
 	r := &checkRun{check: name, plan: ck.Plan, res: res, trees: res.Trees}
 	r.definitive, r.notDef = e.o.Definitive(res)
+	if r.definitive && ck.NotDefinitive != "" {
+		r.definitive, r.notDef = false, ck.NotDefinitive
+	}
 	r.state, r.why = judge(ck.Plan, res)
 	var judged judgement
 	r.tests, r.readNotes, judged = readTests(ck, res)
 	if res.NoPin && ck.Ecosystem != "" {
 		r.readNotes = append(r.readNotes, "the tests were NOT restored: this place has no pin of the person's tree, so the run is over the tree as it is and is not definitive")
 	}
-	r.readNotes = append(r.readNotes, notFoundNotes(ck.Plan, res)...)
+	r.readNotes = append(r.readNotes, notFoundNotes(ck.Plan, res, ck.Project != "")...)
 	r.ecosystem = ck.Ecosystem
 	r.manifests = changedManifests(ck.Manifests, res.Changed)
 	r.readNotes = append(r.readNotes, removedNotes(ck.Plan, res.Removed)...)
@@ -561,6 +564,12 @@ type Check struct {
 	// InPlace says a derived check runs in place, so that its run claims check:derived.
 	InPlace bool     `json:"-"`
 	Notes   []string `json:"-"`
+	// Project is the path of the workspace.md the check comes from ("" for a check that
+	// does not come from one), and ProjectHash that file's SHA-256. NotDefinitive, when set,
+	// is why a run of this check is never definitive, whatever the source says.
+	Project       string `json:"-"`
+	ProjectHash   string `json:"-"`
+	NotDefinitive string `json:"-"`
 }
 
 // RunPlan is the plan the source runs for the check: its plan with the check's services.
@@ -1217,6 +1226,8 @@ type statusEntry struct {
 	Expects     int    `json:"expects,omitempty"`
 	Check       string `json:"check"`
 	Description string `json:"description,omitempty"`
+	// Origin says where a check that was not named in the box's config comes from.
+	Origin string `json:"origin,omitempty"`
 	// Services are the services the check's runs get.
 	Services []string `json:"services,omitempty"`
 	Running  bool     `json:"running,omitempty"`
@@ -1279,7 +1290,7 @@ func (e *Engine) checkStatus(ctx context.Context) StatusReport {
 	rep.Definitive, rep.NotDefinitive = e.o.Definitive(workspace.RunResult{})
 	cs, names := e.snapshot()
 	for _, n := range names {
-		ent := statusEntry{Check: n, Description: cs[n].Description, Services: cs[n].Services, Running: running[n], Expects: countExpected(cs[n].Expect)}
+		ent := statusEntry{Check: n, Description: cs[n].Description, Origin: cs[n].Origin, Services: cs[n].Services, Running: running[n], Expects: countExpected(cs[n].Expect)}
 		r, a := last[n], attempt[n]
 		if r != nil {
 			li := &lastRunInfo{Tests: r.tests.brief(), Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}

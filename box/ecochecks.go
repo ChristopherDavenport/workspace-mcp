@@ -27,10 +27,10 @@ import (
 // place found again may hold an earlier session's changes; it is read as found, and the
 // statement says so. A place started below its location is not read: its paths are not the
 // plan's.
-func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found bool) {
+func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found bool) (derived []check.Derived) {
 	eco := s.srv.o.EcosystemChecks
 	if s.engine == nil || s.child != nil || len(eco.Enabled) == 0 {
-		return
+		return nil
 	}
 	var notes []string
 	defer func() {
@@ -40,12 +40,12 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 	}()
 	if made.Workdir != "" {
 		notes = append(notes, "ecosystem checks: not derived, because this place starts below its location, where a plan's paths would not be the project's")
-		return
+		return nil
 	}
 	ds, rep, err := check.DiscoverEcosystem(ctx, s.v.FS(), check.EcosystemOptions{Enabled: eco.Enabled, Kinds: eco.Kinds})
 	if err != nil {
 		notes = append(notes, "ecosystem checks: not derived: the place's files could not be searched for projects")
-		return
+		return nil
 	}
 	if found {
 		// The list of tests is the one recorded when the place was first made: the files now
@@ -74,7 +74,7 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 	}
 	if _, err := s.engine.Add(add); err != nil {
 		notes = append(notes, "ecosystem checks: not derived: "+one1(err.Error()))
-		return
+		return nil
 	}
 	if !found {
 		s.srv.keepChecks(made.ID, ds)
@@ -104,6 +104,7 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 	for _, u := range rep.Unknown {
 		notes = append(notes, "ecosystem checks: no checks are shipped for "+one1(u))
 	}
+	return ds
 }
 
 func one1(s string) string { return strings.Join(strings.Fields(s), " ") }
@@ -114,6 +115,8 @@ func one1(s string) string { return strings.Join(strings.Fields(s), " ") }
 type keptRecord struct {
 	Names []string             `json:"names"`
 	Guard map[string]keptGuard `json:"guard,omitempty"`
+	// Project is what the place's workspace.md files held when it was first made.
+	Project *keptProject `json:"project,omitempty"`
 }
 
 // keptGuard is one check's list of expected tests, or the count and hash of a list too
@@ -162,7 +165,11 @@ func (r *Server) keptPath(id string) string {
 // keepChecks records the derived checks of a place made now, in memory and, when the box
 // has a state directory, on disk.
 func (r *Server) keepChecks(id string, ds []check.Derived) {
-	rec := newKeptRecord(ds)
+	r.storeKept(id, newKeptRecord(ds))
+}
+
+// storeKept keeps rec, in memory and, when the box has a state directory, on disk.
+func (r *Server) storeKept(id string, rec keptRecord) {
 	r.mu.Lock()
 	if r.kept == nil {
 		r.kept = map[string]keptRecord{}
@@ -194,7 +201,7 @@ func (r *Server) keptChecks(id string) (keptRecord, bool) {
 	if err != nil {
 		return keptRecord{}, false
 	}
-	if json.Unmarshal(b, &rec) != nil || rec.Names == nil && rec.Guard == nil {
+	if json.Unmarshal(b, &rec) != nil || rec.Names == nil && rec.Guard == nil && rec.Project == nil {
 		return keptRecord{}, false
 	}
 	return rec, true

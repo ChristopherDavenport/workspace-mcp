@@ -138,7 +138,7 @@ func TestProjectTextIsCleanedAndFailuresAreCapped(t *testing.T) {
 
 func TestACommandThatIsNotThereSaysTheImageLacksIt(t *testing.T) {
 	plan := workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"/usr/bin/go", "test"}}}}
-	notes := notFoundNotes(plan, workspace.RunResult{Run: workspace.StepResult{Commands: []workspace.CommandResult{{Ran: true, Exit: 127}}}})
+	notes := notFoundNotes(plan, workspace.RunResult{Run: workspace.StepResult{Commands: []workspace.CommandResult{{Ran: true, Exit: 127}}}}, false)
 	if len(notes) != 1 || !strings.Contains(notes[0], "image has no `go`") {
 		t.Errorf("%v", notes)
 	}

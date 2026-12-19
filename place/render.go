@@ -235,7 +235,7 @@ func label(member string, src workspace.Source) string {
 
 // sentence is text with a full stop after it, unless it already ends one.
 func sentence(text string) string {
-	if strings.ContainsAny(text[len(text)-1:], ".!?") {
+	if strings.ContainsAny(text[len(text)-1:], ".!?:") {
 		return text
 	}
 	return text + "."

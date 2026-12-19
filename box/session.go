@@ -64,6 +64,8 @@ type session struct {
 	peers         *book             // the handles of the derived places this session's place has
 	missingChecks []string          // derived checks the place had when first made and has no more
 	ecoNotes      []string          // what deriving the ecosystem checks left out or could not read
+	projNotes     []string          // what reading the project's workspace.md files left out, or why they are not in force
+	projBody      []string          // the lines of the project's own text that the statement shows
 	svcNotes      []string          // what reading the services file honoured or overrode
 	adopted       int               // the derived places this session adopted when it took its place over
 	renamed       []string          // the adopted handles that were renumbered
@@ -210,7 +212,9 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 	if found {
 		s.reclaimOrphans(ctx, made)
 	}
-	s.deriveChecks(ctx, made, found)
+	configured := s.engineNames()
+	ds := s.deriveChecks(ctx, made, found)
+	s.projectFile(ctx, made, found, mode, derivedNames(ds), configured)
 	s.srv.noteEngine(s.engine)
 	// The place is made and attached, so the answer is success. A statement
 	// that cannot be read now is not cached: the place resource reads it again.
@@ -379,11 +383,15 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 		st.Notes = append(slices.Clone(st.Notes), workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("the place's program served %d more notes than the %d a statement carries; they were left out", leftOut, maxPlaceNotes)})
 	}
 	st.Services = slices.Clone(m.Place.Services)
-	st.Notes = append(slices.Clone(st.Notes), s.checkNotes()...)
+	st.Notes = append(slices.Clone(st.Notes), s.projectBodyNotes()...)
+	st.Notes = append(st.Notes, s.checkNotes()...)
 	st.Notes = append(st.Notes, s.serviceNotes()...)
 	st.Notes = append(st.Notes, s.peerNotes()...)
 	s.mu.Lock()
 	for _, n := range s.ecoNotes {
+		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: n})
+	}
+	for _, n := range s.projNotes {
 		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: n})
 	}
 	s.mu.Unlock()
