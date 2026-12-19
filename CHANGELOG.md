@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.13 - 2026-12-19
 
 - Changed: requires agentworkspace v0.0.23 (a peer's place: `PeerPlaces`, `BringerAs`) and agentecosystem v0.0.3 (`checks`, `reader`).
 - Fixed: a workdir of ".", "./" or anything that cleans to the location itself is no workdir (the make request, Options.Request and the maker answer), so ecosystem checks are derived for it; a real sub-directory still derives none and the statement says so.
