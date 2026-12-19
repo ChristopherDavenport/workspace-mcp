@@ -364,6 +364,49 @@ environment it began with to your user.
 
 Not yet: serving over HTTP.
 
+## Language servers
+
+`workspace-mcp serve --language-servers=go,rust` (or `all`) offers the set
+`workspace-mcp/language`: the tools a model asks a language server with. The
+flag is empty by default and then the set is not offered; it is also only offered
+over a workspace that can start a process. The ecosystems are those with a
+shipped server (agentecosystem's `lsp.Shipped`: go, rust, typescript, python), one
+server for each at the workspace root; only gopls has been run against it. The
+servers are the project's own tools, and a language server runs the project's
+code to analyse it, so naming an ecosystem in the flag is the consent to start its
+server. One manager serves the workspace, shared by every session of the server,
+and ends with it.
+
+- `language_server {action, ecosystem?, dir?}`: `status` lists every server (state
+  off, starting, ready or failed, its command, how many times it was started, and
+  for a failed one what it printed); `start` and `stop` act on the named one, or on
+  all. A server that failed stays failed until `start`; nothing restarts it.
+- `definition`, `references {include_declaration?}`, `hover`, each
+  `{file, line, column | symbol, occurrence?}`: the line is 1-based and the column
+  is in characters; `symbol` is text to find on the line.
+- `symbols {file | query}`: a file's symbols, or a search of the workspace's, across
+  the servers that are running.
+- `rename {file, line, column | symbol, new_name}`: returns the edits and applies
+  nothing; the model applies each with `edit`.
+- `diagnostics {file?}`: a file's, or with none those of every running server.
+  Nothing is pushed: no event, and nothing is attached to the result of `write`,
+  `edit` or `bash`. A file the server has not answered for since its last change is
+  listed as `unsettled`.
+
+A query starts the server that covers its file when the policy allows it, and
+nothing else does (`symbols` with a query and `diagnostics` with no file start none).
+A start that is not allowed says so, naming the flag. A Go program that serves the
+set itself passes `command.Options.LanguageAllow` (it sees every start, a query's
+too) or builds a `language.Provider` with its own `AllowStart`.
+
+Results are text, one location a line as `path:line:col: text`, with a first line
+for what the model must know: `not answered: <why>` (and the state, and the pairs
+when none covers the file), `the server may be behind`, `truncated: ...`,
+`unsettled: <files>`. A result is at most 100 KiB. The place statement lists the
+servers. The box does not offer the set yet: it would need the same flag on the
+place's own `serve`, a `language_servers` member in its config, and the server's
+binary in the image.
+
 ## A remote over ssh
 
 `connect.SSH` is a `Dialer` to the standard tools acting in a directory on

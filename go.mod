@@ -3,6 +3,7 @@ module github.com/ChristopherDavenport/workspace-mcp
 go 1.26
 
 require (
+	github.com/ChristopherDavenport/agentecosystem v0.0.1
 	github.com/ChristopherDavenport/agentpolicy v0.0.22
 	github.com/ChristopherDavenport/agentredact/secrets v0.0.8
 	github.com/ChristopherDavenport/agenttool v0.0.41

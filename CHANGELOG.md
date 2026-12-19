@@ -5,6 +5,10 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: language server tools, package `language` and the set `workspace-mcp/language` (machine 3 of agentworkspace's `docs/proposals/behaviours.md`, over agentecosystem v0.0.1's `lsp`): `language_server` (status, start, stop), `definition`, `references`, `hover`, `symbols`, `rename` (returns the edit list and applies nothing), `diagnostics`. Tools only: nothing is pushed. `serve --language-servers=<ecosystems|all>` offers them (default none), and consents to starting those servers; `command.Options.LanguageAllow` is a Go caller's own policy. The place statement lists the servers and says that a language server runs the project's code. `tools.FileClaim`, `tools.Files.CheckFile` and `tools.ExactArgs` let a tool of another package claim a file as read does. The box does not offer them yet.
+
 ## v0.0.11 - 2026-12-18
 
 - Added: the box serves checks (machine 1, verified work, of agentworkspace's `docs/proposals/behaviours.md`). The box config's `checks` names plans the maker runs over a snapshot of the place, and the set `workspace-mcp/check` gives the model `check`, `check_status` and `check_output`. It is offered when the maker is an agentworkspace `PlanRunner` and `TreeNamer` and a check is configured. A check's `refuse_writes` makes the box refuse `write` and `edit` of a path the plan restores; `return` says, for each check, whether the returned tree is the last run's; the place statement lists the checks. The config also takes `check_kept_runs` and `check_clip_bytes`. See the README's "Checks". A refused or cancelled attempt does not erase a check's last run (`last_attempt` is kept apart); a maker error a result cannot show becomes a sentence with a reference, its text going to the server's standard error; only known `RunResult` notes are shown; the write guard joins the place's `workdir` to the location-relative patterns; `Options.KeptRuns` is required when checks are offered.

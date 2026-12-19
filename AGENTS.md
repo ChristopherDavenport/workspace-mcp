@@ -16,7 +16,9 @@ until it is switched to this one.
   `mcpworkspace` and that package's `wire`, which `handshake` imports, and
   its root place types, `Place`, `MergePlace` and `PlaceURI`, with its
   `ecosystem` package and that package's `fetch`, which `place` uses),
-  `agentpolicy`, `openresponses`, `toolbundle` (with `agentskill` and
+  `agentpolicy`, `agentecosystem`'s `lsp` package (the language server client,
+  which `language` serves; it imports the standard library and agentworkspace
+  alone), `openresponses`, `toolbundle` (with `agentskill` and
   `go.yaml.in/yaml/v3`, which it brings, for `bundle`), the MCP Go SDK
   (`github.com/modelcontextprotocol/go-sdk`) and the standard library.
   `agentturn` is required directly, by `internal/bind`'s binding of sets to
@@ -58,6 +60,17 @@ until it is switched to this one.
   a set is built for), `Set` and `Builder`, and `Standard`, the standard
   set (`StandardID`, `StandardVersion`). It imports `tools` only, and
   `tools` never imports it.
+- `language`: the language server tools, machine 3 of agentworkspace's
+  `docs/proposals/behaviours.md`, over agentecosystem's `lsp.Manager`: the set
+  `workspace-mcp/language` (`language_server`, `definition`, `references`,
+  `hover`, `symbols`, `rename`, `diagnostics`). A `Provider` holds one manager
+  for each workspace, shared by every session of a server, made at first use
+  and ended by `Provider.Close`; `pairs` is the one function that decides which
+  pairs there are. Tools only: nothing is pushed, no event and nothing
+  attached to a write's result. Its tools' text is one `path:line:col: text`
+  a line with a first line for what the model must know. `command`'s `serve`
+  offers it with `--language-servers`, and `command.Options.LanguageAllow` is a
+  Go caller's start policy. It imports `tools` and `toolset`.
 - `handshake`: the capability a server offers at initialize and a client
   asks (`Key`, `Version`, `OldKey`, `Offering`, `Asked`, and their
   helpers), and the digest of the servers a workspace declares
