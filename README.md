@@ -533,6 +533,7 @@ offers the tools.
   become ready (its state and its last 2 KiB of output), too many services held. The same sentences
   tell a check run, a restart and a peer's derive. Any other failure is one sentence with a reference,
   and the maker's own words go to the server's log, which may name host paths.
+- The claims of the service tools (`service:status`, `service:logs:<name>`, `service:restart:<name>`, and `place:<id>`) are for the harness's policy and are never shown to the model.
 - The place's network is `internal` (the services and nothing else, no route out), and the
   statement lists the services by name and port.
 
@@ -546,7 +547,7 @@ back, and no event is made when one ends.
 #### A check with services
 
 A check names the services its runs need in its own `services` member (never inside `plan`, which
-is refused with `services`). Each run gets its OWN instances of them, on a network of its own, started
+is refused with `services`). Each run gets its OWN instances of them (fresh for each run, and shared by the commands of that run), on a network of its own, started
 before the run steps and removed after; the commands reach them by name. Without `services` a check
 has none, and the name does not resolve.
 

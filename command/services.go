@@ -23,9 +23,11 @@ import (
 // minutes).
 const maxReadySeconds = 300
 
-// boxServices is the config's services member: the compose file the person wrote, and
+// ServicesConfig is the config's services member, which a program that builds its box in
+// process fills too (box.Options.Services from Reader and Caps, checkout.DockerOptions.Services
+// from Options): the compose file the person wrote, and
 // the bounds of the maker's services. The file is the person's and never the agent's.
-type boxServices struct {
+type ServicesConfig struct {
 	// File is the compose file. An absolute path outside --dir is read from disk as it
 	// is. A relative path, or a path inside --dir, names a file of the person's
 	// repository, read from its committed HEAD at each make in clone mode, and refused
@@ -44,8 +46,8 @@ type boxServices struct {
 	Max int `json:"max,omitempty"`
 }
 
-// check refuses a services member that cannot work.
-func (s *boxServices) check() error {
+// Check refuses a services member that cannot work.
+func (s *ServicesConfig) Check() error {
 	if s == nil {
 		return nil
 	}
@@ -69,9 +71,9 @@ func (s *boxServices) check() error {
 	return nil
 }
 
-// caps are the maker's caps for the services: the defaults, with the config's images and
+// Caps are the maker's caps for the services: the defaults, with the config's images and
 // maximum.
-func (s *boxServices) caps() workspace.ServiceCaps {
+func (s *ServicesConfig) Caps() workspace.ServiceCaps {
 	c := workspace.DefaultServiceCaps()
 	c.Images = append([]string(nil), s.Images...)
 	if s.Max > 0 {
@@ -80,17 +82,17 @@ func (s *boxServices) caps() workspace.ServiceCaps {
 	return c
 }
 
-// options are the maker's service options.
-func (s *boxServices) options() checkout.ServiceOptions {
+// Options are the maker's service options.
+func (s *ServicesConfig) Options() checkout.ServiceOptions {
 	return checkout.ServiceOptions{
-		Caps:        s.caps(),
+		Caps:        s.Caps(),
 		ReadyWithin: time.Duration(s.ReadySeconds) * time.Second,
 		VolumeBytes: s.VolumeBytes,
 	}
 }
 
-// reader is the box's ServiceReader for the file, over dir, the box's location.
-func (s *boxServices) reader(dir string) box.ServiceReader {
+// Reader is the box's ServiceReader for the file, over dir, the box's location.
+func (s *ServicesConfig) Reader(dir string) box.ServiceReader {
 	file := s.File
 	return func(ctx context.Context, mode workspace.MakeMode) ([]workspace.Service, []string, error) {
 		rel, inside := insidePath(dir, file)
@@ -162,11 +164,19 @@ func gitHEADFile(ctx context.Context, dir, rel string) ([]byte, error) {
 	run := func(args ...string) ([]byte, error) {
 		cctx, cancel := context.WithTimeout(ctx, gitTimeout)
 		defer cancel()
-		cmd := exec.CommandContext(cctx, "git", append([]string{"-C", dir, "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null"}, args...)...)
+		// No replace objects (refs/replace could substitute the blob), no lazy fetch from a
+		// promisor remote, no protocol at all, no prompt, no lock, none of the person's
+		// configuration and no hook.
+		cmd := exec.CommandContext(cctx, "git", append([]string{
+			"--no-replace-objects", "-C", dir,
+			"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null",
+			"-c", "protocol.allow=never",
+		}, args...)...)
 		cmd.Env = []string{
 			"PATH=" + os.Getenv("PATH"), "HOME=" + home, "LC_ALL=C",
 			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 			"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_ATTR_NOSYSTEM=1",
+			"GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1",
 		}
 		var out bytes.Buffer
 		cmd.Stdout = &limitWriter{w: &out, n: compose.MaxInputBytes + 1<<10}

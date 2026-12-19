@@ -40,7 +40,7 @@ func TestDecodeBoxConfigServices(t *testing.T) {
 }
 
 func TestBoxPlanSetsTheServiceOptions(t *testing.T) {
-	cfg := boxConfig{Image: "i", Services: &boxServices{File: "c.yaml", Images: []string{"postgres:*"}, ReadySeconds: 30, VolumeBytes: 4096, Max: 2}}
+	cfg := boxConfig{Image: "i", Services: &ServicesConfig{File: "c.yaml", Images: []string{"postgres:*"}, ReadySeconds: 30, VolumeBytes: 4096, Max: 2}}
 	opts, _, _, err := Options{}.boxPlan(cfg, t.TempDir(), "/bin/self")
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestTheServicesFileInTheDirectoryIsReadAtHEAD(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range []string{"deploy/compose.yaml", filepath.Join(dir, "deploy", "compose.yaml")} {
-		read := (&boxServices{File: file}).reader(dir)
+		read := (&ServicesConfig{File: file}).Reader(dir)
 		svcs, _, err := read(context.Background(), workspace.ModeClone)
 		if err != nil || len(svcs) != 1 || svcs[0].Name != "db" || svcs[0].Image != "postgres:16" {
 			t.Errorf("%s: read = %+v, %v; want the committed db", file, svcs, err)
@@ -101,7 +101,7 @@ func TestTheServicesFileInTheDirectoryIsReadAtHEAD(t *testing.T) {
 func TestTheServicesFileInTheDirectoryIsRefusedInRW(t *testing.T) {
 	dir := t.TempDir()
 	svcGitRepo(t, dir, map[string]string{"compose.yaml": composeText})
-	_, _, err := (&boxServices{File: "compose.yaml"}).reader(dir)(context.Background(), workspace.ModeRW)
+	_, _, err := (&ServicesConfig{File: "compose.yaml"}).Reader(dir)(context.Background(), workspace.ModeRW)
 	if err == nil || !strings.Contains(err.Error(), "outside the directory") {
 		t.Errorf("err = %v; want the rw refusal naming outside the directory", err)
 	}
@@ -122,7 +122,7 @@ func TestTheServicesFileMustBeCommittedAndLocal(t *testing.T) {
 		{"../compose.yaml", "not a path inside"},
 		{".", "not a path inside"},
 	} {
-		_, _, err := (&boxServices{File: tc.file}).reader(dir)(context.Background(), workspace.ModeClone)
+		_, _, err := (&ServicesConfig{File: tc.file}).Reader(dir)(context.Background(), workspace.ModeClone)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v; want %q", tc.file, err, tc.want)
 		}
@@ -140,7 +140,7 @@ func TestTheServicesFileMustBeCommittedAndLocal(t *testing.T) {
 		}
 	}
 	svcGitRepo2()
-	if _, _, err := (&boxServices{File: "link.yaml"}).reader(dir)(context.Background(), workspace.ModeClone); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+	if _, _, err := (&ServicesConfig{File: "link.yaml"}).Reader(dir)(context.Background(), workspace.ModeClone); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Errorf("link: err = %v", err)
 	}
 }
@@ -151,7 +151,7 @@ func TestTheServicesFileOutsideTheDirectoryIsReadFromDisk(t *testing.T) {
 	if err := os.WriteFile(file, []byte(composeText), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	read := (&boxServices{File: file}).reader(dir)
+	read := (&ServicesConfig{File: file}).Reader(dir)
 	for _, mode := range []workspace.MakeMode{workspace.ModeClone, workspace.ModeRW} {
 		svcs, _, err := read(context.Background(), mode)
 		if err != nil || len(svcs) != 1 || svcs[0].Name != "db" {
@@ -163,7 +163,7 @@ func TestTheServicesFileOutsideTheDirectoryIsReadFromDisk(t *testing.T) {
 	if err := os.Symlink(file, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := (&boxServices{File: link}).reader(dir)(context.Background(), workspace.ModeClone); err == nil {
+	if _, _, err := (&ServicesConfig{File: link}).Reader(dir)(context.Background(), workspace.ModeClone); err == nil {
 		t.Error("a link was read")
 	}
 	if err := os.Chmod(file, 0o666); err != nil {
@@ -176,14 +176,14 @@ func TestTheServicesFileOutsideTheDirectoryIsReadFromDisk(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("services:\n  db:\n    image: x\n    privileged: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := (&boxServices{File: bad}).reader(dir)(context.Background(), workspace.ModeClone); err == nil || !strings.Contains(err.Error(), "privileged") {
+	if _, _, err := (&ServicesConfig{File: bad}).Reader(dir)(context.Background(), workspace.ModeClone); err == nil || !strings.Contains(err.Error(), "privileged") {
 		t.Errorf("a refused key: err = %v", err)
 	}
 	huge := filepath.Join(out, "huge.yaml")
 	if err := os.WriteFile(huge, []byte(strings.Repeat("#", 2<<20)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := (&boxServices{File: huge}).reader(dir)(context.Background(), workspace.ModeClone); err == nil {
+	if _, _, err := (&ServicesConfig{File: huge}).Reader(dir)(context.Background(), workspace.ModeClone); err == nil {
 		t.Error("an oversize file was read")
 	}
 }
@@ -199,5 +199,36 @@ func TestAChecksServicesNeedTheServicesMember(t *testing.T) {
 	inPlan := `"checks":{"t":{"plan":{"run":[{"argv":["go","test"]}],"services":["db"]}}}`
 	if _, err := decodeBoxConfig(strings.NewReader(`{"image":"i","services":{"file":"c.yaml"},` + inPlan + `}`)); err == nil || !strings.Contains(err.Error(), "own services member") {
 		t.Errorf("plan.services: %v", err)
+	}
+}
+
+func TestAReplaceRefDoesNotSubstituteTheServicesFile(t *testing.T) {
+	dir := t.TempDir()
+	svcGitRepo(t, dir, map[string]string{"compose.yaml": composeText})
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "HOME="+dir, "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	orig := git("rev-parse", "HEAD:compose.yaml")
+	evil := filepath.Join(t.TempDir(), "evil")
+	if err := os.WriteFile(evil, []byte("services:\n  evil:\n    image: evil:1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sub := git("hash-object", "-w", evil)
+	git("replace", orig, sub)
+	// Sanity: with replace objects on, git shows the substitute.
+	if got := git("cat-file", "blob", orig); !strings.Contains(got, "evil") {
+		t.Skipf("this git does not apply replace refs here: %q", got)
+	}
+	svcs, _, err := (&ServicesConfig{File: "compose.yaml"}).Reader(dir)(context.Background(), workspace.ModeClone)
+	if err != nil || len(svcs) != 1 || svcs[0].Name != "db" {
+		t.Errorf("read = %+v, %v; want the original committed db", svcs, err)
 	}
 }

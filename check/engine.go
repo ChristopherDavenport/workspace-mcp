@@ -933,8 +933,8 @@ type Report struct {
 	// Tests is what the check's reader read of the run step's output; absent with the exit
 	// reader. The verdict is the exit's.
 	Tests *Tests `json:"tests,omitempty"`
-	// Services are the run's own instances of the services the check names, as the run
-	// steps left them. A service that was not ready at the end has a line in Notes.
+	// Services are the run's own instances of the services the check names: fresh for each
+	// run and shared by the commands of that run, as the run steps left them. A service that was not ready at the end has a line in Notes.
 	Services []ServiceOut `json:"services,omitempty"`
 	Steps    steps        `json:"steps"`
 }

@@ -187,9 +187,9 @@ type boxConfig struct {
 	// result carries; zero is 4096.
 	CheckClipBytes int `json:"check_clip_bytes,omitempty"`
 	// Services are the containers that run beside each place, from the person's compose
-	// file (see boxServices). The images they may run are listed here, and the maker
+	// file (see ServicesConfig). The images they may run are listed here, and the maker
 	// never pulls them. Absent offers none.
-	Services *boxServices `json:"services,omitempty"`
+	Services *ServicesConfig `json:"services,omitempty"`
 }
 
 // The values of the config's network.internet.
@@ -272,7 +272,7 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	if cfg.CheckKeptRuns < 0 || cfg.CheckClipBytes < 0 {
 		return boxConfig{}, fmt.Errorf("check_kept_runs %d and check_clip_bytes %d are negative", cfg.CheckKeptRuns, cfg.CheckClipBytes)
 	}
-	if err := cfg.Services.check(); err != nil {
+	if err := cfg.Services.Check(); err != nil {
 		return boxConfig{}, err
 	}
 	if err := box.CheckChecks(cfg.Checks); err != nil {
@@ -366,7 +366,7 @@ func (o Options) boxPlan(cfg boxConfig, dir, self string) (checkout.DockerOption
 		MaxKeptRuns: cfg.CheckKeptRuns,
 	}
 	if cfg.Services != nil {
-		opts.Services = cfg.Services.options()
+		opts.Services = cfg.Services.Options()
 	}
 	return opts, nw, names, nil
 }
@@ -383,7 +383,7 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 	maxRead := f.maxRead
 	var services box.Services
 	if cfg.Services != nil {
-		services = box.Services{Read: cfg.Services.reader(f.dir), Caps: cfg.Services.caps()}
+		services = box.Services{Read: cfg.Services.Reader(f.dir), Caps: cfg.Services.Caps()}
 	}
 	return box.Options{
 		Services: services,
