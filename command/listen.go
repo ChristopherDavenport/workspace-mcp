@@ -3,7 +3,6 @@ package command
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"flag"
@@ -12,13 +11,11 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -27,19 +24,7 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/box"
 )
 
-// The words of the listener's refusals: fixed, so that none says more than it must.
-const (
-	redeemHeader      = "X-Workspace-Redeem"
-	sessionHeader     = "Mcp-Session-Id"
-	tooManySessions   = "this server holds as many connections as it may"
-	tooManySecrets    = "too many wrong secrets: try again later"
-	secretRefused     = "this secret opens nothing"
-	redeemFailed      = "the derived place could not be opened"
-	closingServer     = "the server is closing"
-	maxRequestBytes   = 16 << 20
-	socketPathMax     = 100
-	failuresPerMinute = 16
-)
+const socketPathMax = 100
 
 // listenFlags are the box command's flags that make it serve over HTTP.
 type listenFlags struct {
@@ -137,7 +122,6 @@ func parseListen(s string) (listenAddr, error) {
 type listener struct {
 	ln       net.Listener
 	srv      *http.Server
-	h        *connHandler
 	info     box.ConnectInfo
 	sockPath string
 	served   chan struct{}
@@ -183,8 +167,7 @@ func startListener(bs *BoxServer, lf listenFlags, dir string, stderr io.Writer) 
 	if lf.tokenFile != "" {
 		l.info.TokenFile = lf.tokenFile
 	}
-	l.h = newConnHandler(bs.Server, token, a.unix, lf.idle, lf.maxSessions)
-	l.srv = &http.Server{Handler: l.h, ReadHeaderTimeout: 30 * time.Second}
+	l.srv = &http.Server{Handler: bs.Server.HTTPHandler(box.HTTPOptions{Token: token, Unix: a.unix, Idle: lf.idle, Max: lf.maxSessions}), ReadHeaderTimeout: 30 * time.Second}
 	go func() {
 		defer close(l.served)
 		_ = l.srv.Serve(l.ln)
@@ -315,161 +298,6 @@ func listenUnix(path string) (net.Listener, error) {
 		return nil, err
 	}
 	return ln, nil
-}
-
-// connHandler serves the box server's sessions over streamable HTTP: one box
-// session for each MCP session, ended with it.
-type connHandler struct {
-	srv   *box.Server
-	token string
-	unix  bool
-	max   int
-	next  *sdk.StreamableHTTPHandler
-	probe *sdk.Server
-	now   func() time.Time
-
-	mu      sync.Mutex
-	live    int
-	fails   []time.Time // the wrong secrets of the last minute
-	blocked time.Time   // wrong secrets are answered 429 until then
-}
-
-type connKey struct{}
-
-func newConnHandler(srv *box.Server, token string, unix bool, idle time.Duration, max int) *connHandler {
-	h := &connHandler{srv: srv, token: token, unix: unix, max: max, now: time.Now, probe: sdk.NewServer(&sdk.Implementation{Name: "box"}, nil)}
-	h.next = sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
-		if c, ok := r.Context().Value(connKey{}).(*box.Conn); ok {
-			return c.MCP()
-		}
-		// A request of a session that started already: the SDK serves it on the
-		// server it started on, and reads only the protocol versions of this one.
-		return h.probe
-	}, &sdk.StreamableHTTPOptions{SessionTimeout: idle, MaxRequestBodyBytes: maxRequestBytes})
-	return h
-}
-
-func (h *connHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if h.token != "" {
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(h.token)) != 1 {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-	}
-	if !h.unix && !loopbackHost(r.Host) {
-		http.Error(w, "forbidden host", http.StatusForbidden)
-		return
-	}
-	if r.Header.Get("Origin") != "" {
-		http.Error(w, "cross-origin requests are refused", http.StatusForbidden)
-		return
-	}
-	if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "none" && s != "same-origin" {
-		http.Error(w, "cross-site requests are refused", http.StatusForbidden)
-		return
-	}
-	if r.Method != http.MethodPost || r.Header.Get(sessionHeader) != "" {
-		r.Header.Del(redeemHeader)
-		h.next.ServeHTTP(w, r)
-		return
-	}
-	h.start(w, r)
-}
-
-// start is a POST that names no session: the one that may initialize one.
-func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
-	secret := r.Header.Get(redeemHeader)
-	r.Header.Del(redeemHeader)
-	if secret != "" && h.blockedNow() {
-		w.Header().Set("Retry-After", "60")
-		http.Error(w, tooManySecrets, http.StatusTooManyRequests)
-		return
-	}
-	if !h.reserve() {
-		http.Error(w, tooManySessions, http.StatusServiceUnavailable)
-		return
-	}
-	conn, err := h.srv.NewConn()
-	if err != nil {
-		h.release()
-		http.Error(w, closingServer, http.StatusServiceUnavailable)
-		return
-	}
-	go func() {
-		<-conn.Ended()
-		h.release()
-	}()
-	if secret != "" {
-		if err := conn.Redeem(r.Context(), secret); err != nil {
-			conn.Release()
-			if errors.Is(err, box.ErrSecret) {
-				h.failed()
-				http.Error(w, secretRefused, http.StatusForbidden)
-				return
-			}
-			http.Error(w, redeemFailed, http.StatusBadGateway)
-			return
-		}
-	}
-	h.next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), connKey{}, conn)))
-	_ = conn.Attach()
-}
-
-func (h *connHandler) reserve() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.live >= h.max {
-		return false
-	}
-	h.live++
-	return true
-}
-
-func (h *connHandler) release() {
-	h.mu.Lock()
-	h.live--
-	h.mu.Unlock()
-}
-
-// failed counts a wrong secret: past failuresPerMinute in a minute, secrets are
-// answered 429 for a minute.
-func (h *connHandler) failed() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	now := h.now()
-	keep := h.fails[:0]
-	for _, t := range h.fails {
-		if now.Sub(t) < time.Minute {
-			keep = append(keep, t)
-		}
-	}
-	h.fails = append(keep, now)
-	if len(h.fails) >= failuresPerMinute {
-		h.blocked = now.Add(time.Minute)
-		h.fails = nil
-	}
-}
-
-func (h *connHandler) blockedNow() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.now().Before(h.blocked)
-}
-
-// loopbackHost says whether the Host header names this machine by a loopback
-// name: localhost, or a loopback address.
-func loopbackHost(host string) bool {
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	host = strings.Trim(strings.ToLower(host), "[]")
-	if host == "localhost" {
-		return true
-	}
-	ip, err := netip.ParseAddr(host)
-	return err == nil && ip.IsLoopback()
 }
 
 // stdioServed says whether the box serves standard input too: not when --no-stdio,
