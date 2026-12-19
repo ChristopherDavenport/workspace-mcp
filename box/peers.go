@@ -285,6 +285,9 @@ type DeriveResult struct {
 	Tree []workspace.RepoTree `json:"tree,omitempty"`
 	// OfferedFor is how long the place waits to be opened.
 	OfferedFor string `json:"offered_for"`
+	// Connect says where a peer's harness connects, when the server listens (SetConnect).
+	// Never the token.
+	Connect *ConnectInfo `json:"connect,omitempty"`
 }
 
 type deriveArgs struct {
@@ -435,7 +438,7 @@ func (s *session) derive(ctx context.Context) (agenttool.Result, error) {
 		c.timer = time.AfterFunc(s.srv.o.Peers.age(), func() { s.srv.expireChild(c) })
 	}
 	reg.mu.Unlock()
-	return done(DeriveResult{Handle: handle, Secret: secret, Tree: tree, OfferedFor: s.srv.o.Peers.age().String()}, nil)
+	return done(DeriveResult{Handle: handle, Secret: secret, Tree: tree, OfferedFor: s.srv.o.Peers.age().String(), Connect: s.srv.connectInfo()}, nil)
 }
 
 // deriveErr is a derive's error in the model's and the harness's terms.
@@ -470,6 +473,9 @@ type DropResult struct {
 
 // drop ends the derived place with the handle.
 func (s *session) drop(ctx context.Context, handle string) (agenttool.Result, error) {
+	if s.connPlace {
+		return failed(errConnPlace, nil)
+	}
 	pm, err := s.peerMaker()
 	if err != nil {
 		return failed(err, nil)

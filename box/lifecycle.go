@@ -168,6 +168,9 @@ func (s *session) sweepTool() agenttool.Tool {
 	return tool(toolSweep,
 		"Find the places left behind and recover or remove them, and report what was done with each. It works before a make.",
 		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
+			if s.connPlace {
+				return failed(errConnPlace, nil)
+			}
 			sw, err := s.srv.o.Maker.Sweep(ctx)
 			if err != nil {
 				return failed(err, partialOf(sw))

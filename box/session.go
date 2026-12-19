@@ -71,6 +71,7 @@ type session struct {
 	issued        map[string]string // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
 	child         *child            // the derived place this session opened, when it did
 	goneErr       error             // why every tool is refused: the place is over (dropped, or its parent ended)
+	connPlace     bool              // the connection was opened for a derived place (Conn.Redeem): make, drop and sweep are refused
 }
 
 // newSession is a session with no place.
@@ -97,6 +98,9 @@ func (s *Server) newSession() (*session, error) {
 // the place is made abandons it, except a found persistent place, which is only
 // let go.
 func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, error) {
+	if s.connPlace {
+		return failed(errConnPlace, nil)
+	}
 	if err := s.srv.beginMake(); err != nil {
 		return failed(err, nil)
 	}

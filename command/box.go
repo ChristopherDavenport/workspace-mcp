@@ -490,6 +490,8 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	maxRead := fs.Int64("max-read", 0, "the most bytes of a file that read scans, edit rewrites and bash's analyzer reads in a place (0 is the tools' default)")
 	allowRW := fs.Bool("allow-rw", false, "let a session's make choose mode rw, which the maker may refuse")
 	allowPersistent := fs.Bool("allow-persistent", false, "let a session's make choose a persistent place")
+	var lf listenFlags
+	lf.register(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -511,6 +513,10 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	}
 	if *config == "" {
 		fmt.Fprintf(stderr, "%s: --config is required: the place's image is named there\n", name)
+		return 2
+	}
+	if err := lf.check(abs); err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 2
 	}
 	bs, err := o.NewBoxServer(ctx, BoxServerOptions{
@@ -539,6 +545,14 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		stopSweep()
 		<-swept
 	}()
+	if lf.addr != "" {
+		ln, err := startListener(bs, lf, abs, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
+			return 1
+		}
+		return serveListening(ctx, bs, ln, lf, std, name)
+	}
 	// The same framing as sdk.StdioTransport, over the streams given, as serve
 	// uses. Its writer is not closed with the connection.
 	input := &endingReader{r: std.In, ended: make(chan struct{})}

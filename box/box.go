@@ -174,12 +174,13 @@ type Server struct {
 	// checks are the validated checks; nil when none is offered.
 	checks *checks
 
-	mu     sync.Mutex
-	closed bool
-	holds  map[string]*session         // the session holding each persistent location
-	served map[*sdk.ServerSession]bool // the sessions served and not yet ended
-	ends   sync.WaitGroup              // the sessions' ends and the makes in flight, not yet settled
-	errs   []error                     // the errors of settling the sessions' places
+	mu      sync.Mutex
+	connect *ConnectInfo // where the server listens, told by derive; nil when it does not
+	closed  bool
+	holds   map[string]*session         // the session holding each persistent location
+	served  map[*sdk.ServerSession]bool // the sessions served and not yet ended
+	ends    sync.WaitGroup              // the sessions' ends and the makes in flight, not yet settled
+	errs    []error                     // the errors of settling the sessions' places
 }
 
 // NewServer checks o and builds the relay of its sets once. The sets are
@@ -232,9 +233,37 @@ func NewServer(o Options) (*Server, error) {
 // session's place stands. The session's place is settled when the session
 // ends. Server.Close waits for that.
 func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSession, error) {
-	sess, err := s.newSession()
+	sess, srv, err := s.offering()
 	if err != nil {
 		return nil, err
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		srv.Close()
+		return nil, errClosed
+	}
+	s.ends.Add(1)
+	s.mu.Unlock()
+	ss, err := srv.Connect(ctx, t, nil)
+	if err != nil {
+		srv.Close()
+		s.ends.Done()
+		return nil, err
+	}
+	if !s.serve(ss, sess, srv) {
+		return nil, errClosed
+	}
+	return ss, nil
+}
+
+// offering is a new session and the offering that serves it: the lifecycle
+// tools, fetch, the relayed tools and the place statement, as the session's
+// place stands.
+func (s *Server) offering() (*session, *offer.Server, error) {
+	sess, err := s.newSession()
+	if err != nil {
+		return nil, nil, err
 	}
 	first := []toolset.Builder{sess.lifecycle(), sess.fetchSet()}
 	if s.checks != nil {
@@ -266,22 +295,16 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 	}
 	srv, err := offer.NewServer(o, toolset.Env{Workspace: ws}, sets...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		srv.Close()
-		return nil, errClosed
-	}
-	s.ends.Add(1)
-	s.mu.Unlock()
-	ss, err := srv.Connect(ctx, t, nil)
-	if err != nil {
-		srv.Close()
-		s.ends.Done()
-		return nil, err
-	}
+	return sess, srv, nil
+}
+
+// serve takes the connected session ss, whose end was counted in s.ends
+// already: it is served until it ends, and then its place is settled, and the
+// count is released. It says false when Close began meanwhile (the session is
+// closed and the count released; nothing was made).
+func (s *Server) serve(ss *sdk.ServerSession, sess *session, srv *offer.Server) bool {
 	s.mu.Lock()
 	if s.closed {
 		// Close began while the session connected, so Close did not see it.
@@ -289,7 +312,7 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 		_ = ss.Close()
 		srv.Close()
 		s.ends.Done()
-		return nil, errClosed
+		return false
 	}
 	s.served[ss] = true
 	s.mu.Unlock()
@@ -302,7 +325,7 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 		endErr := sess.end()
 		s.record(errors.Join(endErr, srv.Close()))
 	}()
-	return ss, nil
+	return true
 }
 
 // Close refuses further sessions and makes, closes the sessions it serves,
