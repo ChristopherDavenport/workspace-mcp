@@ -19,6 +19,9 @@ agentworkspace's place maker makes over a directory. The server offers:
   where it acts.
 - **Tools for an agent with no network** (set `workspace-mcp/fetch`,
   version 1): `fetch`, the maker's fetch for the session's place.
+- **Language servers** (set `workspace-mcp/language`, when the config names
+  them): relayed from the place like the standard set; the place's program runs
+  the servers inside the place, and the config is the consent.
 - **Context**: the place statement as the resource `workspace:///place`,
   and the process methods and files resource of the place, relayed. A skill
   (`workspace-mcp box export-skill`) tells a client with no harness support

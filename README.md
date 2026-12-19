@@ -168,6 +168,8 @@ The config is one JSON object, and an unknown field is refused:
 | `network.allow` | the hosts an `allow` network reaches, as the proxy's allow list takes them: a host, `*.domain`, or `*`, each with an optional `:port`; required with `allow`, refused with any other `internet` |
 | `servers` | the box's units, the MCP servers a client may start beside the place (see [Units](#units)) |
 | `checks` | the named checks the model may run over a snapshot of its place (see [Checks](#checks)) |
+| `language_servers` | the ecosystems whose language servers a session may start in its place, or `["all"]` (see [Language servers in a box](#language-servers-in-a-box)); none offers no language tools |
+| `language_servers_max` | the most language servers running at once in a place; zero is the library's default |
 | `check_kept_runs` | how many runs' output the maker keeps for each place; zero is the maker's default (8). The box reads the number back from the maker, which the result reports and `check_output` expires by |
 | `check_clip_bytes` | how much of the end of a command's output a check's result carries; zero is 4096 |
 
@@ -177,7 +179,8 @@ A place's ecosystems are the shipped ones, and those the `--dir` project is
 fetch proxy, which is always set, whatever `network.internet` says. The
 config names no ecosystem.
 
-A session serves three tool sets, and a fourth when checks are configured.
+A session serves three tool sets, a fourth when checks are configured, and the
+language set (`workspace-mcp/language`) when language servers are.
 `workspace-mcp/place` holds `make`,
 `return`, `abandon`, `status`, `discards` and `sweep`. `workspace-mcp/fetch`
 holds `fetch`. `workspace-mcp/check` holds `check`, `check_status` and
@@ -291,6 +294,24 @@ definitions are the place's own; the refusal is made at call time.
 and `returned_tree_is_run` (the tree the return carried against the last run's,
 no new snapshot), and any `unnamed` heads the return carried, "carried, not
 covered by the check". The place statement lists the checks in its notes.
+
+### Language servers in a box
+
+`language_servers` in the config offers the set `workspace-mcp/language` (see
+[Language servers](#language-servers)) from the place. The config is the server's
+own, which the model cannot write, so naming an ecosystem there is the consent to
+start its server, as `--language-servers` is for `serve`. The place's own program
+(this binary) runs with the same flags, so the one code path of `serve` runs the
+servers inside the place, over the place's files and with their standard input and
+output inside the container, and the box relays the set like the standard one, its
+definitions held to the place's. The start policy is that program's own: a program
+built on this one (dax) puts its `AllowStart` in its options, which the place's copy
+of it holds too. A place's program that does not serve the set (an older one) does not
+fail the make: the place statement says the language servers are not offered, and a
+call of a language tool says it is not available there. The box installs no server:
+if the image has no `gopls`, the start fails and `language_server status` says why.
+`return`, `abandon` and the session's end close the place's program, which ends its
+servers, and the maker stops what is left; a resumed place starts with every server off.
 
 ### Units
 

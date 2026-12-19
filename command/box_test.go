@@ -522,3 +522,42 @@ func TestServeObservedStatementIsRead(t *testing.T) {
 		t.Errorf("no ecosystem in the statement for a go.mod: %+v", p)
 	}
 }
+
+// TestBoxConfigLanguageServers: the config's language servers are checked and
+// resolved, reach the box's options, and are passed to the place's own program,
+// which runs them in the place.
+func TestBoxConfigLanguageServers(t *testing.T) {
+	cfg, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","language_servers":["rust","go","go"],"language_servers_max":2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.LanguageServers, []string{"go", "rust"}) || cfg.LanguageServersMax != 2 {
+		t.Errorf("language servers %v, max %d", cfg.LanguageServers, cfg.LanguageServersMax)
+	}
+	all, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","language_servers":["all"]}`))
+	if err != nil || len(all.LanguageServers) < 4 {
+		t.Errorf("all: %v, %v", all.LanguageServers, err)
+	}
+	for _, body := range []string{
+		`{"image":"i","language_servers":["cobol"]}`,
+		`{"image":"i","language_servers":["go"],"language_servers_max":-1}`,
+	} {
+		if _, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", body)); err == nil {
+			t.Errorf("%s was accepted", body)
+		}
+	}
+	o := Options{}.boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t))
+	if !slices.Equal(o.Language.Servers, []string{"go", "rust"}) || o.Language.Max != 2 {
+		t.Errorf("box language options %+v", o.Language)
+	}
+	argv := o.Offer(workspace.Made{Descriptor: workspace.Descriptor{Root: "/work/repo"}})
+	line := strings.Join(argv, " ")
+	if !strings.Contains(line, "serve --dir /work/repo") || !strings.Contains(line, "--language-servers go,rust --language-servers-max 2") {
+		t.Errorf("the place's program is run as %q", line)
+	}
+	// With none configured the place's program is not told of language servers.
+	plain := Options{}.boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t))
+	if l := strings.Join(plain.Offer(workspace.Made{Descriptor: workspace.Descriptor{Root: "/work/repo"}}), " "); strings.Contains(l, "language") || len(plain.Language.Servers) != 0 {
+		t.Errorf("without language servers: %q, %+v", l, plain.Language)
+	}
+}

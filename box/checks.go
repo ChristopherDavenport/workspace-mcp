@@ -30,6 +30,7 @@ import (
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/language"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
@@ -963,6 +964,9 @@ func (s *Server) restoredBy(p string) string {
 // text). Without a PinReader every path a pattern names is refused, and says
 // that a new file is kept.
 func (s *session) guardWrite(ctx context.Context, tool string, args []byte) error {
+	if err := s.guardLanguage(tool); err != nil {
+		return err
+	}
 	if s.srv.checks == nil || (tool != "write" && tool != "edit") {
 		return nil
 	}
@@ -1102,4 +1106,16 @@ func (s *session) shapeEnd(name string, res workspace.Returned, err error) (agen
 		return agenttool.Result{}, merr
 	}
 	return agenttool.Text(string(out)), nil
+}
+
+// guardLanguage refuses a call of a language tool in a place whose program does
+// not serve them: the listing of a box says they exist, the place cannot answer.
+func (s *session) guardLanguage(tool string) error {
+	s.mu.Lock()
+	missing := s.languageMissing
+	s.mu.Unlock()
+	if missing && slices.Contains(language.ToolNames(), tool) {
+		return fmt.Errorf("the language tools are not available in this place: its program is older than the box and does not serve them")
+	}
+	return nil
 }

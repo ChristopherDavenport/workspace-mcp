@@ -120,6 +120,10 @@ until it is switched to this one.
   write guard matches with agentworkspace's `RestorePattern` and asks an
   optional `PinReader` which files the person has. No result may hold a host path: a run's output files are
   read through an `os.Root` on its directory, never following a link.
+  The box relays `workspace-mcp/language` from the place when `Options.Language`
+  names servers: the place's own program runs them (`serve --language-servers`),
+  and a place whose program lacks the set is tolerated by `sameListing`, with the
+  language tools refused by name (`guardLanguage`).
 - `unit`: MCP servers in containers of their own (a box's units): a `Set` of
   `Unit`s over `container.Starter`, offered with `workspace.Offer` and
   agentredact's `secrets` filter, with each unit's place statement and the

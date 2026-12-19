@@ -37,6 +37,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/box"
+	lang "github.com/ChristopherDavenport/workspace-mcp/language"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 	"github.com/ChristopherDavenport/workspace-mcp/unit"
@@ -163,6 +164,15 @@ type boxConfig struct {
 	// Checks are the named checks the model may run (package box's Check): the
 	// server's own plans, never read from the place.
 	Checks map[string]box.Check `json:"checks,omitempty"`
+	// LanguageServers are the ecosystems whose language servers a session may
+	// start in its place, as language.Resolve takes them (names, or "all"); none
+	// offers no language tools. The file is the server's own, which the model
+	// cannot write, so naming an ecosystem here is the consent to start its server
+	// (as serve's --language-servers is).
+	LanguageServers []string `json:"language_servers,omitempty"`
+	// LanguageServersMax is the most language servers running at once in a place; 0
+	// is the library's default.
+	LanguageServersMax int `json:"language_servers_max,omitempty"`
 	// CheckKeptRuns is how many runs' output the maker keeps for each place
 	// (checkout's MaxKeptRuns); zero is checkout's default. The box reads the
 	// maker's own number back (KeptRuns), so there is one.
@@ -232,6 +242,16 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	}
 	if err := checkServers(cfg.Servers); err != nil {
 		return boxConfig{}, err
+	}
+	if cfg.LanguageServersMax < 0 {
+		return boxConfig{}, fmt.Errorf("language_servers_max %d is negative", cfg.LanguageServersMax)
+	}
+	if len(cfg.LanguageServers) > 0 {
+		names, err := lang.Resolve(cfg.LanguageServers)
+		if err != nil {
+			return boxConfig{}, fmt.Errorf("language_servers: %w", err)
+		}
+		cfg.LanguageServers = names
 	}
 	if cfg.CheckKeptRuns < 0 || cfg.CheckClipBytes < 0 {
 		return boxConfig{}, fmt.Errorf("check_kept_runs %d and check_clip_bytes %d are negative", cfg.CheckKeptRuns, cfg.CheckClipBytes)
@@ -360,10 +380,19 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 			if maxRead > 0 {
 				argv = append(argv, "--max-read", strconv.FormatInt(maxRead, 10))
 			}
+			// The place's own program runs the language servers, in the place; its
+			// own options hold the start policy.
+			if len(cfg.LanguageServers) > 0 {
+				argv = append(argv, "--language-servers", strings.Join(cfg.LanguageServers, ","))
+				if cfg.LanguageServersMax > 0 {
+					argv = append(argv, "--language-servers-max", strconv.Itoa(cfg.LanguageServersMax))
+				}
+			}
 			return argv
 		},
 		Sets:         sets,
 		MaxReadBytes: maxRead,
+		Language:     box.Language{Servers: cfg.LanguageServers, Max: cfg.LanguageServersMax},
 		Checks:       cfg.Checks,
 		KeptRuns:     m.KeptRuns(),
 		ClipBytes:    cfg.CheckClipBytes,
@@ -522,6 +551,18 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
+	}
+	// The language set is relayed from the place like the standard one: the box
+	// builds it here to know its definitions, and the place's program serves it.
+	// Nothing in this process asks a server anything.
+	if len(cfg.LanguageServers) > 0 {
+		prov, err := lang.New(lang.Options{Enabled: cfg.LanguageServers, MaxRunning: cfg.LanguageServersMax, AllowStart: o.AllowStart})
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
+			return 2
+		}
+		defer prov.Close()
+		sets = append(sets, prov.Builder())
 	}
 	opts := o.boxOptions(cfg, boxFlags{dir: abs, maxRead: *maxRead, allowRW: *allowRW, allowPersistent: *allowPersistent}, m, nw, names, sets)
 	if err := checkRequest(opts.Request); err != nil {

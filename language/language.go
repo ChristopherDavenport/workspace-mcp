@@ -468,3 +468,9 @@ func (p *Provider) maxBytes() int {
 	}
 	return MaxResultBytes
 }
+
+// ToolNames are the names of the tools of the set, which a relay that cannot
+// serve them refuses by name.
+func ToolNames() []string {
+	return []string{toolServer, toolDefinition, toolReferences, toolHover, toolSymbols, toolRename, toolDiagnostics}
+}

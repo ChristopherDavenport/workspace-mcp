@@ -1,0 +1,140 @@
+package box
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ChristopherDavenport/workspace-mcp/connect"
+	"github.com/ChristopherDavenport/workspace-mcp/language"
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
+	"github.com/ChristopherDavenport/workspace-mcp/tools"
+	"github.com/ChristopherDavenport/workspace-mcp/toolset"
+)
+
+// languageMaker is a fake maker whose place's offering serves the standard set
+// and, when withLanguage, the language set over the place's directory.
+func languageMaker(t *testing.T, withLanguage bool) (*fakeMaker, Options) {
+	t.Helper()
+	dir, ws := localDir(t)
+	sets := []toolset.Builder{toolset.Standard()}
+	if withLanguage {
+		prov, err := language.New(language.Options{Enabled: []string{"go"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { prov.Close() })
+		sets = append(sets, prov.Builder())
+	}
+	inner, err := offer.NewServer(offer.ServeOptions{Name: "place", Version: "test", Processes: true},
+		toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, sets...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { inner.Close() })
+	m := &fakeMaker{dir: dir, inner: inner}
+	o := testOptions(m)
+	// The box relays what the place is configured to serve.
+	prov, err := language.New(language.Options{Enabled: []string{"go"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { prov.Close() })
+	o.Sets = []toolset.Builder{toolset.Standard(), prov.Builder()}
+	o.Language = Language{Servers: []string{"go"}}
+	return m, o
+}
+
+func TestTheLanguageSetIsRelayedFromThePlaceWithParity(t *testing.T) {
+	m, o := languageMaker(t, true)
+	r := client(t, newBox(t, o))
+	var ids []string
+	for _, s := range r.Sets() {
+		ids = append(ids, s.ID)
+	}
+	if got := strings.Join(ids, " "); !strings.Contains(got, language.ID) {
+		t.Fatalf("the box lists the sets %s; want the language set among them", got)
+	}
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatalf("make: %v", err)
+	}
+	text, isErr := callText(t, r, "language_server", `{"action":"status"}`)
+	if isErr || !strings.Contains(text, "no language server is configured") {
+		t.Errorf("language_server status through the box: %q, %v", text, isErr)
+	}
+	// A place's statement says what a server does.
+	p, err := r.Place(bounded(t))
+	if err != nil || p == nil {
+		t.Fatalf("place: %+v, %v", p, err)
+	}
+	_ = m
+}
+
+func TestAPlaceWhoseProgramServesNoLanguageToolsDoesNotFailTheMake(t *testing.T) {
+	_, o := languageMaker(t, false)
+	r := client(t, newBox(t, o))
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatalf("make with an older program: %v", err)
+	}
+	text, isErr := callUnstamped(t, r, "language_server", `{"action":"status"}`)
+	if !isErr || !strings.Contains(text, "not available in this place") {
+		t.Errorf("a language tool in a place that cannot serve it: %q, %v", text, isErr)
+	}
+	for tool, args := range map[string]string{
+		"language_server": `{"action":"status"}`,
+		"definition":      `{"file":"a.go","line":1,"column":1}`,
+		"references":      `{"file":"a.go","line":1,"column":1}`,
+		"hover":           `{"file":"a.go","line":1,"column":1}`,
+		"symbols":         `{"query":"x"}`,
+		"rename":          `{"file":"a.go","line":1,"column":1,"new_name":"y"}`,
+		"diagnostics":     `{}`,
+	} {
+		if text, isErr := callUnstamped(t, r, tool, args); !isErr || !strings.Contains(text, "not available in this place") {
+			t.Errorf("%s: %q, %v", tool, text, isErr)
+		}
+	}
+	// The standard tools work.
+	if _, err := run(t, r, "write", `{"path":"x.txt","content":"x"}`); err != nil {
+		t.Errorf("write: %v", err)
+	}
+	p, err := r.Place(bounded(t))
+	if err != nil || p == nil {
+		t.Fatalf("place: %+v, %v", p, err)
+	}
+	var texts []string
+	for _, n := range p.Notes {
+		texts = append(texts, n.Text)
+	}
+	if !strings.Contains(strings.Join(texts, "\n"), "language servers are configured but not offered") {
+		t.Errorf("the statement does not say so: %v", texts)
+	}
+}
+
+func TestAPlaceThatServesTheLanguageSetWhenNoneIsConfiguredIsStillAMismatch(t *testing.T) {
+	_, o := languageMaker(t, true)
+	o.Language = Language{}
+	o.Sets = []toolset.Builder{toolset.Standard()}
+	r := client(t, newBox(t, o))
+	if _, err := mk(t, r, `{}`); err == nil {
+		t.Error("a place serving a set the box does not relay was accepted")
+	}
+}
+
+// callText calls tool and answers its text and whether it was an error.
+func callText(t *testing.T, r *connect.Remote, tool, args string) (string, bool) {
+	t.Helper()
+	res, err := run(t, r, tool, args)
+	if err != nil {
+		return err.Error(), true
+	}
+	return tools.Text(res), false
+}
+
+// callUnstamped calls tool with no stamp, for a tool whose claim is itself refused.
+func callUnstamped(t *testing.T, r *connect.Remote, tool, args string) (string, bool) {
+	t.Helper()
+	res, err := r.Call(bounded(t), call(tool, args))
+	if err != nil {
+		return err.Error(), true
+	}
+	return tools.Text(res), false
+}

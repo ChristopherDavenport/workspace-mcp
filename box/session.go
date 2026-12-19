@@ -13,6 +13,9 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
+	"github.com/ChristopherDavenport/workspace-mcp/language"
 )
 
 // errEnded is the error of a call on a place that was returned or abandoned.
@@ -53,6 +56,8 @@ type session struct {
 	persist bool             // the place is persistent
 	remote  *connect.Remote  // the place's offering, while it is attached
 	stmt    *workspace.Place // the place statement, once read
+
+	languageMissing bool // the place's program serves no language tools, though they are configured
 }
 
 // newSession is a session with no place.
@@ -61,6 +66,7 @@ func (s *Server) newSession() *session {
 	v := newView()
 	sess := &session{srv: s, l: l, v: v, pl: newPlace(l, v), cs: newCheckState()}
 	l.guard = sess.guardWrite
+	l.unavailable = sess.guardLanguage
 	return sess
 }
 
@@ -197,10 +203,14 @@ func (s *session) start(ctx context.Context, m workspace.Made) (*connect.Remote,
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's offering: %w", err)
 	}
-	if err := sameListing(s.srv.rel, r); err != nil {
+	missing, err := sameListing(s.srv.rel, r, len(s.srv.o.Language.Servers) > 0)
+	if err != nil {
 		r.Close()
 		return nil, err
 	}
+	s.mu.Lock()
+	s.languageMissing = missing
+	s.mu.Unlock()
 	if err := s.pl.attach(r); err != nil {
 		r.Close()
 		return nil, err
@@ -211,29 +221,43 @@ func (s *session) start(ctx context.Context, m workspace.Made) (*connect.Remote,
 // sameListing says whether the place's offering x serves the sets and tools
 // the relay relays: the same sets in order, and the same tools in order, each
 // with the same definition and claims. It names the first difference.
-func sameListing(rel *relay, x *connect.Remote) error {
-	if sets := x.Sets(); !slices.Equal(sets, rel.sets) {
-		return fmt.Errorf("the place's offering serves the sets %v, not the %v this server relays", sets, rel.sets)
+//
+// With tolerant set (language servers are configured), a place whose program
+// serves no language set at all (an older program) is not an error: the
+// listing is compared without that set, and missing says the language tools
+// cannot be served from this place. A language set that is there must be the
+// same as the relay's.
+func sameListing(rel *relay, x *connect.Remote, tolerant bool) (missing bool, err error) {
+	wantSets, wantTools := rel.sets, rel.tools
+	sets := x.Sets()
+	if tolerant && !slices.ContainsFunc(sets, func(s handshake.SetID) bool { return s.ID == language.ID }) &&
+		slices.ContainsFunc(wantSets, func(s handshake.SetID) bool { return s.ID == language.ID }) {
+		missing = true
+		wantSets = slices.DeleteFunc(slices.Clone(wantSets), func(s handshake.SetID) bool { return s.ID == language.ID })
+		wantTools = slices.DeleteFunc(slices.Clone(wantTools), func(t bind.Tool) bool { return t.Set == language.ID })
+	}
+	if !slices.Equal(sets, wantSets) {
+		return false, fmt.Errorf("the place's offering serves the sets %v, not the %v this server relays", sets, wantSets)
 	}
 	got, err := x.Tools(context.Background())
 	if err != nil {
-		return err
+		return false, err
 	}
-	if len(got) != len(rel.tools) {
-		return fmt.Errorf("the place's offering lists %d tools, not the %d this server relays", len(got), len(rel.tools))
+	if len(got) != len(wantTools) {
+		return false, fmt.Errorf("the place's offering lists %d tools, not the %d this server relays", len(got), len(wantTools))
 	}
 	for i := range got {
-		g, w := got[i], rel.tools[i]
+		g, w := got[i], wantTools[i]
 		if g.Name() != w.Name() {
-			return fmt.Errorf("the place's offering lists the tool %q where this server relays %q", g.Name(), w.Name())
+			return false, fmt.Errorf("the place's offering lists the tool %q where this server relays %q", g.Name(), w.Name())
 		}
 		a, errA := readOf(g)
 		b, errB := readOf(w)
 		if errA != nil || errB != nil || !reflect.DeepEqual(a, b) {
-			return fmt.Errorf("the place's offering's tool %q is not the one this server relays (its definition or claims differ)", g.Name())
+			return false, fmt.Errorf("the place's offering's tool %q is not the one this server relays (its definition or claims differ)", g.Name())
 		}
 	}
-	return nil
+	return missing, nil
 }
 
 // readOf is a tool as its JSON reads, with object keys in no order, so that
@@ -288,6 +312,12 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 		st = workspace.MergePlace(m.Place, *observed)
 	}
 	st.Notes = append(slices.Clone(st.Notes), s.srv.checkNotes()...)
+	s.mu.Lock()
+	missing := s.languageMissing
+	s.mu.Unlock()
+	if missing {
+		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: "language servers are configured but not offered: this place's program is older than the box and does not serve the language tools"})
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stmt == nil {

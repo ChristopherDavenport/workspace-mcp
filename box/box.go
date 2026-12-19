@@ -84,9 +84,25 @@ type Options struct {
 	// (it may name host paths), under the reference the result gives. nil drops
 	// it.
 	OnError func(ref string, err error)
+	// Language says which language servers the box offers: the set
+	// workspace-mcp/language is relayed from the place, whose own program runs the
+	// servers inside the place and holds the start policy (its AllowStart). The
+	// ecosystems, as language.Resolve gives them, and the cap on servers running
+	// at once (0 is the library's). With none, the set is not relayed. A place
+	// whose program does not serve the set does not fail the make: the language
+	// tools say they are not available there, and its statement says so.
+	Language Language
 	// ReturnTimeout bounds the return of a session's place at the session's
 	// end. Zero is ten minutes.
 	ReturnTimeout time.Duration
+}
+
+// Language is what a box offers of language servers.
+type Language struct {
+	// Servers are the ecosystems whose servers may be started in the place.
+	Servers []string
+	// Max is the most servers running at once; 0 is the library's default.
+	Max int
 }
 
 // boxKind is the kind a box names its offering by, before a place is made.
