@@ -1344,6 +1344,20 @@ func (r *Server) leave(s *session, m workspace.Made, list []string) {
 	}
 }
 
+// UnbroughtPeers is how many derived places, of the parents this server left at the end
+// of their sessions, held work that no bring had taken (offered, working, resting or
+// held). A count only: no handle, no id. Nothing keeps them past the process, whose
+// secrets are in memory.
+func (r *Server) UnbroughtPeers() int {
+	r.peerReg.mu.Lock()
+	defer r.peerReg.mu.Unlock()
+	n := 0
+	for _, l := range r.peerReg.left {
+		n += len(l.list)
+	}
+	return n
+}
+
 // endLeft ends each left place that has waited its age: its peers are dropped, the place is
 // returned, and the list of what was dropped is recorded (handles, states, heads; no ids).
 func (r *Server) endLeft(ctx context.Context) {

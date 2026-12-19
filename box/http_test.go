@@ -442,6 +442,9 @@ func TestClosingTheServerSettlesEveryLiveSessionKind(t *testing.T) {
 	if rested != 1 {
 		t.Errorf("%d places rested, want the child's", rested)
 	}
+	if n := k.srv.UnbroughtPeers(); n != 1 {
+		t.Errorf("UnbroughtPeers = %d, want the one child", n)
+	}
 }
 
 func TestDeriveTellsWhereTheServerListensAndNeverTheToken(t *testing.T) {

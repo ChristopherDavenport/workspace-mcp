@@ -547,8 +547,11 @@ process holds them all, so a peer's place can be opened by a connection of anoth
   before the process exits.
 - **Standard input.** With `--listen`, a terminal or `/dev/null` as input is not served: the process
   serves the listener until SIGINT or SIGTERM. A piped input is served as one more session
-  (the parent), and with `--exit-with-stdio` (the default) everything ends when that client does;
-  `--exit-with-stdio=false` keeps the listener. `--no-stdio` never serves input.
+  (the parent), and with `--exit-with-stdio` (the default) everything ends when that client does,
+  and the process exits: a peer's place that was not brought is lost with it (its redeem secret
+  lives in memory, so a resting place cannot be reopened after the exit). The box says so in one
+  stderr line at exit, the count of such places and no id. `--exit-with-stdio=false` keeps the
+  listener. `--no-stdio` never serves input.
 
 A Go program serves the same over its own listener with `box.Server.HTTPHandler`.
 

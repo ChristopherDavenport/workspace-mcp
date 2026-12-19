@@ -344,3 +344,13 @@ func TestServeListeningEndsWithTheStdioClientOrTheContext(t *testing.T) {
 		})
 	}
 }
+
+func TestTheExitLineCountsUnbroughtPeersAndNothingMore(t *testing.T) {
+	if got := unbroughtLine("box", 0); got != "" {
+		t.Errorf("a line for none: %q", got)
+	}
+	got := unbroughtLine("box", 3)
+	if !strings.HasPrefix(got, "box: 3 peer place(s) held work that was not brought") || strings.Contains(got, "\n") {
+		t.Errorf("the line: %q", got)
+	}
+}

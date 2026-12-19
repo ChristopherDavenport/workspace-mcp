@@ -318,7 +318,9 @@ func (l listenFlags) stdioServed(in io.Reader) bool {
 // serveListening serves bs over the listener, and standard input and output when
 // lf says so, until SIGINT or SIGTERM, ctx's end, or (with --exit-with-stdio) the
 // stdio client's end. Everything ends as a stdio session's end does: each session's
-// place is returned, or rests if it is a peer's.
+// place is returned, or rests if it is a peer's. The process then exits, and a peer's
+// place that was not brought is lost with it: the secrets that open a resting place
+// live in memory, so nothing can reopen it. One stderr line says how many.
 func serveListening(ctx context.Context, bs *BoxServer, ln *listener, lf listenFlags, std Stdio, name string) int {
 	stderr := std.Err
 	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
@@ -356,11 +358,24 @@ func serveListening(ctx context.Context, bs *BoxServer, ln *listener, lf listenF
 	case <-exit:
 	}
 	err := errors.Join(ln.Close(), bs.CloseUnits(), bs.Close())
+	if line := unbroughtLine(name, bs.Server.UnbroughtPeers()); line != "" {
+		fmt.Fprintln(stderr, line)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}
 	return 0
+}
+
+// unbroughtLine is the one line said at exit when peers' places held work that was
+// not brought: they are lost with the process, whose redeem secrets were in memory.
+// It gives the count only.
+func unbroughtLine(name string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s: %d peer place(s) held work that was not brought; it is lost with this process (the secrets that reopen a place were in memory)", name, n)
 }
 
 // insideDir is within for a file that may not exist yet: then its directory is asked.
