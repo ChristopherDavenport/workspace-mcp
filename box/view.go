@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"sync"
+	"sync/atomic"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
@@ -28,6 +29,10 @@ type view struct {
 	mu       sync.Mutex
 	r        *connect.Remote // the place's offering; nil while none is attached
 	attached bool            // a place was attached once: a session makes one place
+
+	// procs counts the processes started through the view (the offering's
+	// process methods, and a unit's server) that have not been seen to end.
+	procs atomic.Int64
 }
 
 var (
@@ -123,7 +128,23 @@ func (v *view) Start(ctx context.Context, cmd workspace.Command) (workspace.Proc
 	if err != nil {
 		return nil, err
 	}
-	return r.Start(ctx, cmd)
+	p, err := r.Start(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	return v.track(p), nil
+}
+
+// track counts p until its Wait returns, and returns it. Wait may be called any
+// number of times and ends with the process (or with the connection it lives on),
+// so the count never stays up for a process that is gone.
+func (v *view) track(p workspace.Process) workspace.Process {
+	v.procs.Add(1)
+	go func() {
+		_, _ = p.Wait()
+		v.procs.Add(-1)
+	}()
+	return p
 }
 
 // Descriptor is the place's, or the zero descriptor before attach.

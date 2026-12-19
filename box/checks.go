@@ -164,6 +164,7 @@ func (s *session) newEngine() (*check.Engine, error) {
 			return t
 		},
 		Live: func() error { _, err := s.livePlace(); return err },
+		Hold: s.hold,
 		Open: func() (bool, error) {
 			// An ended place's runs are expired, which is answered, not refused.
 			if _, err := s.madePlace(); err != nil {

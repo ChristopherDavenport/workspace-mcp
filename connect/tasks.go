@@ -91,6 +91,16 @@ func (r *Remote) untrack(w *connTask) {
 	r.mu.Unlock()
 }
 
+// Active is how many tasks handed out by the Remote have not been seen to end:
+// the background work (a check, a process the tools started as a task) the
+// executor still runs for the session. A task whose connection was lost, or
+// that ended, is not counted. Cheap: it takes the Remote's lock for a length.
+func (r *Remote) Active() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.tasks)
+}
+
 // isClosed says Close has been called.
 func (r *Remote) isClosed() bool {
 	r.mu.Lock()

@@ -53,7 +53,7 @@ func (s *session) fetchTool() agenttool.Tool {
 			if err != nil {
 				return failed(err, nil)
 			}
-			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+			return s.asTask(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				r, err := s.srv.o.Maker.Fetch(tctx, m.ID, req)
 				return done(r, err)
 			}, runningAs(toolFetch))

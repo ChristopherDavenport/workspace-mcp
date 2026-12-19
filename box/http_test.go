@@ -35,6 +35,8 @@ type httpKit struct {
 	*peerKit
 	ts *httptest.Server
 	h  *connHandler
+	// noStream makes dial's clients open no standalone GET event stream.
+	noStream bool
 }
 
 func newHTTPKit(t *testing.T, o HTTPOptions, edit func(*Options)) *httpKit {
@@ -55,8 +57,9 @@ func (k *httpKit) dial(secret string) (*psession, error) {
 		hdr.Set(RedeemHeader, secret)
 	}
 	r, err := connect.Connect(context.Background(), &sdk.StreamableClientTransport{
-		Endpoint:   k.ts.URL,
-		HTTPClient: &http.Client{Transport: headerTransport{hdr}},
+		Endpoint:             k.ts.URL,
+		HTTPClient:           &http.Client{Transport: headerTransport{hdr}},
+		DisableStandaloneSSE: k.noStream,
 	}, connect.ConnectOptions{Name: "client", Version: "test"})
 	if err != nil {
 		return nil, err
@@ -385,16 +388,6 @@ func TestEndingTheHTTPSessionSettlesTheSessionsPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the place to be returned", func() bool {
-		_, returned, _ := k.m.recorded()
-		return len(returned) == 1
-	})
-}
-
-func TestAnIdleHTTPSessionEndsLikeAHangUp(t *testing.T) {
-	k := newHTTPKit(t, HTTPOptions{Idle: 300 * time.Millisecond}, nil)
-	s := k.mustDial("")
-	s.must("make", `{}`)
-	eventually(t, "the idle session's place to be returned", func() bool {
 		_, returned, _ := k.m.recorded()
 		return len(returned) == 1
 	})

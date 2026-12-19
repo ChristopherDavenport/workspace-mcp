@@ -41,7 +41,14 @@ type HTTPOptions struct {
 	// Unix says the handler serves a unix socket: the Host header is not checked
 	// (over TCP it must name a loopback host).
 	Unix bool
-	// Idle is how long a session may start no request before it ends; zero is 30 minutes.
+	// Idle is how long a session may be idle before it ends; zero is 30 minutes. A
+	// session is active, and its clock not running, while any holds: a request of it
+	// is in flight (a POST, a DELETE, or its open GET event stream), a task it
+	// started still runs, or a process it started is alive. The clock starts when
+	// none holds and starts again at any new activity. A session opened for a
+	// derived place (a peer's) ends as any end of it does, its place at rest; any
+	// other ends WITHOUT settling its place (no return, no abandon), as a harness
+	// that crashed leaves it.
 	Idle time.Duration
 	// Max is the most sessions held at once; zero is 16.
 	Max int
@@ -50,7 +57,7 @@ type HTTPOptions struct {
 // HTTPHandler serves the server's sessions over MCP's streamable HTTP transport:
 // each client that initializes is a session of its own, with a place of its own,
 // ended as a Connect's is when its client deletes it, goes idle for Options.Idle
-// or the server closes. A request carrying RedeemHeader at initialize opens the
+// (see there for what is activity, and what becomes of a place) or the server closes. A request carrying RedeemHeader at initialize opens the
 // derived place its secret names, at once, and a wrong, spent or expired secret
 // is answered 403 after a fixed second (nothing else is limited). A
 // request with an Origin or a cross-site Sec-Fetch-Site is refused, and over TCP
@@ -69,9 +76,16 @@ type connHandler struct {
 	probe *sdk.Server
 	// sleep waits d or until ctx ends; a test replaces it.
 	sleep func(ctx context.Context, d time.Duration)
+	// now and tick are the clock of the idle bound; a test replaces them. tick
+	// gives a channel that fires about each d, and the func that stops it.
+	now  func() time.Time
+	tick func(d time.Duration) (<-chan time.Time, func())
+	idle time.Duration
 
-	mu   sync.Mutex
-	live int
+	mu      sync.Mutex
+	live    int
+	acts    map[string]*activity // the sessions the handler holds, by MCP session id
+	looping bool                 // the idle loop runs
 }
 
 type connKey struct{}
@@ -84,6 +98,7 @@ func newConnHandler(srv *Server, o HTTPOptions) *connHandler {
 		o.Max = 16
 	}
 	h := &connHandler{srv: srv, token: o.Token, unix: o.Unix, max: o.Max, sleep: sleepCtx,
+		now: time.Now, tick: realTick, idle: o.Idle, acts: map[string]*activity{},
 		probe: sdk.NewServer(&sdk.Implementation{Name: "box"}, nil)}
 	h.next = sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
 		if c, ok := r.Context().Value(connKey{}).(*Conn); ok {
@@ -92,7 +107,7 @@ func newConnHandler(srv *Server, o HTTPOptions) *connHandler {
 		// A request of a session that started already: the SDK serves it on the
 		// server it started on, and reads only the protocol versions of this one.
 		return h.probe
-	}, &sdk.StreamableHTTPOptions{SessionTimeout: o.Idle, MaxRequestBodyBytes: maxRequestBytes})
+	}, &sdk.StreamableHTTPOptions{MaxRequestBodyBytes: maxRequestBytes})
 	return h
 }
 
@@ -119,6 +134,10 @@ func (h *connHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodPost || r.Header.Get(sessionHeader) != "" {
 		r.Header.Del(RedeemHeader)
+		if a := h.lookup(r.Header.Get(sessionHeader)); a != nil {
+			a.begin()
+			defer a.end()
+		}
 		h.next.ServeHTTP(w, r)
 		return
 	}
@@ -156,8 +175,10 @@ func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, closingServer, http.StatusServiceUnavailable)
 		return
 	}
+	a := &activity{h: h, conn: conn, inflight: 1}
 	go func() {
 		<-conn.Ended()
+		h.forget(a)
 		h.release()
 	}()
 	if secret != "" {
@@ -172,9 +193,159 @@ func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	h.next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), connKey{}, conn)))
+	// The session's id is taken from the response that gives it, before the client
+	// can use it, so no request of it is missed.
+	h.next.ServeHTTP(&idWriter{ResponseWriter: w, reg: func(id string) { h.register(id, a) }},
+		r.WithContext(context.WithValue(r.Context(), connKey{}, conn)))
 	_ = conn.Attach()
+	a.end()
 }
+
+// activity is what the handler knows of one session's use: the requests of it in
+// flight, and since when it has had none and no work running.
+type activity struct {
+	h    *connHandler
+	conn *Conn
+
+	mu        sync.Mutex
+	id        string
+	inflight  int       // requests of the session being served, GET streams included
+	idleSince time.Time // zero while the session is active, or has not been seen idle
+}
+
+func (a *activity) begin() {
+	a.mu.Lock()
+	a.inflight++
+	a.idleSince = time.Time{}
+	a.mu.Unlock()
+}
+
+func (a *activity) end() {
+	a.mu.Lock()
+	a.inflight--
+	if a.inflight == 0 {
+		a.idleSince = a.h.now()
+	}
+	a.mu.Unlock()
+}
+
+// expired says whether the session has been idle for the bound at now, and keeps
+// its clock: running while nothing holds it active.
+func (a *activity) expired(now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.inflight > 0 || a.conn.Active() > 0 {
+		a.idleSince = time.Time{}
+		return false
+	}
+	if a.idleSince.IsZero() {
+		a.idleSince = now
+		return false
+	}
+	return now.Sub(a.idleSince) >= a.h.idle
+}
+
+func (h *connHandler) lookup(id string) *activity {
+	if id == "" {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.acts[id]
+}
+
+// register holds a under id, and starts the idle loop if it does not run.
+func (h *connHandler) register(id string, a *activity) {
+	a.mu.Lock()
+	a.id = id
+	a.mu.Unlock()
+	h.mu.Lock()
+	h.acts[id] = a
+	start := !h.looping
+	h.looping = true
+	h.mu.Unlock()
+	if start {
+		go h.loop()
+	}
+}
+
+func (h *connHandler) forget(a *activity) {
+	a.mu.Lock()
+	id := a.id
+	a.mu.Unlock()
+	h.mu.Lock()
+	if id != "" && h.acts[id] == a {
+		delete(h.acts, id)
+	}
+	h.mu.Unlock()
+}
+
+// loop reaps idle sessions each tick, until the handler holds none.
+func (h *connHandler) loop() {
+	ch, stop := h.tick(min(max(h.idle/4, 10*time.Millisecond), time.Minute))
+	defer stop()
+	for range ch {
+		h.sweep()
+		h.mu.Lock()
+		if len(h.acts) == 0 {
+			h.looping = false
+			h.mu.Unlock()
+			return
+		}
+		h.mu.Unlock()
+	}
+}
+
+// sweep reaps each session that has been idle for the bound. It does not wait for
+// their ends.
+func (h *connHandler) sweep() {
+	now := h.now()
+	h.mu.Lock()
+	list := make([]*activity, 0, len(h.acts))
+	for _, a := range h.acts {
+		list = append(list, a)
+	}
+	h.mu.Unlock()
+	for _, a := range list {
+		if a.expired(now) {
+			a.conn.Reap()
+		}
+	}
+}
+
+func realTick(d time.Duration) (<-chan time.Time, func()) {
+	t := time.NewTicker(d)
+	return t.C, t.Stop
+}
+
+// idWriter tells the handler the session id a response gives, once, before the
+// response reaches the client.
+type idWriter struct {
+	http.ResponseWriter
+	once sync.Once
+	reg  func(id string)
+}
+
+func (w *idWriter) note() {
+	w.once.Do(func() {
+		if id := w.Header().Get(sessionHeader); id != "" {
+			w.reg(id)
+		}
+	})
+}
+
+func (w *idWriter) WriteHeader(code int) { w.note(); w.ResponseWriter.WriteHeader(code) }
+
+func (w *idWriter) Write(b []byte) (int, error) { w.note(); return w.ResponseWriter.Write(b) }
+
+func (w *idWriter) Flush() {
+	w.note()
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *idWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // isInitialize says whether a request body is one JSON-RPC request whose method is
 // initialize (not a batch, not a notification without an id).

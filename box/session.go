@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -72,6 +73,39 @@ type session struct {
 	child         *child            // the derived place this session opened, when it did
 	goneErr       error             // why every tool is refused: the place is over (dropped, or its parent ended)
 	connPlace     bool              // the connection was opened for a derived place (Conn.Redeem): make, drop and sweep are refused
+
+	tasks atomic.Int64 // the tasks this session's own tools run (return, fetch, check, service_restart) that have not ended
+}
+
+// asTask is agenttool.RunAsTaskFunc, counting the work while it runs, so that
+// Active can say the session still has some.
+func (s *session) asTask(ctx context.Context, fn agenttool.TaskFunc, immediate func(agenttool.Task) agenttool.Result) (agenttool.Result, error) {
+	return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+		defer s.hold()()
+		return fn(tctx)
+	}, immediate)
+}
+
+// hold counts one piece of work of the session until the returned func is called.
+func (s *session) hold() func() {
+	s.tasks.Add(1)
+	var once sync.Once
+	return func() { once.Do(func() { s.tasks.Add(-1) }) }
+}
+
+// active is how much work the session still has running: the tasks its own
+// tools run, the tasks the place's offering runs for it (connect.Remote.Active)
+// and the processes started through its view that have not ended. An HTTP
+// handler keeps a session that has some.
+func (s *session) active() int {
+	n := int(s.tasks.Load()) + int(s.v.procs.Load())
+	s.mu.Lock()
+	r := s.remote
+	s.mu.Unlock()
+	if r != nil {
+		n += r.Active()
+	}
+	return n
 }
 
 // newSession is a session with no place.
@@ -592,6 +626,29 @@ func (s *session) settle(m workspace.Made, persist bool) error {
 	s.srv.forgetChecks(m.ID)
 	// The place's derived places end with it.
 	s.parentEnded("returned", ret)
+	return nil
+}
+
+// endLeaving is the end of a parent's session that nobody ended: an idle timer's.
+// It settles nothing: no return, no abandon, no derived place told its parent is
+// over, as a harness that crashed leaves the place. The place's offering is
+// closed (what ran in it ends) and the hold on a persistent place is released, so
+// a persistent place is found again by the next make; a throwaway place is left
+// for the next sweep. A child's session is ended by end, not this. It holds endMu,
+// as end does.
+func (s *session) endLeaving() error {
+	if s.child != nil {
+		return s.end()
+	}
+	s.endMu.Lock()
+	defer s.endMu.Unlock()
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	s.srv.unhold(s.srv.o.Request.Location, s)
+	if r := s.detach(); r != nil {
+		r.Close()
+	}
 	return nil
 }
 

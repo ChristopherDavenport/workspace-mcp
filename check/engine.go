@@ -79,6 +79,9 @@ type Options struct {
 	Mark func(name string, ck Check, note bool) string
 	// Live is nil when checks may run now, and the error that says why not.
 	Live func() error
+	// Hold, when set, is called as a check starts running as a task and the func it
+	// returns as the run ends: a host counts the work the session still has.
+	Hold func() func()
 	// Open is called for check_output: ended says the source is gone, so the runs
 	// are expired, and an error says the question cannot be answered at all.
 	Open func() (ended bool, err error)
@@ -311,6 +314,9 @@ func (e *Engine) checkTool() agenttool.Tool {
 				}
 			}
 			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+				if e.o.Hold != nil {
+					defer e.o.Hold()()
+				}
 				return e.run(tctx, a.Name)
 			}, runningAs(ToolCheck))
 		},

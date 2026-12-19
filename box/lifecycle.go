@@ -114,7 +114,7 @@ func (s *session) returnTool() agenttool.Tool {
 			if err := s.peersBlockEnd(ctx, toolReturn, a.DropPeers); err != nil {
 				return failed(err, nil)
 			}
-			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+			return s.asTask(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				return s.endWith(tctx, toolReturn, s.srv.o.Maker.Return)
 			}, runningAs(toolReturn))
 		},
