@@ -1,0 +1,304 @@
+package box
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/connect"
+)
+
+const testToken = "test-token"
+
+// headerTransport adds headers to every request.
+type headerTransport struct {
+	h http.Header
+}
+
+func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	for k, v := range t.h {
+		r.Header[k] = v
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// httpKit is a peer kit served over HTTP.
+type httpKit struct {
+	*peerKit
+	ts *httptest.Server
+	h  *connHandler
+}
+
+func newHTTPKit(t *testing.T, o HTTPOptions, edit func(*Options)) *httpKit {
+	t.Helper()
+	k := newPeerKit(t, edit)
+	o.Token = testToken
+	h := k.srv.HTTPHandler(o).(*connHandler)
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	return &httpKit{peerKit: k, ts: ts, h: h}
+}
+
+// dial connects a client over HTTP, with the token and, when not empty, a redeem secret.
+func (k *httpKit) dial(secret string) (*psession, error) {
+	k.t.Helper()
+	hdr := http.Header{"Authorization": {"Bearer " + testToken}}
+	if secret != "" {
+		hdr.Set(RedeemHeader, secret)
+	}
+	r, err := connect.Connect(context.Background(), &sdk.StreamableClientTransport{
+		Endpoint:   k.ts.URL,
+		HTTPClient: &http.Client{Transport: headerTransport{hdr}},
+	}, connect.ConnectOptions{Name: "client", Version: "test"})
+	if err != nil {
+		return nil, err
+	}
+	k.t.Cleanup(func() { r.Close() })
+	s := &psession{cli: cli{t: k.t, r: r}}
+	k.all = append(k.all, s)
+	return s, nil
+}
+
+func (k *httpKit) mustDial(secret string) *psession {
+	k.t.Helper()
+	s, err := k.dial(secret)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return s
+}
+
+const initBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}`
+
+// post sends an initialize with headers, and answers the status and body.
+func (k *httpKit) post(hdr map[string]string) (int, string) {
+	k.t.Helper()
+	req, err := http.NewRequest(http.MethodPost, k.ts.URL, strings.NewReader(initBody))
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for n, v := range hdr {
+		if n == "Host" {
+			req.Host = v
+			continue
+		}
+		req.Header.Set(n, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func authed(extra map[string]string) map[string]string {
+	m := map[string]string{"Authorization": "Bearer " + testToken}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+func TestTwoHTTPConnectionsMakeAndActOnPlacesOfTheirOwn(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	a, b := k.mustDial(""), k.mustDial("")
+	var wg sync.WaitGroup
+	for _, s := range []*psession{a, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, isErr := s.cli.do("make", `{}`); isErr {
+				t.Error("make failed")
+			}
+		}()
+	}
+	wg.Wait()
+	made, _, _ := k.m.recorded()
+	if len(made) != 2 || made[0] == made[1] {
+		t.Fatalf("the makers made %v: want two places", made)
+	}
+	if text, isErr := a.do("status", `{}`); isErr {
+		t.Errorf("status: %q", text)
+	}
+}
+
+func TestHTTPRefusesARequestWithoutTheToken(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	for name, hdr := range map[string]map[string]string{
+		"none":  nil,
+		"wrong": {"Authorization": "Bearer nope"},
+		"basic": {"Authorization": "Basic " + testToken},
+	} {
+		if code, body := k.post(hdr); code != http.StatusUnauthorized || body != "" {
+			t.Errorf("%s: %d %q, want a bare 401", name, code, body)
+		}
+	}
+	if code, _ := k.post(authed(nil)); code != http.StatusOK {
+		t.Errorf("with the token: %d", code)
+	}
+}
+
+func TestHTTPRefusesWhatABrowserSends(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	for name, hdr := range map[string]map[string]string{
+		"origin":     {"Origin": "http://evil.example"},
+		"cross-site": {"Sec-Fetch-Site": "cross-site"},
+		"host":       {"Host": "evil.example"},
+	} {
+		if code, _ := k.post(authed(hdr)); code != http.StatusForbidden {
+			t.Errorf("%s: %d, want 403", name, code)
+		}
+	}
+	if code, _ := k.post(authed(map[string]string{"Sec-Fetch-Site": "same-origin"})); code != http.StatusOK {
+		t.Errorf("same-origin: %d", code)
+	}
+}
+
+func TestHTTPHoldsAtMostSoManySessions(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{Max: 1}, nil)
+	first := k.mustDial("")
+	if code, body := k.post(authed(nil)); code != http.StatusServiceUnavailable || body != tooManySessions+"\n" {
+		t.Errorf("past the cap: %d %q", code, body)
+	}
+	if err := first.r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the slot to free", func() bool {
+		code, _ := k.post(authed(nil))
+		return code == http.StatusOK
+	})
+}
+
+func TestAnHTTPConnectionWithASecretIsTheDerivedPlace(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	parent := k.parent()
+	d := k.derive(parent)
+	if d.Connect != nil {
+		t.Errorf("derive told where it connects, with no listener set: %+v", d.Connect)
+	}
+	child := k.mustDial(d.Secret)
+	if v := k.views(parent)["p1"]; v.State != "working" {
+		t.Errorf("the parent sees %+v, want working", v)
+	}
+	// make, derive, drop and sweep are refused; the place's own tools work.
+	for tool, args := range map[string]string{
+		"make": `{}`, "derive": `{}`, "drop": `{"handle":"p1"}`, "sweep": `{}`, "make2": `{"secret":"x"}`,
+	} {
+		name := strings.TrimSuffix(tool, "2")
+		text, isErr := child.do(name, args)
+		if !isErr {
+			t.Errorf("%s was not refused: %q", name, text)
+		}
+		if name == "make" && !strings.Contains(text, "this connection was opened for a place") {
+			t.Errorf("make said %q", text)
+		}
+	}
+	if _, isErr := child.do("status", `{}`); isErr {
+		t.Error("status refused in the child")
+	}
+	// The parent's session cannot reach the child's place: its tools act on its own.
+	child.must("return", `{}`)
+	if v := k.views(parent)["p1"]; v.State != "held" {
+		t.Errorf("after the child returned: %+v", v)
+	}
+	k.noLeak(parent, []string{d.Secret}, true)
+}
+
+func TestAWrongSecretIsRefusedAndTooManyAreBlocked(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	parent := k.parent()
+	d := k.derive(parent)
+	clock := &fakeClock{t: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)}
+	k.h.now = clock.now
+	for i := 0; i < failuresPerMinute; i++ {
+		code, body := k.post(authed(map[string]string{RedeemHeader: "wrong"}))
+		if code != http.StatusForbidden || body != secretOpens+"\n" {
+			t.Fatalf("attempt %d: %d %q", i, code, body)
+		}
+	}
+	// Blocked: even the right secret is answered 429, and nothing was opened.
+	if code, _ := k.post(authed(map[string]string{RedeemHeader: d.Secret})); code != http.StatusTooManyRequests {
+		t.Errorf("blocked: %d, want 429", code)
+	}
+	if v := k.views(parent)["p1"]; v.State != "offered" {
+		t.Errorf("the place is %+v, want offered", v)
+	}
+	clock.advance(61 * time.Second)
+	if code, _ := k.post(authed(map[string]string{RedeemHeader: d.Secret})); code != http.StatusOK {
+		t.Errorf("after the minute: %d, want 200", code)
+	}
+}
+
+func TestEndingTheHTTPSessionSettlesTheSessionsPlace(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	own := k.mustDial("")
+	own.must("make", `{}`)
+	parent := k.parent()
+	d := k.derive(parent)
+	child := k.mustDial(d.Secret)
+	// The client's close is the session's DELETE.
+	if err := child.r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the child to rest", func() bool { return k.views(parent)["p1"].State == "resting" })
+	if err := own.r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the place to be returned", func() bool {
+		_, returned, _ := k.m.recorded()
+		return len(returned) == 1
+	})
+}
+
+func TestAnIdleHTTPSessionEndsLikeAHangUp(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{Idle: 300 * time.Millisecond}, nil)
+	s := k.mustDial("")
+	s.must("make", `{}`)
+	eventually(t, "the idle session's place to be returned", func() bool {
+		_, returned, _ := k.m.recorded()
+		return len(returned) == 1
+	})
+}
+
+func TestClosingTheServerEndsEveryHTTPSession(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	for i := 0; i < 2; i++ {
+		k.mustDial("").must("make", `{}`)
+	}
+	if err := closeWithin(t, k.srv); err != nil {
+		t.Fatal(err)
+	}
+	if _, returned, _ := k.m.recorded(); len(returned) != 2 {
+		t.Errorf("returned %v, want both places", returned)
+	}
+	if code, _ := k.post(authed(nil)); code != http.StatusServiceUnavailable {
+		t.Errorf("a new connection after the close: %d, want 503", code)
+	}
+}
+
+func TestDeriveTellsWhereTheServerListensAndNeverTheToken(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	k.srv.SetConnect(&ConnectInfo{URL: "http://127.0.0.1:1/", TokenFile: "/tmp/tok"})
+	parent := k.parent()
+	d := k.derive(parent)
+	if d.Connect == nil || d.Connect.URL != "http://127.0.0.1:1/" || d.Connect.TokenFile != "/tmp/tok" {
+		t.Errorf("connect: %+v", d.Connect)
+	}
+	for _, text := range parent.told {
+		if strings.Contains(text, testToken) {
+			t.Errorf("the token is told: %q", text)
+		}
+	}
+}
