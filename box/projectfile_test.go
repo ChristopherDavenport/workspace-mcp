@@ -2,6 +2,7 @@ package box
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/workspace-mcp/check"
 
 	placetext "github.com/ChristopherDavenport/workspace-mcp/place"
 )
@@ -345,5 +348,56 @@ func TestANestedProjectChecksFittedNameOfUpTo40BytesIsOffered(t *testing.T) {
 	}
 	if text := statementText(t, c); strings.Contains(text, "not a valid check here") {
 		t.Errorf("a check was left out:\n%s", text)
+	}
+}
+
+func TestAConfiguredCheckAndAProjectCheckOfOneNameKeepTheConfiguredAndSayso(t *testing.T) {
+	c := projectKit(t, map[string]string{"workspace.md": projectMD}, func(o *Options) {
+		o.Checks = map[string]Check{"unit": {Description: "the person's own unit check", Plan: workspace.Plan{
+			Run: []workspace.PlanCommand{{Argv: []string{"make", "unit"}}}, Restore: []string{"**/*_test.go"}}}}
+	})
+	var st check.StatusReport
+	if err := json.Unmarshal([]byte(mustOK(t, c, toolCheckStatus)), &st); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range st.Checks {
+		if e.Check == "unit" {
+			n++
+			if e.Description != "the person's own unit check" || strings.Contains(e.Origin, "workspace.md") {
+				t.Errorf("the project's check is in force: %+v", e)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d checks named unit", n)
+	}
+	if text := statementText(t, c); !strings.Contains(text, "unit") || !strings.Contains(text, "configuration") {
+		t.Errorf("no note that the configuration's check is in force:\n%s", text)
+	}
+}
+
+func TestAProjectCheckWithNoRestoreIsNotDefinitiveInTheResultAndInCheckStatus(t *testing.T) {
+	c := projectKit(t, map[string]string{"workspace.md": projectMD}, nil)
+	rep := decodeAs[check.Report](t, mustOK(t, c, toolCheck, `{"name":"nolock"}`))
+	if rep.Definitive || rep.NotDefinitive != check.NotRestoredReason {
+		t.Errorf("the check result: definitive %v, %q", rep.Definitive, rep.NotDefinitive)
+	}
+	var st check.StatusReport
+	if err := json.Unmarshal([]byte(mustOK(t, c, toolCheckStatus)), &st); err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for _, e := range st.Checks {
+		if e.Check != "nolock" {
+			continue
+		}
+		seen = true
+		if e.LastRun == nil || e.LastRun.Definitive || e.LastRun.NotDefinitive != check.NotRestoredReason {
+			t.Errorf("check_status entry: %+v", e)
+		}
+	}
+	if !seen || st.Definitive || st.NotDefinitive != check.NotRestoredReason {
+		t.Errorf("check_status: seen %v, definitive %v, %q", seen, st.Definitive, st.NotDefinitive)
 	}
 }
