@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -45,8 +46,10 @@ func (l *listenFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&l.exitWithStdio, "exit-with-stdio", true, "with --listen and a served standard input, end everything when that client hangs up; false keeps the listener until SIGINT or SIGTERM")
 }
 
-// check refuses what no run could use. dir is --dir, absolute.
-func (l *listenFlags) check(dir string) error {
+// check refuses what no run could use. dir is --dir, absolute; mounted are the other
+// host paths the box config puts into a place (its state and lock directories): the
+// socket and the token file may not be under any of them, as under --dir.
+func (l *listenFlags) check(dir string, mounted ...string) error {
 	if l.addr == "" {
 		if l.tokenFile != "" {
 			return errors.New("--token-file goes with --listen")
@@ -63,22 +66,27 @@ func (l *listenFlags) check(dir string) error {
 	if err != nil {
 		return err
 	}
+	roots := append([]string{dir}, slices.DeleteFunc(slices.Clone(mounted), func(p string) bool { return p == "" })...)
 	if a.unix {
-		if in, err := insideDir(a.path, dir); err != nil || in {
-			if err == nil {
-				err = errors.New("it is inside --dir, where the tools could reach it")
+		for _, root := range roots {
+			if in, err := insideDir(a.path, root); err != nil || in {
+				if err == nil {
+					err = fmt.Errorf("it is inside %s, where the tools could reach it", root)
+				}
+				return fmt.Errorf("--listen %s: %w", l.addr, err)
 			}
-			return fmt.Errorf("--listen %s: %w", l.addr, err)
 		}
 	} else if l.tokenFile == "" {
 		return errors.New("--listen over TCP needs --token-file")
 	}
 	if l.tokenFile != "" {
-		if in, err := insideDir(l.tokenFile, dir); err != nil || in {
-			if err == nil {
-				err = errors.New("it is inside --dir, where the tools could read it")
+		for _, root := range roots {
+			if in, err := insideDir(l.tokenFile, root); err != nil || in {
+				if err == nil {
+					err = fmt.Errorf("it is inside %s, where the tools could read it", root)
+				}
+				return fmt.Errorf("--token-file %s: %w", l.tokenFile, err)
 			}
-			return fmt.Errorf("--token-file %s: %w", l.tokenFile, err)
 		}
 	}
 	return nil
@@ -130,7 +138,7 @@ type listener struct {
 // startListener binds lf's address and serves bs's sessions over it. The address
 // and the token file are written to stderr, and told to the server for derive.
 func startListener(bs *BoxServer, lf listenFlags, dir string, stderr io.Writer) (*listener, error) {
-	if err := lf.check(dir); err != nil {
+	if err := lf.check(dir, bs.cfg.StateDir, bs.cfg.LockDir); err != nil {
 		return nil, err
 	}
 	a, err := parseListen(lf.addr)
@@ -205,6 +213,9 @@ func (l *listener) Close() error {
 // ensureToken reads the token file, or makes it (0600, 32 random bytes, base64url)
 // when it does not exist.
 func ensureToken(path string) (token string, created bool, err error) {
+	if err := checkOwnDir(filepath.Dir(path)); err != nil {
+		return "", false, err
+	}
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		var raw [32]byte
 		if _, err := rand.Read(raw[:]); err != nil {
@@ -251,23 +262,31 @@ func ensureToken(path string) (token string, created bool, err error) {
 	return tok, created, nil
 }
 
+// checkOwnDir refuses a directory that is not this user's own, or that group or others
+// may write: what a socket or the token file lives in must be.
+func checkOwnDir(dir string) error {
+	di, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !di.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if st, ok := di.Sys().(*syscall.Stat_t); !ok || int64(st.Uid) != int64(os.Geteuid()) {
+		return fmt.Errorf("the directory %s is not yours", dir)
+	}
+	if perm := di.Mode().Perm(); perm&0o022 != 0 {
+		return fmt.Errorf("the directory %s is writable by group or others (mode %#o)", dir, perm)
+	}
+	return nil
+}
+
 // listenUnix listens on the socket at path, 0600, in a directory that is this
 // user's own and that no one else may write. A stale socket (one that refuses
 // connections) is replaced; anything else at the path is refused.
 func listenUnix(path string) (net.Listener, error) {
-	dir := filepath.Dir(path)
-	di, err := os.Stat(dir)
-	if err != nil {
+	if err := checkOwnDir(filepath.Dir(path)); err != nil {
 		return nil, err
-	}
-	if !di.IsDir() {
-		return nil, fmt.Errorf("%s is not a directory", dir)
-	}
-	if st, ok := di.Sys().(*syscall.Stat_t); !ok || int64(st.Uid) != int64(os.Geteuid()) {
-		return nil, fmt.Errorf("the directory %s is not yours", dir)
-	}
-	if perm := di.Mode().Perm(); perm&0o022 != 0 {
-		return nil, fmt.Errorf("the directory %s is writable by group or others (mode %#o)", dir, perm)
 	}
 	if fi, err := os.Lstat(path); err == nil {
 		if fi.Mode()&os.ModeSocket == 0 {
@@ -287,6 +306,9 @@ func listenUnix(path string) (net.Listener, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	// The umask is the process's, not this call's: it is set for the Listen alone and
+	// put back at once, and this runs before the process serves anything (no other
+	// goroutine makes a file meanwhile), so no file made by another part gets 0600 by it.
 	old := syscall.Umask(0o177)
 	ln, err := net.Listen("unix", path)
 	syscall.Umask(old)

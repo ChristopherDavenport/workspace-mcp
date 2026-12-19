@@ -354,3 +354,59 @@ func TestTheExitLineCountsUnbroughtPeersAndNothingMore(t *testing.T) {
 		t.Errorf("the line: %q", got)
 	}
 }
+
+func TestTheTokenFilesDirectoryMustBeYoursAndClosedToOthers(t *testing.T) {
+	d := shortDir(t)
+	open := filepath.Join(d, "open")
+	if err := os.Mkdir(open, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(open, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ensureToken(filepath.Join(open, "token")); err == nil {
+		t.Error("a token was made in a group-writable directory")
+	}
+	if _, err := os.Lstat(filepath.Join(open, "token")); err == nil {
+		t.Error("the token file was made there")
+	}
+	if _, _, err := ensureToken(filepath.Join(d, "missing", "token")); err == nil {
+		t.Error("a token was made in a missing directory")
+	}
+}
+
+func TestTheSocketAndTheTokenAreRefusedUnderAnyMountedPath(t *testing.T) {
+	dir, state, lock, out := shortDir(t), shortDir(t), shortDir(t), shortDir(t)
+	for name, lf := range map[string]listenFlags{
+		"socket in state": {addr: "unix:" + filepath.Join(state, "s"), idle: time.Minute, maxSessions: 1},
+		"socket in lock":  {addr: "unix:" + filepath.Join(lock, "s"), idle: time.Minute, maxSessions: 1},
+		"token in state":  {addr: "127.0.0.1:0", tokenFile: filepath.Join(state, "t"), idle: time.Minute, maxSessions: 1},
+		"token in lock":   {addr: "127.0.0.1:0", tokenFile: filepath.Join(lock, "t"), idle: time.Minute, maxSessions: 1},
+	} {
+		if err := lf.check(dir, state, lock); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+	}
+	ok := listenFlags{addr: "unix:" + filepath.Join(out, "s"), tokenFile: filepath.Join(out, "t"), idle: time.Minute, maxSessions: 1}
+	if err := ok.check(dir, state, lock, ""); err != nil {
+		t.Errorf("outside every mounted path: %v", err)
+	}
+}
+
+func TestASymlinkedSocketPathIsRefused(t *testing.T) {
+	d := shortDir(t)
+	target := filepath.Join(d, "target")
+	if err := os.WriteFile(target, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(d, "s.sock")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenUnix(link); err == nil {
+		t.Error("a link at the socket path was taken")
+	}
+	if b, _ := os.ReadFile(target); string(b) != "x" {
+		t.Errorf("the link's target was changed: %q", b)
+	}
+}

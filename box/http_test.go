@@ -461,3 +461,51 @@ func TestDeriveTellsWhereTheServerListensAndNeverTheToken(t *testing.T) {
 		}
 	}
 }
+
+func TestEveryMethodWithoutTheRightTokenIs401AndHostsAreChecked(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+		for name, auth := range map[string]string{"none": "", "wrong": "Bearer nope"} {
+			req, _ := http.NewRequest(method, k.ts.URL, strings.NewReader(initBody))
+			if auth != "" {
+				req.Header.Set("Authorization", auth)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Errorf("%s with %s token: %d, want 401", method, name, resp.StatusCode)
+			}
+		}
+	}
+	if code, _ := k.post(authed(map[string]string{"Host": "evil.example"})); code != http.StatusForbidden {
+		t.Errorf("a foreign Host with the token: %d, want 403", code)
+	}
+}
+
+func TestAnUnknownSessionIdIs404AndMakesNoSession(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
+		req, _ := http.NewRequest(method, k.ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		req.Header.Set("Mcp-Session-Id", "no-such-session")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: %d, want 404", method, resp.StatusCode)
+		}
+	}
+	k.h.mu.Lock()
+	live := k.h.live
+	k.h.mu.Unlock()
+	if live != 0 {
+		t.Errorf("%d sessions made", live)
+	}
+}
