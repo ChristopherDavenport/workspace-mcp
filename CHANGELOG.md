@@ -5,6 +5,12 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: `box --listen ADDR --token-file FILE` serves the box server to many connections at once over streamable HTTP on this machine (`127.0.0.1`, `[::1]`, `localhost` or a `unix:` socket), each MCP session a box session with a place of its own, ended as a stdio session's end ends. Every request needs the bearer token (a file made 0600 if absent); a request with an `Origin` or a cross-site `Sec-Fetch-Site`, or a non-loopback `Host`, is refused. `--session-idle` (30 min), `--max-sessions` (16), `--no-stdio` and `--exit-with-stdio`. The address and token file are written to stderr and told by `derive` (`connect`: `url` or `socket`, `token_file`).
+- Added: a connection's `X-Workspace-Redeem` header at initialize opens the derived place that secret names at once; in it `make`, `derive`, `drop` and `sweep` are refused. A wrong secret is 403; 16 in a minute are 429 for a minute.
+- Added: `box.Server.HTTPHandler`, `NewConn` (`Conn`, `ConnectInfo`, `SetConnect`) and `offer.Server.MCPServer`.
+
 ## v0.0.14 - 2026-12-19
 
 - Added: services (agentworkspace's machine 4). The box config's `services` member (`file`, `images`, `ready_seconds`, `volume_bytes`, `max`) names the person's compose file, read at each make (from committed `HEAD` in clone mode, from disk when outside `--dir`, refused inside `--dir` in mode rw), checked against the image allow-list and handed to the maker (`box.Options.Services`). A make that had services reports its failures in fixed sentences. The place statement renders the `internal` network and lists the services. The set `workspace-mcp/service` (`services`, `service_logs`, `service_restart`) is offered when the maker is a `workspace.ServiceRunner`.

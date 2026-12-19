@@ -491,9 +491,7 @@ ids taken out of its text. A child's tools are refused with "the parent place en
 One server process holds a parent and its children, because a place has one holder. A secret
 is redeemed at the server that made it, in a session of that server: `box.Server.Connect` once
 for each session, in process (`command.Options.NewBoxServer` makes the server a Go program serves
-itself, as dax does). The `box` command serves standard input and output, one session, so a
-client in another process that wants a second session needs a listener on the same server (an
-HTTP handler calling `Server.Connect` for each session), which is not built.
+itself, as dax does), or over HTTP: see [Serving many connections](#serving-many-connections).
 
 `serve --ecosystem-checks=<list|all>` (and `command.Options.EcosystemChecks`; `check.InPlaceOptions.Derived`
 for a harness building the set in process) derives the checks of [Checks from the ecosystem](#checks-from-the-ecosystem)
@@ -504,6 +502,55 @@ as they are now; nothing is restored, so a pass is not definitive". A `--checks`
 derived one. A derived check's run also claims `check:derived:<ecosystem>`, so a harness can ask before the first
 run; the status and output claims are unchanged. A directory with no project offers no check set, and the
 statement says so.
+
+### Serving many connections
+
+```
+workspace-mcp box --config F --listen ADDR [--token-file FILE] [--session-idle 30m] [--max-sessions 16] [--no-stdio] [--exit-with-stdio=false]
+```
+
+`--listen` makes the one box server reachable by many connections at once, over MCP's
+streamable HTTP, on this machine: `127.0.0.1:PORT`, `[::1]:PORT`, `localhost:PORT` (port 0 picks
+one) or `unix:/absolute/path.sock`. Any other host is refused at start. Each connection that
+initializes is a session of its own, with a place of its own, as a stdio session is; the server
+process holds them all, so a peer's place can be opened by a connection of another process.
+
+- **Two ways a peer's place is opened.** A connection that calls `make {secret}` opens it as
+  before. A connection that sends the header `X-Workspace-Redeem: <secret>` on the request that
+  initializes its MCP session is opened as that derived place at once, before any tool call; in
+  that connection `make`, `derive`, `drop` and `sweep` are refused ("this connection was opened
+  for a place"), and `status` and the place's tools work. A wrong, spent or expired secret is
+  answered 403 and "this secret opens nothing"; 16 wrong secrets in a minute are answered 429 for
+  a minute. The header is read only at initialize, never logged or echoed, and kept as the hash
+  the secret is always kept as.
+- **Where it listens.** The address bound and the token file are written to stderr, one line each
+  (`box: listening on http://127.0.0.1:41873/`, `box: token file /path`), and the harness-only
+  `derive` result gains `connect: {url | socket, token_file}` so a harness can tell a peer where to
+  connect. Never the token.
+- **The token.** `--token-file` is required with a TCP address and optional with a unix socket (its
+  mode, 0600, is then the gate). If the file does not exist it is made, 0600, holding 32 random
+  bytes in base64url; if it exists it must be a regular file of your own, not readable or writable
+  by group or others, and not empty. It must lie outside `--dir`. Every request must carry
+  `Authorization: Bearer <token>` (compared in constant time) or is answered 401 with no body.
+  Give the token to a peer's harness by the file, never in a place, a command line or a result.
+- **Only this machine, and not a browser.** A request with an `Origin` header or a `Sec-Fetch-Site`
+  other than `same-origin` or `none` is refused, and over TCP the `Host` must be `localhost` or a
+  loopback address. A unix socket is created 0600 in a directory that exists, is yours and is not
+  writable by group or others; not an abstract name, not a path over 100 bytes, not inside `--dir`;
+  a stale socket file (one that refuses connections) is replaced, anything else at the path is
+  refused; it is removed at the end.
+- **When a connection ends.** A session ends when its client deletes it, or starts no request for
+  `--session-idle`; then it ends exactly as a stdio session's end does: its place is returned, or,
+  for a peer's, rests (the secret opens it again), or is left for the sweep if it holds derived
+  places or a return failed. Past `--max-sessions` a connection is answered 503. At SIGINT or
+  SIGTERM (or the stdio client's end, below) the listener stops and every session ends this way
+  before the process exits.
+- **Standard input.** With `--listen`, a terminal or `/dev/null` as input is not served: the process
+  serves the listener until SIGINT or SIGTERM. A piped input is served as one more session
+  (the parent), and with `--exit-with-stdio` (the default) everything ends when that client does;
+  `--exit-with-stdio=false` keeps the listener. `--no-stdio` never serves input.
+
+A Go program serves the same over its own listener with `box.Server.HTTPHandler`.
 
 ### Services
 
