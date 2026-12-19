@@ -102,7 +102,7 @@ func (e *safeError) Unwrap() error { return e.err }
 // the reader's notes. A refusal is an error whose text is safe for the model.
 func (s *session) readServices(ctx context.Context, mode workspace.MakeMode) ([]workspace.Service, []string, error) {
 	cfg := s.srv.o.Services
-	fromProject := cfg.Read == nil && cfg.Project != nil && !s.srv.o.ProjectFileOff && mode == workspace.ModeClone && len(s.srv.o.Request.From) == 0
+	fromProject := cfg.Read == nil && cfg.Project != nil && !s.srv.o.ProjectFileOff && mode == workspace.ModeClone && len(s.srv.o.Request.From) == 0 && s.srv.o.Request.Workdir == ""
 	if cfg.Read == nil && !fromProject {
 		return nil, nil, nil
 	}

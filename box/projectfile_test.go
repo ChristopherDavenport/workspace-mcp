@@ -287,3 +287,34 @@ func TestAFoundPlaceAddsExactlyTheProjectChecksOfItsFirstMake(t *testing.T) {
 		t.Errorf("the statement:\n%s", text)
 	}
 }
+
+func TestAPlaceBelowItsLocationStartsNoServicesFromTheProject(t *testing.T) {
+	var calls int
+	m := newSvcFake(t)
+	o := svcOptions(m, nil)
+	o.Services.Project = projectReader(&calls, "x")
+	o.Request.Workdir = "sub"
+	if _, err := mk(t, client(t, newBox(t, o)), `{}`); err != nil || calls != 0 || len(m.reqs[0].Services) != 0 {
+		t.Errorf("a place below its location read the project's services: %d calls, %+v, %v", calls, m.reqs, err)
+	}
+}
+
+func TestInRWModeAProjectNamingServicesStartsNoneAndTheNoteSaysWhy(t *testing.T) {
+	m := newCheckMaker(t)
+	writeTree(t, m.dir, map[string]string{"workspace.md": "---\nservices:\n  file: compose.yaml\n---\nbody\n"})
+	var calls int
+	o := checkOptions(m)
+	o.Maker = svcCheckMaker{m}
+	o.Allow.RW = true
+	o.Services = Services{Project: projectReader(&calls, "x"), Caps: workspace.ServiceCaps{MaxServices: 8, Images: []string{"postgres:*"}}}
+	c := cli{t: t, r: client(t, newBox(t, o))}
+	if _, err := mk(t, c.r, `{"mode":"rw"}`); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Errorf("the project's services were read in rw mode: %d", calls)
+	}
+	if text := statementText(t, c); !strings.Contains(text, "its checks and services are not in force: this place is your own directory") {
+		t.Errorf("the statement:\n%s", text)
+	}
+}
