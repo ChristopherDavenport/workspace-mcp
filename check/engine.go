@@ -535,7 +535,7 @@ const (
 )
 
 // checkNameRE is the names a check may have.
-var checkNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+var checkNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,39}$`)
 
 // Check is one named check of a box's config: a plan the maker runs over a
 // snapshot of the place, and whether the box refuses writes to the paths the
@@ -620,14 +620,14 @@ func servicesAre(have []string) string {
 }
 
 // CheckChecks reports the first fault of a config's checks: a name outside
-// [a-z][a-z0-9_-]{0,31}, a plan that does not Check, a restore pattern the
+// [a-z][a-z0-9_-]{0,39}, a plan that does not Check, a restore pattern the
 // maker's grammar refuses, a check that refuses writes but restores nothing, or
 // a description that is not one short line.
 func CheckChecks(cs map[string]Check) error {
 	for _, name := range slices.Sorted(maps.Keys(cs)) {
 		ck := cs[name]
 		if !checkNameRE.MatchString(name) {
-			return fmt.Errorf("check name %q is not [a-z][a-z0-9_-]{0,31}", name)
+			return fmt.Errorf("check name %q is not [a-z][a-z0-9_-]{0,39}", name)
 		}
 		if len(ck.Plan.Services) > 0 {
 			return fmt.Errorf("check %q: the services of a check go in its own services member, not inside plan", name)

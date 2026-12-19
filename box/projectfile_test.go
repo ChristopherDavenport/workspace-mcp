@@ -318,3 +318,23 @@ func TestInRWModeAProjectNamingServicesStartsNoneAndTheNoteSaysWhy(t *testing.T)
 		t.Errorf("the statement:\n%s", text)
 	}
 }
+
+func TestANestedProjectChecksFittedNameOfUpTo40BytesIsOffered(t *testing.T) {
+	long := "integration-tests-with-long-name" // 32 bytes; the nested name adds -<slug>
+	c := projectKit(t, map[string]string{
+		"workspace.md":     "---\nchecks:\n  unit:\n    run: [\"true\"]\n    restore: [\"**/*_test.go\"]\n---\n",
+		"web/workspace.md": "---\nchecks:\n  " + long + ":\n    run: [\"true\"]\n    restore: [\"**/*_test.go\"]\n---\n",
+	}, nil)
+	var found string
+	for _, n := range statusNames(t, c) {
+		if strings.HasPrefix(n, long) {
+			found = n
+		}
+	}
+	if len(found) < 33 || len(found) > 40 {
+		t.Errorf("the nested check is %q (%d bytes), want one of 33 to 40 bytes offered", found, len(found))
+	}
+	if text := statementText(t, c); strings.Contains(text, "not a valid check here") {
+		t.Errorf("a check was left out:\n%s", text)
+	}
+}

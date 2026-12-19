@@ -278,7 +278,7 @@ runs, and a program that resolves inside the served directory, or is not found, 
 ### Checks
 
 `checks` in the config names checks: `{ "<name>": {"plan": ..., "refuse_writes":
-bool, "description": "..."} }`. A name is `[a-z][a-z0-9_-]{0,31}`. The plan is
+bool, "description": "..."} }`. A name is `[a-z][a-z0-9_-]{0,39}`. The plan is
 agentworkspace's `Plan` as JSON: a `build` step (commands run in one container,
 no project code meant to run in it), a `run` step (each command in a container
 of its own, where the person's tests run), the `restore` patterns laid over the
