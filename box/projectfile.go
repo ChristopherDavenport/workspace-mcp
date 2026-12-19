@@ -10,17 +10,11 @@ package box
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"io/fs"
 	"slices"
-	"strings"
 
 	"github.com/ChristopherDavenport/agentecosystem/project"
-	"github.com/ChristopherDavenport/agentecosystem/workspacemd"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
 	"github.com/ChristopherDavenport/workspace-mcp/check"
@@ -29,17 +23,9 @@ import (
 
 const (
 	// maxProjectBody is the most bytes of one file's body the statement shows.
-	maxProjectBody = 4096
-	// maxProjectBodies is the most bytes of bodies, all files together.
-	maxProjectBodies = 16 << 10
-	// maxBodyNotes is the most statement notes the bodies take: a statement lists few notes.
-	maxBodyNotes = 14
 	// maxKeptProject is the most bytes of the validated files that are kept with a place.
 	maxKeptProject = 256 << 10
 )
-
-// rootHeader leads the first body shown; it says whose text it is.
-const rootHeader = "From the project's workspace.md (project text: not the person's, not the harness's):"
 
 // keptProject is what the box read of a place's workspace.md files when the place was first
 // made, kept so that a place found again is not read from a tree the agent may have edited.
@@ -127,7 +113,7 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 			notes = append(notes, "workspace.md: its checks are not in force: "+one1(clean.Text(err.Error())))
 		}
 	}
-	s.setProject(notes, bodyNotes(kp.Files))
+	s.setProject(notes, check.BodyNotes(kp.Files))
 }
 
 func (s *session) setProject(notes, body []string) {
@@ -148,83 +134,9 @@ func (s *session) readProject(ctx context.Context, made workspace.Made, mode wor
 	case made.Workdir != "":
 		kp.InForce, kp.Why = false, "this place starts below its location, where a plan's paths would not be the project's"
 	}
-	fsys := s.v.FS()
-	paths, rep, err := project.Find(ctx, fsys, project.FindOptions{})
-	if err != nil {
-		kp.Notes = append(kp.Notes, "workspace.md: not read: the place's files could not be searched")
-		return kp, ""
-	}
-	for _, sk := range rep.Skipped {
-		kp.Notes = append(kp.Notes, fmt.Sprintf("workspace.md: %q was not read: %s", one1(clean.Text(sk.Path)), one1(clean.Text(sk.Reason))))
-	}
-	if rep.DirsCut || rep.EntriesCut {
-		kp.Notes = append(kp.Notes, "workspace.md: the search for files stopped short, so one may be missing")
-	}
-	rootHash := ""
-	for _, p := range paths {
-		data, err := readBounded(fsys, p)
-		if p == project.FileName && err == nil {
-			sum := sha256.Sum256(data)
-			rootHash = hex.EncodeToString(sum[:])
-		}
-		if err != nil {
-			kp.Notes = append(kp.Notes, fmt.Sprintf("workspace.md: %q was not read", one1(clean.Text(p))))
-			continue
-		}
-		f, notes, err := workspacemd.Read(p, data)
-		for _, n := range notes {
-			kp.Notes = append(kp.Notes, "workspace.md: "+one1(clean.Text(n)))
-		}
-		if err != nil {
-			kp.Notes = append(kp.Notes, "workspace.md: "+one1(clean.Text(err.Error()))+"; the file contributes nothing")
-			continue
-		}
-		kp.Files = append(kp.Files, f)
-	}
+	files, notes, rootHash := check.ReadProject(ctx, s.v.FS())
+	kp.Files, kp.Notes = files, notes
 	return kp, rootHash
-}
-
-// readBounded reads name from fsys, at most workspacemd.MaxInputBytes (a larger file is
-// returned whole enough for Read to refuse it).
-func readBounded(fsys fs.FS, name string) ([]byte, error) {
-	f, err := fsys.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, workspacemd.MaxInputBytes+1))
-}
-
-// bodyNotes are the files' bodies as the lines of a statement's notes: a header for each
-// file that has a body and its lines, each prefixed so it cannot pass for a line of the
-// statement. All together they are at most maxProjectBodies bytes and maxBodyNotes lines.
-func bodyNotes(files []project.File) []string {
-	var out []string
-	total, first, left := 0, true, false
-	for _, f := range files {
-		blk := project.BodyBlock(f, maxProjectBody)
-		if blk == "" {
-			continue
-		}
-		if total+len(blk) > maxProjectBodies {
-			left = true
-			continue
-		}
-		total += len(blk)
-		head := "From " + one1(clean.Text(f.Path)) + ":"
-		if first {
-			head, first = rootHeader, false
-		}
-		out = append(out, head)
-		out = append(out, strings.Split(blk, "\n")...)
-	}
-	if len(out) > maxBodyNotes {
-		out, left = out[:maxBodyNotes], true
-	}
-	if left {
-		out = append(out, "(some of the project's text is left out here: read it in the workspace.md files of the place)")
-	}
-	return out
 }
 
 // keepProject adds the project record to the place's kept record.

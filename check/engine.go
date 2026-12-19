@@ -287,6 +287,15 @@ func (e *Engine) facts(action, name string) agenttool.Facts {
 			// A derived check that runs project code here: a harness may ask before the first run.
 			calls = append(calls, subject("check:derived:"+one(ck.Ecosystem)))
 		}
+		if ck, ok := e.get(name); ok && ck.InPlace && ck.Project != "" {
+			// A project's check runs the project's own commands here: a harness may ask before the
+			// first run of this file's content, and again when the file changes.
+			h := ck.ProjectHash
+			if len(h) > 16 {
+				h = h[:16]
+			}
+			calls = append(calls, subject("check:project:"+h))
+		}
 	}
 	return agenttool.Facts{Calls: calls}
 }

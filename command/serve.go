@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/ChristopherDavenport/agentecosystem/checks"
+	"github.com/ChristopherDavenport/agentecosystem/project"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -58,6 +59,7 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 	serversFile := fs.String("servers", "", "a JSON file declaring MCP servers a client may start, each run in --dir ({\"servers\":[{\"name\",\"description\",\"command\",\"args\",\"env\"}]}); needs --processes; outside --dir, owned by this user and writable by no other; each command an absolute path or a bare name, of a program outside --dir; no secrets, since the client can run commands here")
 	languageServers := fs.String("language-servers", "", "the language servers a query or language_server start may start, as a comma list of ecosystems ("+strings.Join(languageNames(), ", ")+") or all; empty offers no language tools. A language server runs the project's code to analyse it, so naming an ecosystem here is the consent to start its server; nothing starts one but a query or language_server start; needs a workspace that starts processes")
 	checksFile := fs.String("checks", "", "a JSON file naming checks the model may run in place ({\"checks\":{name:{plan,description}},\"check_kept_runs\":N,\"check_clip_bytes\":N}, the box config's shape): read once at start from this machine, outside --dir; each runs its plan's commands in --dir through the workspace, so its result says definitive:false; restore, remove, baseline and refuse_writes are refused. The file and its commands are out of reach of the file tools, not of bash, which runs as the same user on this machine; one serve process shares its check state across all its sessions")
+	projectFile := fs.String("project-file", "off", "on or off (the default): read workspace.md files in --dir at start: the checks they declare (run in place as you, over files this session can write: never definitive, and the first line of each check's claim is check:project:<hash of the file>, so a harness can ask before running a changed file) and their text, which is shown with the place statement as the project's. Off by default because a served directory has no one to ask: turning it on is the consent to run the commands a workspace.md names. Services a workspace.md names are never started here. Your --checks and the shipped ecosystem checks win over a project's check of the same name")
 	ecoChecks := fs.String("ecosystem-checks", "", "the ecosystems (go, rust, typescript, python, or all; a comma list) whose checks to derive from the projects in --dir, with no config: go-test and go-vet for a Go module. They run in place, through the workspace, on this machine as you, over files the session can write: nothing is restored and a pass is not definitive. Off by default. --checks entries of the same name replace them")
 	languageMax := fs.Int("language-servers-max", 0, "the most language servers that run at once (0 is the library's default, 4): a start past it stops the one idle longest, and says so")
 	var passEnv []string
@@ -222,6 +224,10 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 			return 2
 		}
 	}
+	if *projectFile != "on" && *projectFile != "off" {
+		fmt.Fprintf(std.Err, "%s: --project-file %q: want on or off\n", name, *projectFile)
+		return 2
+	}
 	var language []string
 	if *languageServers != "" {
 		l, err := lang.Resolve(strings.Split(*languageServers, ","))
@@ -239,7 +245,7 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 		processes: *processes, maxRead: *maxRead, place: made, observe: *observe, env: env,
 		kind: *kind, ref: *ref, host: *host, instance: *instance, project: *project,
 		servers: servers, programs: programs, language: language, languageMax: *languageMax,
-		checks: checks, ecosystem: ecosystem, checkKept: checkKept, checkClip: checkClip, checkState: o.CheckStateDir, stderr: std.Err,
+		checks: checks, ecosystem: ecosystem, projectFile: *projectFile == "on", checkKept: checkKept, checkClip: checkClip, checkState: o.CheckStateDir, stderr: std.Err,
 	}); err != nil {
 		fmt.Fprintf(std.Err, "%s: %v\n", o.name(), err)
 		return 1
@@ -263,6 +269,8 @@ type serveOptions struct {
 	checks                             map[string]check.Check     // the checks that run in place; none offers no check tools
 	ecosystem                          []string                   // the ecosystems whose checks are derived from the served directory
 	derived                            []check.Derived            // what was derived from the served directory
+	projectFile                        bool                       // read the served directory's workspace.md files
+	projectChecks                      []project.Named            // their checks, merged with the names above
 	checkKept, checkClip               int                        // the kept runs and the clip of their results; 0 is the default
 	checkState                         string                     // where the runs keep their output; "" is under the user's cache directory
 	stderr                             io.Writer                  // where what a result does not show is logged
@@ -409,7 +417,28 @@ func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so se
 			}
 		}
 	}
-	if len(so.checks) > 0 || len(derived) > 0 {
+	if so.projectFile {
+		files, notes, _ := check.ReadProject(ctx, ws.FS())
+		for _, n := range notes {
+			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: n}})
+		}
+		var dn, cn []string
+		for _, d := range derived {
+			dn = append(dn, d.Name)
+		}
+		for n := range so.checks {
+			cn = append(cn, n)
+		}
+		var mnotes []string
+		so.projectChecks, mnotes = project.Merge(files, dn, cn)
+		for _, n := range mnotes {
+			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: "workspace.md: " + strings.Join(strings.Fields(n), " ")}})
+		}
+		for _, l := range check.BodyNotes(files) {
+			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: l}})
+		}
+	}
+	if len(so.checks) > 0 || len(derived) > 0 || len(so.projectChecks) > 0 {
 		so.derived = derived
 		eng, err := inPlaceChecks(dir, files, so)
 		if err != nil {
@@ -501,7 +530,7 @@ func loadChecks(path string) (checksFile, error) {
 // a harness that builds the set in process says the same.
 func inPlaceChecks(dir string, files *tools.Files, so serveOptions) (*check.Engine, error) {
 	return check.NewInPlaceEngine(files, so.checks, check.InPlaceOptions{
-		Dir: dir, StateDir: so.checkState, KeptRuns: so.checkKept, ClipBytes: so.checkClip, Derived: so.derived,
+		Dir: dir, StateDir: so.checkState, KeptRuns: so.checkKept, ClipBytes: so.checkClip, Derived: so.derived, Project: so.projectChecks,
 		OnError: func(ref string, err error) {
 			if so.stderr != nil {
 				fmt.Fprintf(so.stderr, "workspace-mcp: check %s: %v\n", ref, err)
