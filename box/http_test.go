@@ -416,6 +416,34 @@ func TestClosingTheServerEndsEveryHTTPSession(t *testing.T) {
 	}
 }
 
+// A close with live sessions of every kind returns, and settles each place: the
+// connections' own are returned, a redeemed child's rests, and the parent that holds
+// work is left (not returned), as a hang-up leaves it.
+func TestClosingTheServerSettlesEveryLiveSessionKind(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	k.mustDial("").must("make", `{}`)
+	k.mustDial("").must("make", `{}`)
+	parent := k.parent()
+	d := k.derive(parent)
+	child := k.mustDial(d.Secret)
+	if _, isErr := child.do("status", `{}`); isErr {
+		t.Fatal("status refused in the child")
+	}
+	if err := closeWithin(t, k.srv); err != nil && !strings.Contains(err.Error(), "was left") {
+		t.Fatalf("close: %v", err)
+	}
+	_, returned, _ := k.m.recorded()
+	if len(returned) < 2 {
+		t.Errorf("returned %v, want at least the two connections' places", returned)
+	}
+	k.m.pmu.Lock()
+	rested := len(k.m.rested)
+	k.m.pmu.Unlock()
+	if rested != 1 {
+		t.Errorf("%d places rested, want the child's", rested)
+	}
+}
+
 func TestDeriveTellsWhereTheServerListensAndNeverTheToken(t *testing.T) {
 	k := newHTTPKit(t, HTTPOptions{}, nil)
 	k.srv.SetConnect(&ConnectInfo{URL: "http://127.0.0.1:1/", TokenFile: "/tmp/tok"})
