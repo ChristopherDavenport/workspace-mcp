@@ -11,6 +11,7 @@ require (
 	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.41
 	github.com/ChristopherDavenport/agentturn v0.0.52
 	github.com/ChristopherDavenport/agentworkspace v0.0.24-0.20261219192735-1b6562aca14c
+	github.com/ChristopherDavenport/agentworkspace/compose v0.0.0-20261219192735-1b6562aca14c
 	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.24-0.20261219192735-1b6562aca14c
 	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.24-0.20261219192735-1b6562aca14c
 	github.com/ChristopherDavenport/openresponses v0.0.26
