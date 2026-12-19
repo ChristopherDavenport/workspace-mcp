@@ -212,6 +212,34 @@ to run by hand. The sidecar and the place's offering both run this same
 binary inside linux containers, so it must be a static linux build
 (`CGO_ENABLED=0`).
 
+### Checks from the ecosystem
+
+A project needs no check config to be checked. A box derives checks from the place's own projects
+(agentecosystem's `checks` package, from the marker files: a `go.mod`, a `Cargo.toml`, a `package.json`
+or `tsconfig.json`, a `pyproject.toml`...): a Go project gets `go-test` (`go test -json ./...`, read by the
+`go-test-json` reader) and `go-vet`; a project in a directory gets `go-test-<dir>`; several modules each
+their own. The config member `ecosystem_checks` is `"all"` (the default), `"off"`, or a list of ecosystems;
+`box.Options.EcosystemChecks` is the same for a Go program (`Enabled`, and `Kinds` to keep `test` or `vet`).
+
+The checks are derived at `make`, before any call of the model, from the place's tree through the place's own
+files: for a place just made that is the tree as pinned. A persistent place found again is read as found, and
+the statement says so; a place started below its location derives nothing, and says so. A check you
+configure by the same name replaces the derived one. Each check's line in the statement and in `check_status`
+says where it comes from and what protects it: `check go-test: <what it does> (from the go project in <dir>; your
+tests are restored from the commit you started at: **/*_test.go, **/testdata/**)`. Restoring alone protects the
+tests, so `refuse_writes` is off for a derived check; to turn it on, name the same check in `checks` with
+`refuse_writes` and the plan you want. The tool description is fixed before the place exists, so it says that
+derived checks are added at `make`; `check_status` lists every check.
+
+A check's `reader` (`exit`, `go-test-json`, `tap`, `junit`) reads the run step's output here, outside the place:
+the result gains `tests: {passed, failed, skipped, failures: [{package, test, output}], more_failures, truncated,
+unparsed}`, at most 20 failures with the last 1 KiB of each one's output, cleaned of control and bidi characters
+and in a `  | ` block; `check_status` carries the counts and the failing names. The exit status still judges: if
+the reader and the status disagree, a note says so. If the place's image lacks the toolchain, a command's exit
+127 becomes a note that the image has no `go`. In a place with no pin the derived check still runs, restoring
+nothing, and says the tests were NOT restored and `definitive` is false. `serve --ecosystem-checks` does the same
+over the served directory, in place (see Checks in place).
+
 ### Checks
 
 `checks` in the config names checks: `{ "<name>": {"plan": ..., "refuse_writes":

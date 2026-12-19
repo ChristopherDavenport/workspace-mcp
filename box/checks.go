@@ -15,6 +15,7 @@ import (
 	"maps"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -70,13 +71,13 @@ func parseRestore(name string, pats []string) ([]workspace.RestorePattern, error
 
 // newChecks validates cs. It is nil when the maker cannot run plans and name
 // trees, or no check is named, and then the check set is not offered.
-func newChecks(m workspace.Maker, cs map[string]Check, kept int) (*checks, error) {
+func newChecks(m workspace.Maker, cs map[string]Check, kept int, eco bool) (*checks, error) {
 	if err := CheckChecks(cs); err != nil {
 		return nil, fmt.Errorf("box: %w", err)
 	}
 	r, okR := m.(workspace.PlanRunner)
 	n, okN := m.(workspace.TreeNamer)
-	if len(cs) == 0 || !okR || !okN {
+	if (len(cs) == 0 && !eco) || !okR || !okN {
 		return nil, nil
 	}
 	if kept <= 0 {
@@ -99,7 +100,29 @@ func (b boxSource) Run(ctx context.Context, plan workspace.Plan) (workspace.RunR
 	if err != nil {
 		return workspace.RunResult{}, err
 	}
-	return b.s.srv.checks.runner.Run(ctx, m.ID, plan)
+	res, err := b.s.srv.checks.runner.Run(ctx, m.ID, plan)
+	if errors.Is(err, workspace.ErrNoPin) && b.s.derivedPlan(plan) {
+		// A place with no pin of the person's tree cannot restore the tests. A derived
+		// check still runs, over the tree as it is, and the result says so: nothing was
+		// restored, so it is not definitive.
+		plan.Restore, plan.Remove, plan.Baseline = nil, nil, nil
+		res, err = b.s.srv.checks.runner.Run(ctx, m.ID, plan)
+		if err == nil {
+			res.NoPin = true
+		}
+	}
+	return res, err
+}
+
+// derivedPlan says whether plan is the plan of a check derived from an ecosystem.
+func (s *session) derivedPlan(plan workspace.Plan) bool {
+	cs, _ := s.engine.Snapshot()
+	for _, c := range cs {
+		if c.Ecosystem != "" && reflect.DeepEqual(c.Plan, plan) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b boxSource) Tree(ctx context.Context) ([]workspace.RepoTree, error) {
@@ -115,6 +138,7 @@ func (s *session) newEngine() (*check.Engine, error) {
 	o := s.srv.o
 	return check.New(check.Options{
 		Checks:    s.srv.checks.byName,
+		Late:      len(s.srv.o.EcosystemChecks.Enabled) > 0,
 		Source:    boxSource{s},
 		KeptRuns:  o.KeptRuns,
 		ClipBytes: o.ClipBytes,

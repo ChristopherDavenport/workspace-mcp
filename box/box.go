@@ -102,6 +102,11 @@ type Options struct {
 	// (and --language-servers-max) to the argv Offer gives unless that argv has the
 	// flag already. A harness sets Language and nothing else of it.
 	Language Language
+	// EcosystemChecks derives checks from the place's projects when it is made: a Go
+	// project gets go-test and go-vet with no config. Enabled names the ecosystems (go,
+	// rust, typescript, python), or all; none derives nothing. A configured check of the
+	// same name replaces a derived one.
+	EcosystemChecks EcosystemChecks
 	// Peers bound the derived places a parent's session holds, when the maker keeps
 	// them (workspace.Deriver, PeerPlaces and Bringer): how many at once, and how long
 	// one waits to be opened. Without those interfaces the peer tools are not offered
@@ -118,6 +123,14 @@ type Language struct {
 	Servers []string
 	// Max is the most servers running at once; 0 is the library's default.
 	Max int
+}
+
+// EcosystemChecks is what a box derives its checks from.
+type EcosystemChecks struct {
+	// Enabled are the ecosystems, or "all"; none is none.
+	Enabled []string
+	// Kinds restricts the kinds of check ("test", "vet"); none is every kind.
+	Kinds []string
 }
 
 // boxKind is the kind a box names its offering by, before a place is made.
@@ -175,7 +188,7 @@ func NewServer(o Options) (*Server, error) {
 	if k, ok := o.Maker.(interface{ KeptRuns() int }); ok && o.KeptRuns == 0 {
 		o.KeptRuns = k.KeptRuns()
 	}
-	cks, err := newChecks(o.Maker, o.Checks, o.KeptRuns)
+	cks, err := newChecks(o.Maker, o.Checks, o.KeptRuns, len(o.EcosystemChecks.Enabled) > 0)
 	if err != nil {
 		return nil, err
 	}

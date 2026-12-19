@@ -161,6 +161,8 @@ func (e *Engine) get(name string) (Check, bool) {
 }
 
 // snapshot is the checks and their names now.
+func (e *Engine) Snapshot() (map[string]Check, []string) { return e.snapshot() }
+
 func (e *Engine) snapshot() (map[string]Check, []string) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -210,6 +212,9 @@ func (e *Engine) Notes() []workspace.Note {
 		if ck.Description != "" {
 			t += ": " + ck.Description
 		}
+		if ck.Origin != "" {
+			t += " (" + ck.Origin + ")"
+		}
 		if e.o.Mark != nil {
 			t += e.o.Mark(n, ck, true)
 		}
@@ -227,6 +232,9 @@ func (e *Engine) list() string {
 		b.WriteString("\n- " + n)
 		if ck.Description != "" {
 			b.WriteString(": " + ck.Description)
+		}
+		if ck.Origin != "" {
+			b.WriteString(" (" + ck.Origin + ")")
 		}
 		if e.o.Mark != nil {
 			b.WriteString(e.o.Mark(n, ck, false))
@@ -251,7 +259,14 @@ func (e *Engine) facts(action, name string) agenttool.Facts {
 	if name != "" {
 		s += ":" + name
 	}
-	return agenttool.Facts{Calls: append(calls, subject(s))}
+	calls = append(calls, subject(s))
+	if action == "run" {
+		if ck, ok := e.get(name); ok && ck.InPlace && ck.Ecosystem != "" {
+			// A derived check that runs project code here: a harness may ask before the first run.
+			calls = append(calls, subject("check:derived:"+one(ck.Ecosystem)))
+		}
+	}
+	return agenttool.Facts{Calls: calls}
 }
 
 type noArgs struct {
@@ -259,7 +274,11 @@ type noArgs struct {
 }
 
 func (e *Engine) checkTool() agenttool.Tool {
-	return tool(ToolCheck, e.o.Intro+e.list(),
+	late := ""
+	if e.o.Late {
+		late = "\nChecks derived from the place's ecosystems are added when the place is made; check_status lists every check."
+	}
+	return tool(ToolCheck, e.o.Intro+e.list()+late,
 		func(ctx context.Context, a checkArgs) (agenttool.Result, error) {
 			if _, ok := e.get(a.Name); !ok {
 				return failed(fmt.Errorf("no check named %q; the checks are: %s", a.Name, strings.Join(e.Names(), ", ")))
@@ -317,6 +336,9 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	r.definitive, r.notDef = e.o.Definitive(res)
 	r.state, r.why = judge(ck.Plan, res)
 	r.tests, r.readNotes = readTests(ck, res)
+	if res.NoPin && ck.Ecosystem != "" {
+		r.readNotes = append(r.readNotes, "the tests were NOT restored: this place has no pin of the person's tree, so the run is over the tree as it is and is not definitive")
+	}
 	r.readNotes = append(r.readNotes, notFoundNotes(ck.Plan, res)...)
 	if r.tests != nil {
 		switch {
@@ -489,9 +511,11 @@ type Check struct {
 	// Ecosystem and Origin are set on a check derived from a project's ecosystem: its
 	// name (go) and the words that say where it comes from; Notes are what the derivation
 	// says of its width. They are not config.
-	Ecosystem string   `json:"-"`
-	Origin    string   `json:"-"`
-	Notes     []string `json:"-"`
+	Ecosystem string `json:"-"`
+	Origin    string `json:"-"`
+	// InPlace says a derived check runs in place, so that its run claims check:derived.
+	InPlace bool     `json:"-"`
+	Notes   []string `json:"-"`
 }
 
 // CheckChecks reports the first fault of a config's checks: a name outside

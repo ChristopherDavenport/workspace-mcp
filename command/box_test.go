@@ -587,3 +587,29 @@ func TestBoxConfigPeers(t *testing.T) {
 		t.Error("the docker maker is not a Bringer")
 	}
 }
+
+func TestBoxConfigEcosystemChecks(t *testing.T) {
+	for body, want := range map[string][]string{
+		`{"image":"i"}`:                                  {"all"},
+		`{"image":"i","ecosystem_checks":"all"}`:         {"all"},
+		`{"image":"i","ecosystem_checks":"off"}`:         nil,
+		`{"image":"i","ecosystem_checks":[]}`:            nil,
+		`{"image":"i","ecosystem_checks":["go","rust"]}`: {"go", "rust"},
+		`{"image":"i","ecosystem_checks":"go"}`:          {"go"},
+	} {
+		cfg, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", body))
+		if err != nil {
+			t.Errorf("%s: %v", body, err)
+			continue
+		}
+		o := Options{}.boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t))
+		if !slices.Equal(o.EcosystemChecks.Enabled, want) {
+			t.Errorf("%s: enabled %v; want %v", body, o.EcosystemChecks.Enabled, want)
+		}
+	}
+	for _, body := range []string{`{"image":"i","ecosystem_checks":["cobol"]}`, `{"image":"i","ecosystem_checks":["go","off"]}`, `{"image":"i","ecosystem_checks":7}`} {
+		if _, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", body)); err == nil {
+			t.Errorf("%s was accepted", body)
+		}
+	}
+}
