@@ -74,6 +74,54 @@ func TestLoadBoxConfigReadsEveryField(t *testing.T) {
 	}
 }
 
+// TestLoadBoxConfigReadsTheChecks: a check's plan, refused writes and
+// description read back, with the kept runs and the clip, and reach the box's
+// options.
+func TestLoadBoxConfigReadsTheChecks(t *testing.T) {
+	path := writeFile(t, t.TempDir(), "box.json", `{
+		"image": "i",
+		"check_kept_runs": 3,
+		"check_clip_bytes": 512,
+		"checks": {"test": {
+			"plan": {"build": [{"argv": ["go", "test", "-c", "-o", "{out}/t.test", "."]}], "run": [{"argv": ["{out}/t.test"], "dir": "pkg"}], "restore": ["**/*_test.go"], "timeout_seconds": 60},
+			"refuse_writes": true,
+			"description": "the person's tests"
+		}}
+	}`)
+	cfg, err := loadBoxConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ck, ok := cfg.Checks["test"]
+	if !ok || !ck.RefuseWrites || ck.Description != "the person's tests" || ck.Plan.TimeoutSeconds != 60 || ck.Plan.Run[0].Dir != "pkg" || ck.Plan.Restore[0] != "**/*_test.go" || ck.Plan.Build[0].Argv[4] != "{out}/t.test" {
+		t.Errorf("check %+v", cfg.Checks)
+	}
+	if cfg.CheckKeptRuns != 3 || cfg.CheckClipBytes != 512 {
+		t.Errorf("kept runs %d, clip %d", cfg.CheckKeptRuns, cfg.CheckClipBytes)
+	}
+	m, err := checkout.NewDocker(checkout.DockerOptions{StateDir: t.TempDir(), LockDir: t.TempDir(), MaxKeptRuns: cfg.CheckKeptRuns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := Options{}.boxOptions(cfg, boxFlags{dir: t.TempDir()}, m, nil, nil, standardSets(t))
+	// The docker maker is what the check set needs of a maker.
+	if _, ok := any(m).(workspace.PlanRunner); !ok {
+		t.Error("the docker maker is not a PlanRunner")
+	}
+	if _, ok := any(m).(workspace.TreeNamer); !ok {
+		t.Error("the docker maker is not a TreeNamer")
+	}
+	if d := (Options{}).boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); d.KeptRuns != checkout.DefaultMaxKeptRuns {
+		t.Errorf("the default kept runs are %d; want checkout's %d, read from the maker", d.KeptRuns, checkout.DefaultMaxKeptRuns)
+	}
+	if _, ok := any(m).(workspace.PinReader); !ok {
+		t.Error("the docker maker is not a PinReader")
+	}
+	if len(o.Checks) != 1 || o.KeptRuns != 3 || o.ClipBytes != 512 {
+		t.Errorf("box options: checks %v, kept %d, clip %d", o.Checks, o.KeptRuns, o.ClipBytes)
+	}
+}
+
 // TestLoadBoxConfigReadsTheNetwork: each internet value with its hosts reads
 // back; off, and no internet, names no hosts.
 func TestLoadBoxConfigReadsTheNetwork(t *testing.T) {
@@ -121,6 +169,12 @@ func TestLoadBoxConfigRefusesABadConfig(t *testing.T) {
 		{"hosts with off", `{"image": "i", "network": {"internet": "off", "allow": ["a.example"]}}`, `need network.internet "allow"`},
 		{"hosts with on", `{"image": "i", "network": {"internet": "on", "allow": ["a.example"]}}`, `need network.internet "allow"`},
 		{"an empty host", `{"image": "i", "network": {"internet": "allow", "allow": ["a.example", ""]}}`, "empty host"},
+		{"a check with a bad name", `{"image": "i", "checks": {"Test": {"plan": {"run": [{"argv": ["x"]}]}}}}`, "check name"},
+		{"a check with no run command", `{"image": "i", "checks": {"t": {"plan": {}}}}`, `check "t"`},
+		{"a check with an unknown field", `{"image": "i", "checks": {"t": {"plan": {"run": [{"argv": ["x"]}]}, "nope": 1}}}`, `unknown field "nope"`},
+		{"a check refusing writes that restores nothing", `{"image": "i", "checks": {"t": {"plan": {"run": [{"argv": ["x"]}]}, "refuse_writes": true}}}`, "restores no path"},
+		{"a restore pattern the maker refuses", `{"image": "i", "checks": {"t": {"plan": {"run": [{"argv": ["x"]}], "restore": ["a/*/b"]}}}}`, "wildcard"},
+		{"a negative kept runs", `{"image": "i", "check_kept_runs": -1}`, "are negative"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeFile(t, t.TempDir(), "box.json", tc.body)

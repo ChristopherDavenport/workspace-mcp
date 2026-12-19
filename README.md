@@ -167,6 +167,9 @@ The config is one JSON object, and an unknown field is refused:
 | `network.internet` | `off` (the default: no route out), `allow` (the hosts in `network.allow`) or `on` (any public host, on ports 80 and 443 only: the proxy's `*` names no port); `allow` and `on` go through an egress proxy |
 | `network.allow` | the hosts an `allow` network reaches, as the proxy's allow list takes them: a host, `*.domain`, or `*`, each with an optional `:port`; required with `allow`, refused with any other `internet` |
 | `servers` | the box's units, the MCP servers a client may start beside the place (see [Units](#units)) |
+| `checks` | the named checks the model may run over a snapshot of its place (see [Checks](#checks)) |
+| `check_kept_runs` | how many runs' output the maker keeps for each place; zero is the maker's default (8). The box reads the number back from the maker, which the result reports and `check_output` expires by |
+| `check_clip_bytes` | how much of the end of a command's output a check's result carries; zero is 4096 |
 
 A place's ecosystems are the shipped ones, and those the `--dir` project is
 (its `go.mod`, for one), detected when the server starts and named in each
@@ -174,9 +177,11 @@ A place's ecosystems are the shipped ones, and those the `--dir` project is
 fetch proxy, which is always set, whatever `network.internet` says. The
 config names no ecosystem.
 
-A session serves three tool sets. `workspace-mcp/place` holds `make`,
+A session serves three tool sets, and a fourth when checks are configured.
+`workspace-mcp/place` holds `make`,
 `return`, `abandon`, `status`, `discards` and `sweep`. `workspace-mcp/fetch`
-holds `fetch`. `workspace-mcp/standard` holds
+holds `fetch`. `workspace-mcp/check` holds `check`, `check_status` and
+`check_output` (see [Checks](#checks)). `workspace-mcp/standard` holds
 the standard tools, relayed into the place. The place's statement is the
 resource `workspace:///place`.
 
@@ -202,6 +207,90 @@ hidden `box egress` subcommand, which serves the proxy; it is not a command
 to run by hand. The sidecar and the place's offering both run this same
 binary inside linux containers, so it must be a static linux build
 (`CGO_ENABLED=0`).
+
+### Checks
+
+`checks` in the config names checks: `{ "<name>": {"plan": ..., "refuse_writes":
+bool, "description": "..."} }`. A name is `[a-z][a-z0-9_-]{0,31}`. The plan is
+agentworkspace's `Plan` as JSON: a `build` step (commands run in one container,
+no project code meant to run in it), a `run` step (each command in a container
+of its own, where the person's tests run), the `restore` patterns laid over the
+tree from the pin, the `remove` patterns, and bounds. Paths are relative to the
+location, and `{out}` names a directory the build step writes and the run step
+reads. A restore pattern is agentworkspace's `RestorePattern`: a path, `**/name`
+(a file name at any depth), `**/<glob>` (`**/*_test.go`: a glob in the final
+segment), `dir/**` or `**/<dir>/**` (`**/testdata/**`); no brace and no `[!`.
+
+The config is the server's own file. It is never read from the place's working
+tree, so nothing the model writes can add a check or change what one restores.
+The model names a check; it never gives a plan.
+
+The check set is offered only when the maker can run plans and name trees
+(agentworkspace's `PlanRunner` and `TreeNamer`, as the docker maker does) and a
+check is configured. Its tool descriptions list the checks.
+
+- `check {name}` runs the plan over a snapshot of the place. It is a task for a
+  client that takes tasks, and the call returns when the run ends for one that
+  does not. Runs of one place go in turn. The result is JSON: `check`, `run` (a
+  number the session counts from 1, given only to a run that was made), `state`
+  (`passed` or `failed`; `why` names the command), `definitive`, `trees`
+  (the tree of each repository the run was of), `covers`, `restored`, `removed`,
+  `changed` (paths that differ from the pin and were not restored: what the agent
+  changed or added outside the restored set, and a new file under a restored
+  pattern, which is kept: the agent's own test counts), `unsplit`,
+  `no_pin`, `notes`, `kept_runs`, and under `steps` each command's `argv`, `dir`,
+  `ran`, `exit`, `timed_out`, `overflow`, `bytes` and `output`, the end of the
+  output clipped with a marker saying how much was cut. A run that could not be
+  made (the cap on places, no pin, a place that cannot be snapshotted) is an
+  error result saying what would clear it and has no number; a cancelled task
+  is `cancelled`. No result holds a host path: the maker's errors are mapped
+  to sentences of the box's own, and one it does not know becomes a fixed
+  sentence with a reference, under which its full text goes to the server's
+  standard error. A run's `notes` are only those of the forms the maker writes
+  (the baseline, the missing tree name, the build container, `{out}` files not
+  kept); the rest are dropped and counted in `notes_dropped`.
+- `check_status` gives, for each check, whether one is running and `last_run`:
+  its number, state and trees, and `tree_is_run`: `true` when the place's tree
+  now is the tree that run was of, `false` when it is not, `unknown` (with a
+  `reason`) when the tree is too large to compare in the time allowed or has no
+  name. A refused or cancelled attempt made no run, so it does not change
+  `last_run`: it is `last_attempt` (state, why, time), shown only while it is
+  newer than the last run. `done` lists the checks whose last run passed and
+  whose tree is still its run's.
+- `check_output {run, step, command, offset, limit}` reads a command's kept
+  output by byte range (16 KiB at most), with `size` and `next_offset`. A run the
+  maker no longer keeps, or of a place that ended, is `expired`, as a result.
+
+A pass is *definitive*: the maker ran the person's version of what the plan
+restores, over the model's source, in containers the model does not control. It
+covers *tracked files and untracked files not ignored when the place was made*
+(the recorded ignore rules; a tracked `.gitignore` is the tree's own); a file
+outside that was in neither the run nor the tree it names. `definitive` is false
+for a run of a place with no pin, which restored nothing.
+
+With `refuse_writes`, the box refuses the `write` and `edit` tools a path the
+plan's `restore` patterns name, before the call reaches the place. When the maker
+can read the pin (agentworkspace's `PinReader`, as the docker maker can) the
+refusal is exact: it is made only for a file the person has at the pin, which
+the run lays back (an edit does not count), and a new file under the pattern is
+allowed with no refusal, because the run keeps it. A place with no pin
+(`ErrNoPin`) restores nothing, so nothing is refused; any other error reading
+the pin refuses, with a reference whose details go to the server's log. With a
+maker that cannot read the pin, every path a pattern names is refused, and the
+refusal says that a file the person has is replaced by the run and a new file
+is kept. The tools' paths are
+relative to the workspace root, the place's work directory, which is the
+location's `workdir` directory; patterns are relative to the location, so the
+box joins the two (and takes an absolute path below the root first). A path
+that leaves the root names nothing. The guard does not follow symlinked
+directories. `bash` is not policed: the run restores the path anyway, and the
+result's `restored` names every path it laid over. The relayed tools'
+definitions are the place's own; the refusal is made at call time.
+
+`return`'s result gains a `checks` member, from each check's last run only: for each check, `last_run`, `state`
+and `returned_tree_is_run` (the tree the return carried against the last run's,
+no new snapshot), and any `unnamed` heads the return carried, "carried, not
+covered by the check". The place statement lists the checks in its notes.
 
 ### Units
 

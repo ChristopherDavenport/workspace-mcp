@@ -160,6 +160,16 @@ type boxConfig struct {
 	// unit (package unit) in containers of its own. A config that declares any
 	// is held to openOwn's checks and may not be inside --dir.
 	Servers []boxServer `json:"servers,omitempty"`
+	// Checks are the named checks the model may run (package box's Check): the
+	// server's own plans, never read from the place.
+	Checks map[string]box.Check `json:"checks,omitempty"`
+	// CheckKeptRuns is how many runs' output the maker keeps for each place
+	// (checkout's MaxKeptRuns); zero is checkout's default. The box reads the
+	// maker's own number back (KeptRuns), so there is one.
+	CheckKeptRuns int `json:"check_kept_runs,omitempty"`
+	// CheckClipBytes is how much of the end of a command's output a check's
+	// result carries; zero is 4096.
+	CheckClipBytes int `json:"check_clip_bytes,omitempty"`
 }
 
 // The values of the config's network.internet.
@@ -221,6 +231,12 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 		return boxConfig{}, err
 	}
 	if err := checkServers(cfg.Servers); err != nil {
+		return boxConfig{}, err
+	}
+	if cfg.CheckKeptRuns < 0 || cfg.CheckClipBytes < 0 {
+		return boxConfig{}, fmt.Errorf("check_kept_runs %d and check_clip_bytes %d are negative", cfg.CheckKeptRuns, cfg.CheckClipBytes)
+	}
+	if err := box.CheckChecks(cfg.Checks); err != nil {
 		return boxConfig{}, err
 	}
 	return cfg, nil
@@ -300,6 +316,8 @@ func (o Options) boxPlan(cfg boxConfig, dir, self string) (checkout.DockerOption
 		FetchProxy: sidecar,
 		Ecosystems: all,
 		Offering:   self,
+
+		MaxKeptRuns: cfg.CheckKeptRuns,
 	}
 	return opts, nw, names, nil
 }
@@ -346,6 +364,9 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		},
 		Sets:         sets,
 		MaxReadBytes: maxRead,
+		Checks:       cfg.Checks,
+		KeptRuns:     m.KeptRuns(),
+		ClipBytes:    cfg.CheckClipBytes,
 	}
 }
 
@@ -506,6 +527,11 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	if err := checkRequest(opts.Request); err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 2
+	}
+	// The maker's own words of a refused check are the server's log, not the
+	// model's.
+	opts.OnError = func(ref string, err error) {
+		fmt.Fprintf(stderr, "%s: check %s: %v\n", name, ref, err)
 	}
 	// A nil *unit.Set in the interface would not be nil.
 	if units != nil {
