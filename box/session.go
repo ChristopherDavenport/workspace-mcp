@@ -179,6 +179,7 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 			return refuse(err, partialOf(made), made.ID != "")
 		}
 	}
+	made.Workdir = normWorkdir(made.Workdir)
 	remote, err := s.start(ctx, made)
 	if err != nil {
 		return refuse(err, nil, true)

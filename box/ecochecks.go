@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -243,3 +244,16 @@ func (r *Server) pruneKept() {
 }
 
 var placeIDRE = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+// normWorkdir is a place's workdir with the spellings of the location itself ("", ".", "./",
+// "a/..") taken for none: a harness that gives its working directory as "." starts the place at
+// its location, not below it.
+func normWorkdir(w string) string {
+	if w == "" {
+		return ""
+	}
+	if c := path.Clean(w); c != "." {
+		return w
+	}
+	return ""
+}

@@ -386,3 +386,35 @@ func lastEngineChecks(t *testing.T, srv *Server) map[string]check.Check {
 	cs, _ := srv.lastEngine.Snapshot()
 	return cs
 }
+
+func TestAWorkdirThatIsTheLocationItselfDerivesChecks(t *testing.T) {
+	for _, w := range []string{".", "./", "a/..", "./."} {
+		m := newCheckMaker(t)
+		m.workdir = w
+		writeTree(t, m.dir, map[string]string{"go.mod": "module m\n"})
+		c := madeCheckBox(t, m, false, func(o *Options) {
+			o.Checks = nil
+			o.EcosystemChecks = EcosystemChecks{Enabled: []string{"go"}}
+			o.Request.Workdir = w
+		})
+		if got := statusNames(t, c); !slices.Equal(got, []string{"go-test", "go-vet"}) {
+			t.Errorf("workdir %q: checks %v", w, got)
+		}
+	}
+	// The option is normalised where the box takes it.
+	o := newCheckMaker(t).options()
+	o.Request.Workdir = "./"
+	if srv := newBox(t, o); srv.o.Request.Workdir != "" {
+		t.Errorf("Options.Request.Workdir = %q", srv.o.Request.Workdir)
+	}
+	// A real sub-directory still derives nothing, and the statement says so.
+	m := newCheckMaker(t)
+	m.workdir = "sub"
+	c := madeCheckBox(t, m, false, func(o *Options) {
+		o.Checks = nil
+		o.EcosystemChecks = EcosystemChecks{Enabled: []string{"go"}}
+	})
+	if !strings.Contains(statementText(t, c), "ecosystem checks: not derived, because this place starts below its location") {
+		t.Errorf("the statement does not say so: %s", statementText(t, c))
+	}
+}

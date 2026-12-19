@@ -203,6 +203,7 @@ func NewServer(o Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's sets: %w", err)
 	}
+	o.Request.Workdir = normWorkdir(o.Request.Workdir)
 	var langProv *language.Provider
 	if len(o.Language.Servers) > 0 {
 		var lerr error
