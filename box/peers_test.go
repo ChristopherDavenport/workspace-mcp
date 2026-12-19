@@ -1,13 +1,17 @@
 package box
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
 )
@@ -204,7 +208,7 @@ func TestAPeersPlaceFromDeriveToBring(t *testing.T) {
 		t.Errorf("the child's return: %s", text)
 	}
 	v := k.views(parent)["p1"]
-	if v.State != "held" || len(v.Heads) != 1 || v.Heads[0].Heads[0].Name != "heads/work" || v.Heads[0].Heads[0].OID != k.m.oid {
+	if v.State != "held" || len(v.Heads) != 1 || v.Heads[0].Heads[0].Name != "work" || v.Heads[0].Heads[0].OID != k.m.oid {
 		t.Errorf("held: %+v", v)
 	}
 	if text, isErr := k.session().do("make", `{"secret":"`+d.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
@@ -388,7 +392,18 @@ func TestTheParentsEndReachesAWorkingChildAndNamesEachHandle(t *testing.T) {
 	working := k.open(d1.Secret)
 	working.must("write", `{"path":"w.txt","content":"x"}`)
 	_ = d2 // offered: a second handle that is never opened
-	ret := parent.must("return", `{}`)
+	// The end is refused, listing each handle and what would be lost, with no place id.
+	text, isErr := parent.do("return", `{}`)
+	if !isErr || !strings.Contains(text, "p1 is working") || !strings.Contains(text, "p2 is offered") || !strings.Contains(text, "drop_peers") {
+		t.Errorf("a return with live peers: %q, %v", text, isErr)
+	}
+	if text, isErr := parent.do("abandon", `{}`); !isErr || !strings.Contains(text, "p1 is working") {
+		t.Errorf("an abandon with live peers: %q, %v", text, isErr)
+	}
+	if v := k.views(parent)["p1"]; v.State != "working" {
+		t.Errorf("a refused return changed the child: %+v", v)
+	}
+	ret := parent.must("return", `{"drop_peers":true}`)
 	var out struct {
 		Derived []DerivedEnd `json:"derived"`
 	}
@@ -419,7 +434,10 @@ func TestTheParentsAbandonNamesTheHandlesToo(t *testing.T) {
 	k := newPeerKit(t, nil)
 	parent := k.parent()
 	k.derive(parent)
-	ret := parent.must("abandon", `{}`)
+	if text, isErr := parent.do("abandon", `{}`); !isErr || !strings.Contains(text, "p1 is offered") {
+		t.Errorf("an abandon with an offered peer: %q, %v", text, isErr)
+	}
+	ret := parent.must("abandon", `{"drop_peers":true}`)
 	if !strings.Contains(ret, `"handle":"p1"`) || !strings.Contains(ret, "parent abandoned") {
 		t.Errorf("the parent's abandon: %s", ret)
 	}
@@ -431,14 +449,18 @@ func TestTheCapOnADerivedPlacesAParentHolds(t *testing.T) {
 	parent := k.parent()
 	k.derive(parent)
 	d2 := k.derive(parent)
-	if text, isErr := parent.do("derive", `{}`); !isErr || !strings.Contains(text, "already holds 2 derived places") {
+	if text, isErr := parent.do("derive", `{}`); !isErr || !strings.Contains(text, "already holds 2 derived places") || !strings.Contains(text, "p1 offered, p2 offered") {
 		t.Errorf("a third derive: %q, %v", text, isErr)
 	}
-	// A returned place no longer holds a slot; the handle is never reused.
+	// A returned place keeps its slot until it is brought or dropped, and the refusal names it.
 	k.open(d2.Secret).must("return", `{}`)
+	if text, isErr := parent.do("derive", `{}`); !isErr || !strings.Contains(text, "p2 held") {
+		t.Errorf("a derive while one is held: %q, %v", text, isErr)
+	}
+	parent.must("bring", `{"handle":"p2"}`)
 	var d DeriveResult
 	if err := json.Unmarshal([]byte(parent.must("derive", `{}`)), &d); err != nil || d.Handle != "p3" {
-		t.Errorf("a derive after a return: %+v, %v", d, err)
+		t.Errorf("a derive after a bring: %+v, %v", d, err)
 	}
 }
 
@@ -491,5 +513,184 @@ func TestThePeerToolsClaimSomethingAndTheSecretIsNeverClaimed(t *testing.T) {
 	_ = parent
 	if err != nil || len(f.Calls) == 0 {
 		t.Errorf("drop claims %+v, %v", f.Calls, err)
+	}
+}
+
+func TestAHeldPlaceNotBroughtBlocksTheParentsEndAndABroughtOneDoesNot(t *testing.T) {
+	k := newPeerKit(t, nil)
+	parent := k.parent()
+	d := k.derive(parent)
+	k.open(d.Secret).must("return", `{}`)
+	text, isErr := parent.do("return", `{}`)
+	if !isErr || !strings.Contains(text, "p1 is held, not brought") || !strings.Contains(text, "work "+k.m.oid[:12]) {
+		t.Errorf("a return with a held place: %q, %v", text, isErr)
+	}
+	// Brought, it no longer blocks; a gone one never did.
+	parent.must("bring", `{"handle":"p1"}`)
+	d2 := k.derive(parent)
+	parent.must("drop", `{"handle":"p2"}`)
+	_ = d2
+	ret := parent.must("return", `{}`)
+	if !strings.Contains(ret, `"was":"brought"`) {
+		t.Errorf("the return: %s", ret)
+	}
+	k.noLeak(parent, []string{d.Secret, d2.Secret}, true)
+}
+
+func TestWhatAMakerSaysIsCleanedOfEveryChildItEverMade(t *testing.T) {
+	k := newPeerKit(t, nil)
+	parent := k.parent()
+	first := k.derive(parent)
+	_ = first
+	firstID := k.m.ids()[0]
+	parent.must("drop", `{"handle":"p1"}`)
+	// Past what the book remembers of ended handles, the id is still cleaned.
+	for range maxEnded + 3 {
+		dr := k.derive(parent)
+		parent.must("drop", `{"handle":"`+dr.Handle+`"}`)
+	}
+	if v := k.views(parent); v["p1"].Handle != "" {
+		t.Fatalf("the handle p1 is still in the book: %+v", v["p1"])
+	}
+	// A bring that fails names the place in the maker's words.
+	d := k.derive(parent)
+	k.open(d.Secret).must("return", `{}`)
+	k.m.failBring = true
+	k.m.extraNote = "checkout: the work of place " + firstID + " was kept"
+	text, isErr := parent.do("bring", `{"handle":"`+d.Handle+`"}`)
+	if !isErr || strings.Contains(text, k.m.ids()[len(k.m.ids())-1]) || !strings.Contains(text, d.Handle) {
+		t.Errorf("a failed bring: %q, %v", text, isErr)
+	}
+	k.m.failBring = false
+	parent.must("bring", `{"handle":"`+d.Handle+`"}`)
+	ret := parent.must("return", `{}`)
+	if strings.Contains(ret, firstID) || !strings.Contains(ret, "p1") {
+		t.Errorf("the return names the first child's place or not its handle: %s", ret)
+	}
+	k.noLeak(parent, nil, true)
+}
+
+// A drop while the child's session is opening the place leaves it gone: the session
+// takes nothing, says why, and no place or slot is left.
+func TestADropWhileTheChildOpensLeavesItGone(t *testing.T) {
+	var armed atomic.Bool
+	entered := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	k := newPeerKit(t, func(o *Options) {
+		inner := o.Dial
+		o.Dial = func(ctx context.Context, argv []string) (sdk.Transport, error) {
+			if armed.Load() {
+				entered <- struct{}{}
+				<-gate
+			}
+			return inner(ctx, argv)
+		}
+		o.Peers.Max = 1
+	})
+	parent := k.parent()
+	d := k.derive(parent)
+	armed.Store(true)
+	child := k.session()
+	var text string
+	var isErr bool
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		text, isErr = child.do("make", `{"secret":"`+d.Secret+`"}`)
+	}()
+	<-entered
+	parent.must("drop", `{"handle":"p1"}`)
+	armed.Store(false)
+	close(gate)
+	<-finished
+	if !isErr || !strings.Contains(text, "dropped by its parent") {
+		t.Errorf("the make of a dropped place: %q, %v", text, isErr)
+	}
+	if v := k.views(parent)["p1"]; v.State != "gone" || v.Reason != "dropped" {
+		t.Errorf("after the race: %+v", v)
+	}
+	if kid := k.m.kid(k.m.ids()[0]); kid.state != workspace.StateGone || len(k.m.rested) != 0 {
+		t.Errorf("the maker's place: %+v, rested %v", kid, k.m.rested)
+	}
+	if text, isErr := callUnstamped(t, child.r, "read", `{"path":"README"}`); !isErr || !strings.Contains(text, "dropped by its parent") {
+		t.Errorf("the child's session after the race: %q, %v", text, isErr)
+	}
+	// The slot is free: the cap is one.
+	if again := k.derive(parent); again.Handle != "p2" {
+		t.Errorf("a derive after the race: %+v", again)
+	}
+}
+
+// A drop while the child returns leaves it gone, whatever the maker made of the return.
+func TestADropWhileTheChildReturnsLeavesItGone(t *testing.T) {
+	k := newPeerKit(t, func(o *Options) { o.Peers.Max = 1 })
+	parent := k.parent()
+	d := k.derive(parent)
+	child := k.open(d.Secret)
+	k.m.returnEntered, k.m.returnGate = make(chan struct{}, 1), make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		child.do("return", `{}`)
+	}()
+	<-k.m.returnEntered
+	parent.must("drop", `{"handle":"p1"}`)
+	close(k.m.returnGate)
+	<-finished
+	if v := k.views(parent)["p1"]; v.State != "gone" || v.Reason != "dropped" {
+		t.Errorf("after the race: %+v", v)
+	}
+	if text, isErr := k.session().do("make", `{"secret":"`+d.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+		t.Errorf("the secret after the race: %q, %v", text, isErr)
+	}
+	if again := k.derive(parent); again.Handle != "p2" {
+		t.Errorf("a derive after the race (the slot is free): %+v", again)
+	}
+}
+
+// A place taken over has the derived places no handle is held for dropped.
+func TestAPlaceTakenOverDropsTheChildrenItHoldsNoHandleFor(t *testing.T) {
+	k := newPeerKit(t, func(o *Options) {
+		o.Allow.Persistent = true
+		o.Persistent = func(context.Context, string) (workspace.Made, bool, error) {
+			return workspace.Made{ID: "fff000000001", Persistent: true, Workdir: "", Descriptor: workspace.Descriptor{Root: "/work/repo"}, Place: fakePlace()}, true, nil
+		}
+	})
+	for _, id := range []string{"abcdef012301", "abcdef012302"} {
+		k.m.kids[id] = &fakeKid{id: id, parent: "fff000000001", state: workspace.StateResting}
+		k.m.order = append(k.m.order, id)
+	}
+	gone := "abcdef012303"
+	k.m.kids[gone] = &fakeKid{id: gone, parent: "fff000000001", state: workspace.StateGone, reason: "dropped"}
+	k.m.order = append(k.m.order, gone)
+	parent := k.session()
+	text := parent.must("make", `{"persistent":true}`)
+	if len(k.m.dropped) != 2 {
+		t.Errorf("the maker dropped %v; want the two resting children", k.m.dropped)
+	}
+	p, err := parent.r.Place(bounded(t))
+	if err != nil || p == nil || !strings.Contains(notesOf(p), "2 derived places left behind by an earlier server were dropped") {
+		t.Errorf("the statement: %v, %v", p, err)
+	}
+	for _, id := range k.m.ids() {
+		if strings.Contains(notesOf(p), id) || strings.Contains(text, id) {
+			t.Errorf("a child's id is told: %s", id)
+		}
+	}
+}
+
+// A session may derive only so many places in all.
+func TestASessionDerivesAtMostSoManyPlaces(t *testing.T) {
+	k := newPeerKit(t, nil)
+	parent := k.parent()
+	for i := range maxDerives {
+		dr := k.derive(parent)
+		if dr.Handle != fmt.Sprintf("p%d", i+1) {
+			t.Fatalf("derive %d gave %s", i+1, dr.Handle)
+		}
+		parent.must("drop", `{"handle":"`+dr.Handle+`"}`)
+	}
+	if text, isErr := parent.do("derive", `{}`); !isErr || !strings.Contains(text, "the most it may in all") {
+		t.Errorf("a derive past the bound: %q, %v", text, isErr)
 	}
 }

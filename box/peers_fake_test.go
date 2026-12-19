@@ -30,6 +30,14 @@ type peerFake struct {
 	oid      string
 	rested   []string
 	reopened []string
+
+	// returnGate and returnEntered hold a child's Return once it has begun, to force an
+	// interleaving: the Return sends on returnEntered, then waits for returnGate.
+	returnGate, returnEntered chan struct{}
+	// extraNote is added to the notes of a parent's end, as a maker says what it did.
+	extraNote string
+	// failBring makes Bring fail with a message that names the place.
+	failBring bool
 }
 
 type fakeKid struct {
@@ -164,18 +172,25 @@ func (m *peerFake) Derived(_ context.Context, parent string) ([]workspace.Derive
 // Return of a child holds its heads; of a parent, ends its children.
 func (m *peerFake) Return(ctx context.Context, id string) (workspace.Returned, error) {
 	if k := m.kid(id); k != nil {
+		if m.returnEntered != nil {
+			m.returnEntered <- struct{}{}
+			<-m.returnGate
+		}
 		m.pmu.Lock()
 		if err := m.parentEnded(k); err != nil {
 			m.pmu.Unlock()
 			return workspace.Returned{}, err
 		}
 		k.state = workspace.StateHeld
-		k.held = []workspace.BroughtRepo{{Path: ".", Refs: []workspace.BroughtRef{{Name: "refs/held/heads/work", OID: m.oid}}}}
+		k.held = []workspace.BroughtRepo{{Path: ".", Refs: []workspace.BroughtRef{{Name: "refs/returned/heads/work", OID: m.oid}}}}
 		m.pmu.Unlock()
 		return workspace.Returned{Repos: []workspace.ReturnedRepo{{Path: ".", Head: m.oid, Held: true}}}, nil
 	}
 	ret, err := m.fakeMaker.Return(ctx, id)
 	m.endChildren(id, "returned", &ret)
+	if m.extraNote != "" {
+		ret.Notes = append(ret.Notes, m.extraNote)
+	}
 	return ret, err
 }
 
@@ -211,6 +226,9 @@ func (m *peerFake) endChildren(parent, kind string, ret *workspace.Returned) {
 // Bring writes the child's held heads in the repository, under the child's id, as
 // the maker does.
 func (m *peerFake) Bring(_ context.Context, into, from string) (workspace.Brought, error) {
+	if m.failBring {
+		return workspace.Brought{}, fmt.Errorf("checkout: bundle the work held for place %s: exit status 128", from)
+	}
 	m.pmu.Lock()
 	k := m.kids[from]
 	if k == nil || (k.state != workspace.StateHeld && k.state != workspace.StateBrought) {

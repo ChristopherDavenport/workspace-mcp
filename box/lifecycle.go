@@ -49,6 +49,12 @@ type makeArgs struct {
 	Stamp      string             `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
+// endArgs are return's and abandon's arguments.
+type endArgs struct {
+	DropPeers bool   `json:"drop_peers,omitempty" desc:"Drop the derived places this place still holds (offered, working, resting, or held and not brought), as the call ends the place; without it a place with any is not ended, and the refusal says what would be lost"`
+	Stamp     string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+}
+
 // noArgs are the arguments of the tools that take none but the stamp.
 type noArgs struct {
 	Stamp string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
@@ -101,27 +107,33 @@ func (s *session) makeFacts(a makeArgs) agenttool.Facts {
 func (s *session) returnTool() agenttool.Tool {
 	return tool(toolReturn,
 		"Carry the place's work back as git objects: the repositories it landed or refused, what was dropped, and what needs a review. The place's offering is closed first. Once begun it is not cut short by a cancel: it ends when the maker does, or at the server's return timeout. It can be called again; a partial result comes back beside an error.",
-		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
+		func(ctx context.Context, a endArgs) (agenttool.Result, error) {
 			if _, err := s.livePlace(); err != nil {
+				return failed(err, nil)
+			}
+			if err := s.peersBlockEnd(ctx, toolReturn, a.DropPeers); err != nil {
 				return failed(err, nil)
 			}
 			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				return s.endWith(tctx, toolReturn, s.srv.o.Maker.Return)
 			}, runningAs(toolReturn))
 		},
-		s.claim)
+		func(endArgs) agenttool.Facts { return s.claim(noArgs{}) })
 }
 
 func (s *session) abandonTool() agenttool.Tool {
 	return tool(toolAbandon,
 		"End the place: drop its work. What a return keeps for a terminal repository is kept, and the result says where. Once begun it is not cut short by a cancel: it ends when the maker does, or at the server's return timeout. A partial result comes back beside an error.",
-		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
+		func(ctx context.Context, a endArgs) (agenttool.Result, error) {
 			if _, err := s.livePlace(); err != nil {
+				return failed(err, nil)
+			}
+			if err := s.peersBlockEnd(ctx, toolAbandon, a.DropPeers); err != nil {
 				return failed(err, nil)
 			}
 			return s.endWith(ctx, toolAbandon, s.srv.o.Maker.Abandon)
 		},
-		s.claim)
+		func(endArgs) agenttool.Facts { return s.claim(noArgs{}) })
 }
 
 func (s *session) statusTool() agenttool.Tool {

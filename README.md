@@ -367,8 +367,10 @@ Harness tools, in the place set (`workspace-mcp/place`, version 2, which a harne
 from its model beside `make` and `return`):
 
 - `derive {}` answers `{handle, secret, tree, offered_for}`, `tree` naming the tree the copy
-  was taken from. A derived place derives nothing and is never wider than its parent; the
-  parent holds at most `peers_max` at once.
+  was taken from. A derived place derives nothing and is never wider than its parent. A parent
+  holds at most `peers_max` places at once: offered, working, resting, and held until it is
+  brought or dropped (a refusal names the handles holding slots and their states); a session
+  derives at most 256 in all.
 - `drop {handle}` ends the child in any state: a working peer's next call of any tool (the
   standard set relayed included) is refused, saying its parent dropped it, and its offering is
   closed; held heads are dropped and named. It answers `{handle, was, heads}`.
@@ -392,6 +394,18 @@ Model tools, in the peer set (`workspace-mcp/peer`):
 - `derived {}` lists each handle with its state (`offered`, `working`, `resting`, `held`,
   `brought` or `gone`, with how it ended: `abandoned`, `dropped`, `expired: not opened in
   time`, `parent returned`...) and, for held and brought places, the heads.
+
+The parent's `return` and `abandon` are refused while any derived place is offered, working,
+resting, or held and not brought: the refusal lists each handle with its state and, for a held
+one, its heads, and says what would be lost. `drop_peers: true` ends the place anyway and drops
+them, and the result says what was dropped; a brought or gone place never blocks. (A session that
+simply ends drops them as before.) When a server takes over a persistent parent place that an
+earlier server's derived places belonged to, it drops those it holds no handle for (their
+handles and secrets died with that server) and says how many in the statement.
+
+The model never sees a place id of a child: the ids of every place the session was ever issued
+are taken out of every result of the parent's session, the peer set's included, even after the
+handle is forgotten. The heads `derived` lists are plain branch names.
 
 Claims: `peer:derive`, `peer:drop:<handle>`, `peer:open` (never the secret), `peer:bring:<handle>`
 and `peer:derived`, beside `place:<id>` once the place is made. A derived place not opened

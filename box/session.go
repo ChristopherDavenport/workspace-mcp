@@ -60,9 +60,11 @@ type session struct {
 
 	languageMissing bool // the place's program serves no language tools, though they are configured
 
-	peers   *book  // the handles of the derived places this session's place has
-	child   *child // the derived place this session opened, when it did
-	goneErr error  // why every tool is refused: the place is over (dropped, or its parent ended)
+	peers   *book             // the handles of the derived places this session's place has
+	orphans int               // the derived places dropped when this session took its place over
+	issued  map[string]string // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
+	child   *child            // the derived place this session opened, when it did
+	goneErr error             // why every tool is refused: the place is over (dropped, or its parent ended)
 }
 
 // newSession is a session with no place.
@@ -188,6 +190,9 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 		s.endMu.Unlock()
 		s.srv.record(err)
 		return failed(errors.New("the session ended while its place was made, so the place was settled"), nil)
+	}
+	if found {
+		s.reclaimOrphans(ctx, made)
 	}
 	// The place is made and attached, so the answer is success. A statement
 	// that cannot be read now is not cached: the place resource reads it again.
