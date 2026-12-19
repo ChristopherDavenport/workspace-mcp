@@ -3,12 +3,14 @@ package box
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
@@ -264,4 +266,123 @@ func TestAChangedGoModIsOnTheReturnLine(t *testing.T) {
 	if !strings.Contains(ret, `"manifests_changed":["go.mod"]`) {
 		t.Errorf("the return: %s", ret)
 	}
+}
+
+func TestAFoundPlaceIsHeldToTheTestsItStartedWith(t *testing.T) {
+	m := newCheckMaker(t)
+	writeTree(t, m.dir, map[string]string{"go.mod": "module m\n", "a_test.go": "package m\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n\nfunc TestTwo(t *testing.T) {}\n"})
+	o := m.options()
+	o.KeptRuns = 8
+	o.Allow.Persistent = true
+	o.StateDir = t.TempDir()
+	o.EcosystemChecks = EcosystemChecks{Enabled: []string{"go"}}
+	var stored *workspace.Made
+	var mu sync.Mutex
+	o.Persistent = func(context.Context, string) (workspace.Made, bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if stored != nil {
+			return *stored, true, nil
+		}
+		return workspace.Made{}, false, nil
+	}
+	srv := newBox(t, o)
+	first := cli{t: t, r: client(t, srv)}
+	mustOK(t, first, "make", `{"persistent":true}`)
+	made, _, _ := m.recorded()
+	id := made[0]
+	mu.Lock()
+	stored = &workspace.Made{ID: id, Descriptor: workspace.Descriptor{Root: m.dir}, Place: fakePlace(), Persistent: true}
+	mu.Unlock()
+	rec, ok := srv.keptChecks(id)
+	if !ok || len(rec.Guard["go-test"].Expect) != 1 || len(rec.Guard["go-test"].Expect[0].Tests) != 2 {
+		t.Fatalf("the record: %+v", rec)
+	}
+	if _, err := os.Stat(filepath.Join(o.StateDir, "box-kept", id+".json")); err != nil {
+		t.Errorf("no record on disk: %v", err)
+	}
+	first.r.Close()
+	eventually(t, "the hold", func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.holds[o.Request.Location] == nil })
+	// In an earlier session the model deleted TestTwo (the run restores the file, but the list
+	// the files give now has one test).
+	writeTree(t, m.dir, map[string]string{"a_test.go": "package m\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n"})
+	second := cli{t: t, r: client(t, srv)}
+	mustOK(t, second, "make", `{"persistent":true}`)
+	cs := lastEngineChecks(t, srv)
+	if n := countTests(cs["go-test"].Expect); n != 2 {
+		t.Errorf("the found place is held to %d tests; want the 2 recorded", n)
+	}
+	// The record goes when the place ends.
+	mustOK(t, second, "return", `{}`)
+	if _, ok := srv.keptChecks(id); ok {
+		t.Error("the record is still kept after the return")
+	}
+	if _, err := os.Stat(filepath.Join(o.StateDir, "box-kept", id+".json")); err == nil {
+		t.Error("the file is still there after the return")
+	}
+}
+
+func countTests(ex []check.Expected) int {
+	n := 0
+	for _, e := range ex {
+		n += len(e.Tests)
+	}
+	return n
+}
+
+func TestTheKeptRecordIsBoundedAndPruned(t *testing.T) {
+	big := make([]check.Derived, 1)
+	big[0].Name = "go-test"
+	var tests []string
+	for i := 0; i < 20000; i++ {
+		tests = append(tests, fmt.Sprintf("TestNumber%05d", i))
+	}
+	big[0].Default.Expect = []check.Expected{{Package: "example.com/m", Tests: tests}}
+	rec := newKeptRecord(big)
+	g := rec.Guard["go-test"]
+	if !g.Off || g.Count != 20000 || g.Hash == "" || len(g.Expect) != 0 {
+		t.Errorf("an oversized list: off %v count %d", g.Off, g.Count)
+	}
+	// Pruning: a record older than a week goes, and only 256 stay.
+	dir := t.TempDir()
+	kd := filepath.Join(dir, "box-kept")
+	os.MkdirAll(kd, 0o700)
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	for i := 0; i < 260; i++ {
+		p := filepath.Join(kd, fmt.Sprintf("%012x.json", i))
+		os.WriteFile(p, []byte(`{}`), 0o600)
+		if i < 3 {
+			os.Chtimes(p, old, old)
+		}
+	}
+	os.WriteFile(filepath.Join(kd, "notes.txt"), []byte("x"), 0o600)
+	(&Server{o: Options{StateDir: dir}}).pruneKept()
+	ents, _ := os.ReadDir(kd)
+	jsons := 0
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".json") {
+			jsons++
+		}
+	}
+	if jsons != 256 {
+		t.Errorf("%d records left; want 256", jsons)
+	}
+	if _, err := os.Stat(filepath.Join(kd, "notes.txt")); err != nil {
+		t.Error("a file that is no record was removed")
+	}
+	if _, err := os.Stat(filepath.Join(kd, fmt.Sprintf("%012x.json", 0))); err == nil {
+		t.Error("an old record is still there")
+	}
+}
+
+// lastEngineChecks are the checks of the engine of the session that made last.
+func lastEngineChecks(t *testing.T, srv *Server) map[string]check.Check {
+	t.Helper()
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if srv.lastEngine == nil {
+		t.Fatal("no engine")
+	}
+	cs, _ := srv.lastEngine.Snapshot()
+	return cs
 }

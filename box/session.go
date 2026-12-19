@@ -200,6 +200,7 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 		s.reclaimOrphans(ctx, made)
 	}
 	s.deriveChecks(ctx, made, found)
+	s.srv.noteEngine(s.engine)
 	// The place is made and attached, so the answer is success. A statement
 	// that cannot be read now is not cached: the place resource reads it again.
 	st, err := s.statement(ctx)
@@ -480,6 +481,7 @@ func (s *session) endWith(ctx context.Context, name string, end func(context.Con
 		s.ended = true
 		s.endName, s.endErr = "", nil
 		s.mu.Unlock()
+		s.srv.forgetChecks(m.ID)
 		s.srv.unhold(s.srv.o.Request.Location, s)
 	} else {
 		s.mu.Lock()
@@ -570,7 +572,15 @@ func (s *session) settle(m workspace.Made, persist bool) error {
 	s.mu.Lock()
 	s.ended = true
 	s.mu.Unlock()
+	s.srv.forgetChecks(m.ID)
 	// The place's derived places end with it.
 	s.parentEnded("returned", ret)
 	return nil
+}
+
+// noteEngine keeps the engine of the session that made last, which a test reads.
+func (r *Server) noteEngine(e *check.Engine) {
+	r.mu.Lock()
+	r.lastEngine = e
+	r.mu.Unlock()
 }

@@ -2,6 +2,8 @@ package box
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
@@ -43,6 +46,23 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 		notes = append(notes, "ecosystem checks: not derived: the place's files could not be searched for projects")
 		return
 	}
+	if found {
+		// The list of tests is the one recorded when the place was first made: the files now
+		// may have lost tests the model deleted in an earlier session, which the run restores.
+		if rec, ok := s.srv.keptChecks(made.ID); ok {
+			for i := range ds {
+				g, had := rec.Guard[ds[i].Name]
+				switch {
+				case !had:
+				case g.Off:
+					ds[i].Default.Expect = nil
+					ds[i].Default.ExpectNotes = []string{fmt.Sprintf("the list of the person's tests recorded when this place was first made (%d tests) was too large to keep, so a run is not held to it", g.Count)}
+				default:
+					ds[i].Default.Expect = g.Expect
+				}
+			}
+		}
+	}
 	cfg, _ := s.engine.Snapshot()
 	merged, skipped := check.Merge(cfg, ds, false)
 	var add = map[string]check.Check{}
@@ -55,15 +75,11 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 		notes = append(notes, "ecosystem checks: not derived: "+one1(err.Error()))
 		return
 	}
-	var derivedNames []string
-	for _, d := range ds {
-		derivedNames = append(derivedNames, d.Name)
-	}
 	if !found {
-		s.srv.keepChecks(made.ID, derivedNames)
-	} else if was, ok := s.srv.keptChecks(made.ID); ok {
+		s.srv.keepChecks(made.ID, ds)
+	} else if rec, ok := s.srv.keptChecks(made.ID); ok {
 		have, _ := s.engine.Snapshot()
-		for _, n := range was {
+		for _, n := range rec.Names {
 			if _, there := have[n]; !there {
 				notes = append(notes, fmt.Sprintf("ecosystem checks: check %q existed when this place was first made and its project marker is gone", n))
 				s.mu.Lock()
@@ -91,46 +107,139 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 
 func one1(s string) string { return strings.Join(strings.Fields(s), " ") }
 
+// keptRecord is what the box keeps of a place at its first make: the derived checks, and the
+// tests each held a run to, so that a place found again is held to the tests it started
+// with and not to those its files list after earlier sessions' edits.
+type keptRecord struct {
+	Names []string             `json:"names"`
+	Guard map[string]keptGuard `json:"guard,omitempty"`
+}
+
+// keptGuard is one check's list of expected tests, or the count and hash of a list too
+// large to keep (Off: a found place is not held to a list).
+type keptGuard struct {
+	Expect []check.Expected `json:"expect,omitempty"`
+	Off    bool             `json:"off,omitempty"`
+	Count  int              `json:"count,omitempty"`
+	Hash   string           `json:"hash,omitempty"`
+}
+
+const (
+	maxKeptBytes   = 256 << 10 // the lists of one place that are kept whole
+	maxKeptRecords = 256
+	maxKeptAge     = 7 * 24 * time.Hour
+)
+
+func newKeptRecord(ds []check.Derived) keptRecord {
+	rec := keptRecord{Guard: map[string]keptGuard{}}
+	total := 0
+	for _, d := range ds {
+		rec.Names = append(rec.Names, d.Name)
+		if len(d.Default.Expect) == 0 {
+			continue
+		}
+		b, _ := json.Marshal(d.Default.Expect)
+		if total+len(b) > maxKeptBytes {
+			sum := sha256.Sum256(b)
+			n := 0
+			for _, e := range d.Default.Expect {
+				n += len(e.Tests)
+			}
+			rec.Guard[d.Name] = keptGuard{Off: true, Count: n, Hash: hex.EncodeToString(sum[:])}
+			continue
+		}
+		total += len(b)
+		rec.Guard[d.Name] = keptGuard{Expect: d.Default.Expect}
+	}
+	return rec
+}
+
+func (r *Server) keptPath(id string) string {
+	return filepath.Join(r.o.StateDir, "box-kept", id+".json")
+}
+
 // keepChecks records the derived checks of a place made now, in memory and, when the box
 // has a state directory, on disk.
-func (r *Server) keepChecks(id string, names []string) {
+func (r *Server) keepChecks(id string, ds []check.Derived) {
+	rec := newKeptRecord(ds)
 	r.mu.Lock()
 	if r.kept == nil {
-		r.kept = map[string][]string{}
+		r.kept = map[string]keptRecord{}
 	}
-	r.kept[id] = slices.Clone(names)
+	r.kept[id] = rec
 	r.mu.Unlock()
 	if r.o.StateDir == "" || !placeIDRE.MatchString(id) {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(r.keptPath(id)), 0o700) != nil {
+		return
+	}
+	b, _ := json.Marshal(rec)
+	_ = os.WriteFile(r.keptPath(id), b, 0o600)
+}
+
+// keptChecks is what was recorded when the place was first made.
+func (r *Server) keptChecks(id string) (keptRecord, bool) {
+	r.mu.Lock()
+	rec, ok := r.kept[id]
+	r.mu.Unlock()
+	if ok {
+		return rec, true
+	}
+	if r.o.StateDir == "" || !placeIDRE.MatchString(id) {
+		return keptRecord{}, false
+	}
+	b, err := os.ReadFile(r.keptPath(id))
+	if err != nil {
+		return keptRecord{}, false
+	}
+	if json.Unmarshal(b, &rec) != nil || rec.Names == nil && rec.Guard == nil {
+		return keptRecord{}, false
+	}
+	return rec, true
+}
+
+// forgetChecks removes the record when the place has ended.
+func (r *Server) forgetChecks(id string) {
+	r.mu.Lock()
+	delete(r.kept, id)
+	r.mu.Unlock()
+	if r.o.StateDir != "" && placeIDRE.MatchString(id) {
+		_ = os.Remove(r.keptPath(id))
+	}
+}
+
+// pruneKept removes the records older than a week, and the oldest past 256: a place that
+// ended without the box seeing it leaves its record behind.
+func (r *Server) pruneKept() {
+	if r.o.StateDir == "" {
 		return
 	}
 	dir := filepath.Join(r.o.StateDir, "box-kept")
-	if os.MkdirAll(dir, 0o700) != nil {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
 		return
 	}
-	b, _ := json.Marshal(names)
-	_ = os.WriteFile(filepath.Join(dir, id+".json"), b, 0o600)
-}
-
-// keptChecks are the derived check names recorded when the place was first made.
-func (r *Server) keptChecks(id string) ([]string, bool) {
-	r.mu.Lock()
-	n, ok := r.kept[id]
-	r.mu.Unlock()
-	if ok {
-		return n, true
+	type rec struct {
+		name string
+		mod  time.Time
 	}
-	if r.o.StateDir == "" || !placeIDRE.MatchString(id) {
-		return nil, false
+	var keep []rec
+	for _, e := range ents {
+		fi, err := e.Info()
+		if err != nil || !fi.Mode().IsRegular() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		if time.Since(fi.ModTime()) > maxKeptAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+			continue
+		}
+		keep = append(keep, rec{e.Name(), fi.ModTime()})
 	}
-	b, err := os.ReadFile(filepath.Join(r.o.StateDir, "box-kept", id+".json"))
-	if err != nil {
-		return nil, false
+	slices.SortFunc(keep, func(a, b rec) int { return b.mod.Compare(a.mod) })
+	for i := maxKeptRecords; i < len(keep); i++ {
+		_ = os.Remove(filepath.Join(dir, keep[i].name))
 	}
-	var names []string
-	if json.Unmarshal(b, &names) != nil {
-		return nil, false
-	}
-	return names, true
 }
 
 var placeIDRE = regexp.MustCompile(`^[0-9a-f]{12}$`)

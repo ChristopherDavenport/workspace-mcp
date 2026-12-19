@@ -14,6 +14,7 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/language"
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
@@ -161,8 +162,9 @@ type Server struct {
 	// statements are the units' statements, by name; nil without Units.
 	statements map[string]workspace.Place
 	// langProv is the provider Options.Language made, closed with the server.
-	langProv *language.Provider
-	kept     map[string][]string // the derived check names of each place at its first make
+	langProv   *language.Provider
+	kept       map[string]keptRecord // what was derived when each place was first made
+	lastEngine *check.Engine         // the check engine of the session that made last
 	// peerReg holds the redeem secrets and the derived places of every session.
 	peerReg *peerRegistry
 	// checks are the validated checks; nil when none is offered.
@@ -207,6 +209,9 @@ func NewServer(o Options) (*Server, error) {
 		if o, rel, langProv, lerr = applyLanguage(o, rel); lerr != nil {
 			return nil, lerr
 		}
+	}
+	if o.StateDir != "" {
+		(&Server{o: o}).pruneKept()
 	}
 	s := &Server{o: o, rel: rel, langProv: langProv, checks: cks, peerReg: newPeerRegistry(), holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
 	if o.Units != nil {

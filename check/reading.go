@@ -33,11 +33,15 @@ type Tests struct {
 	Failures []TestFailure `json:"failures,omitempty"`
 	// Missing are the person's tests, as "package.Test", that the run never reported: at
 	// most 20, MoreMissing counts the rest.
-	Missing      []string `json:"missing,omitempty"`
-	MoreMissing  int      `json:"more_missing,omitempty"`
-	MoreFailures int      `json:"more_failures,omitempty"`
-	Truncated    bool     `json:"truncated,omitempty"`
-	Unparsed     int      `json:"unparsed,omitempty"`
+	Missing     []string `json:"missing,omitempty"`
+	MoreMissing int      `json:"more_missing,omitempty"`
+	// SkippedUnexpectedly are the person's tests reported skipped though their own body has no
+	// skip call, capped like Missing.
+	SkippedUnexpectedly []string `json:"skipped_unexpectedly,omitempty"`
+	MoreSkipped         int      `json:"more_skipped,omitempty"`
+	MoreFailures        int      `json:"more_failures,omitempty"`
+	Truncated           bool     `json:"truncated,omitempty"`
+	Unparsed            int      `json:"unparsed,omitempty"`
 }
 
 // TestFailure is one failing test (or a package that failed outside any test).
@@ -77,6 +81,8 @@ func one(s string) string { return strings.Join(strings.Fields(clean.Text(s)), "
 // judgement is what holding a run to the person's expected tests found.
 type judgement struct {
 	missing []string
+	// skipped are listed tests that were reported skipped though their own body has no skip call.
+	skipped []string
 	// unproven says the run's list of tests was cut, so what is missing may have run.
 	unproven bool
 	// unread says there was no output to hold the run to.
@@ -144,8 +150,8 @@ func readTests(ck Check, res workspace.RunResult) (*Tests, []string, judgement) 
 	if len(ck.Expect) > 0 {
 		j.unproven = len(sum.Ran) >= maxRan
 		if !j.unproven {
-			missing, _ := checks.Judge(ck.Expect, sum)
-			j.missing = missing
+			missing, _, skipped := checks.Judge(ck.Expect, sum)
+			j.missing, j.skipped = missing, skipped
 		}
 	}
 	return t, notes, j
@@ -172,25 +178,39 @@ func (e *Engine) applyExpect(r *checkRun, ck Check, j judgement) {
 		notDef("the run's output could not be read, so it is not held to the list of the person's tests")
 	case j.unproven:
 		notDef("too many tests ran to hold the run to the list")
-	case len(j.missing) > 0:
+	case len(j.missing) > 0 || len(j.skipped) > 0:
 		if r.state == StatePassed {
 			r.state = StateFailed
 		}
-		r.why = fmt.Sprintf("%d of the tests you started with did not run", len(j.missing))
-		if r.tests != nil {
-			for i, m := range j.missing {
-				if i >= maxFailuresShown {
-					r.tests.MoreMissing = len(j.missing) - maxFailuresShown
-					break
-				}
-				r.tests.Missing = append(r.tests.Missing, one(m))
-			}
+		var why []string
+		if len(j.missing) > 0 {
+			why = append(why, fmt.Sprintf("%d of the tests you started with did not run", len(j.missing)))
+			r.readNotes = append(r.readNotes, "tests of the person's that did not run are listed in tests.missing; the usual causes are a TestMain that does not run them, a test binary that exits early, or a build that left the package out")
 		}
-		r.readNotes = append(r.readNotes, "tests of the person's that did not run are listed in tests.missing; the usual causes are a TestMain that does not run them, a test binary that exits early, or a build that left the package out")
+		if len(j.skipped) > 0 {
+			why = append(why, fmt.Sprintf("%d of the tests you started with were skipped, which they do not do of themselves", len(j.skipped)))
+			r.readNotes = append(r.readNotes, "tests of the person's that were skipped are listed in tests.skipped_unexpectedly: their own body has no skip call, so something they call skipped them, which may be source that was changed; a test that skips through a helper the person wrote shows here too")
+		}
+		r.why = strings.Join(why, "; ")
+		if r.tests != nil {
+			r.tests.Missing, r.tests.MoreMissing = capNames(j.missing)
+			r.tests.SkippedUnexpectedly, r.tests.MoreSkipped = capNames(j.skipped)
+		}
 	}
 	if ck.InPlace && len(ck.Expect) > 0 {
 		notDef("the list of tests the run is held to was read from the served directory when the server started, which the session can write later")
 	}
+}
+
+// capNames is the first 20 of names, cleaned, and how many more there are.
+func capNames(names []string) (shown []string, more int) {
+	for i, n := range names {
+		if i >= maxFailuresShown {
+			return shown, len(names) - maxFailuresShown
+		}
+		shown = append(shown, one(n))
+	}
+	return shown, 0
 }
 
 func countExpected(ex []checks.Expected) int {

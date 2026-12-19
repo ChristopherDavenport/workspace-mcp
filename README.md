@@ -240,10 +240,17 @@ the reader and the status disagree, a note says so. If the place's image lacks t
 nothing, and says the tests were NOT restored and `definitive` is false. `serve --ecosystem-checks` does the same
 over the served directory, in place (see Checks in place).
 
+What a pass means, and what it does not: it means the commands ran over the tree it names with the person's tests laid
+back, every test the person's files declare at the start was reported run, and none of them skipped itself. It does not defend
+against a test process that deliberately forges the test tool's event stream, nor against a test whose own body can skip
+(`t.Skip` in it) being made to skip by source the model changed; a test that skips through a helper the person wrote shows as
+`skipped_unexpectedly` too, which is a visible false finding by design. A test that skips *itself* in the person's own body
+is accepted. A pass is "definitive" only in the narrow sense the result says, never a proof of correctness.
+
 A derived Go check holds a run to the tests the person's test files declare at the start (read from the tree as
 pinned by agentecosystem, not from anything the run wrote): the pass needs the exit to be 0, the reader to report no
 failure, and every one of those tests to have been reported as run. A test that did not run fails the check (`why`: "N
-of the tests you started with did not run"; `tests.missing` lists them, at most 20, `more_missing` counts the rest, with a
+of the tests you started with did not run"; `tests.missing` lists them (and a test the person's own files declare that was skipped by something it calls goes in `tests.skipped_unexpectedly`, failing the check: "N of the tests you started with were skipped, which they do not do of themselves"), at most 20, `more_missing` counts the rest, with a
 note on the usual causes: a `TestMain` that does not run them, a test binary that exits early, a build that left the package
 out). If there is no list where there should be one (the note says why), or it could not be held to (more tests ran than are
 kept, or the output could not be read), the pass is `definitive: false` with that reason. In `serve` the list is read from the
@@ -256,8 +263,11 @@ output reports N failed tests (the exit reader is unchanged; a non-zero exit wit
 derived check's directory and ecosystem are written as one quoted, cleaned line. When the ecosystem's manifest (`go.mod`,
 `go.sum`) is among a run's `changed`, the first note says so ("go.mod changed since the start: a pass may rest on its
 replace or require lines") and so does the return's check line (`manifests_changed`). For a persistent place found
-again, the box remembers the derived checks of its first make (in memory, and under `<state_dir>/box-kept` when the
-config has a `state_dir`); one that has gone (the model deleted `go.mod`) is said in the statement and appears in the
+again, the box remembers the derived checks of its first make, with the tests each holds a run to (a found place is held to
+that list, not to what the files list after earlier sessions' deletions; a list too large to keep, over 256 KiB, is kept as a count and
+hash and the guard is off for the found place, with a note), in memory and under `<state_dir>/box-kept` when the
+config has a `state_dir`; the record goes when the place is returned, abandoned or found over by a sweep, and records older
+than 7 days or beyond 256 are pruned when the server starts; one that has gone (the model deleted `go.mod`) is said in the statement and appears in the
 return's checks with state `missing`. In `serve`, a derived check's program is resolved at start to an absolute path on this
 machine's `PATH` (serve is local, so the host's lookup is the one the commands use), the description says which program it
 runs, and a program that resolves inside the served directory, or is not found, leaves that check out with a note.

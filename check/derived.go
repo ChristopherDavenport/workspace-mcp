@@ -15,6 +15,9 @@ import (
 // Derived is a check an ecosystem has for a project, as agentecosystem derives it.
 type Derived = checks.Derived
 
+// Expected are the tests of a package that a derived check holds a run to.
+type Expected = checks.Expected
+
 // EcosystemOptions say which checks DiscoverEcosystem derives.
 type EcosystemOptions struct {
 	// Enabled are the ecosystems (go, rust, typescript, python), or "all". None is none.

@@ -60,7 +60,12 @@ func TestDockerBoxEcosystemChecks(t *testing.T) {
 		always = "package x\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n"
 		extra  = "package x\n\nimport \"testing\"\n\nfunc TestExtra(t *testing.T) { t.Fatal(\"the model's own test fails\") }\n"
 	)
-	for n, c := range map[string]string{"go.mod": "module example.com/x\n\ngo 1.21\n", "x.go": src, "x_test.go": test} {
+	const (
+		helper   = "package x\n\nimport \"testing\"\n\n// Require does not skip at the pin.\nfunc Require(t *testing.T) {}\n"
+		skipping = "package x\n\nimport \"testing\"\n\nfunc Require(t *testing.T) { t.Skip(\"not ready\") }\n"
+		reqTest  = "package x\n\nimport \"testing\"\n\nfunc TestReq(t *testing.T) { Require(t) }\n"
+	)
+	for n, c := range map[string]string{"go.mod": "module example.com/x\n\ngo 1.21\n", "x.go": src, "x_test.go": test, "helper.go": helper, "req_test.go": reqTest} {
 		if err := os.WriteFile(filepath.Join(repo, n), []byte(c), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -157,6 +162,15 @@ func TestDockerBoxEcosystemChecks(t *testing.T) {
 	}
 	// The model's own failing test is made harmless, so what follows is judged alone.
 	call("write", map[string]string{"path": "extra_test.go", "content": "package x\n\nimport \"testing\"\n\nfunc TestExtra(t *testing.T) {}\n"})
+
+	// A pinned test calls a helper that does not skip at the pin; the model makes the helper
+	// skip. The test's own body has no skip call, so the skip is not its own: the check fails.
+	call("write", map[string]string{"path": "helper.go", "content": skipping})
+	rep = runCheck("go-test")
+	if rep.State != check.StateFailed || rep.Tests == nil || !slices.Contains(rep.Tests.SkippedUnexpectedly, "example.com/x.TestReq") || !strings.Contains(rep.Why, "were skipped") {
+		t.Fatalf("a helper made to skip: %+v tests %+v", rep, rep.Tests)
+	}
+	call("write", map[string]string{"path": "helper.go", "content": helper})
 
 	// (a) A TestMain that exits without running the tests: nothing failed and the exit is 0,
 	// but the person's tests did not run, so the check fails and names them.

@@ -117,3 +117,20 @@ func TestRemovedFilesAreSaidAndManifestsComeFromTheCheck(t *testing.T) {
 		t.Errorf("manifests: %v", rep.Notes)
 	}
 }
+
+func TestASkipTheTestDoesNotMakeOfItselfFailsTheCheck(t *testing.T) {
+	// TestSkipped has no skip call in its own body: its skip is something it called.
+	rep, _ := expectRun(t, Check{Expect: expecting("TestRan", "TestSkipped")}, "gotest-skip.jsonl", 0, nil)
+	if rep.State != StateFailed || rep.Why != "1 of the tests you started with were skipped, which they do not do of themselves" ||
+		rep.Tests == nil || len(rep.Tests.SkippedUnexpectedly) != 1 || rep.Tests.SkippedUnexpectedly[0] != "example.com/m.TestSkipped" {
+		t.Fatalf("%v %q %+v", rep.State, rep.Why, rep.Tests)
+	}
+	if !strings.Contains(strings.Join(rep.Notes, "\n"), "skips through a helper the person wrote shows here too") {
+		t.Errorf("no note: %v", rep.Notes)
+	}
+	// A test whose own body can skip is accepted when it skips.
+	rep, _ = expectRun(t, Check{Expect: []checks.Expected{{Package: "example.com/m", Tests: []string{"TestRan", "TestSkipped"}, MaySkip: []string{"TestSkipped"}}}}, "gotest-skip.jsonl", 0, nil)
+	if rep.State != StatePassed {
+		t.Errorf("a test that may skip: %v %q", rep.State, rep.Why)
+	}
+}
