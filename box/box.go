@@ -117,6 +117,10 @@ type Options struct {
 	// one waits to be opened. Without those interfaces the peer tools are not offered
 	// and derive says so.
 	Peers Peers
+	// Services are the services that run beside each place (machine 4): read at each make
+	// from the person's file, offered as the set workspace-mcp/service when the maker is a
+	// workspace.ServiceRunner. The zero value offers none.
+	Services Services
 	// ReturnTimeout bounds the return of a session's place at the session's
 	// end. Zero is ten minutes.
 	ReturnTimeout time.Duration
@@ -238,6 +242,9 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 	}
 	if _, ok := newPeerMaker(s.o.Maker); ok {
 		first = append(first, sess.peerSet())
+	}
+	if _, ok := s.serviceRunner(); ok {
+		first = append(first, sess.serviceSet())
 	}
 	sets := append(first, s.rel.builders(sess.l)...)
 	o := offer.ServeOptions{

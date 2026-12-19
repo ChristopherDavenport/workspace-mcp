@@ -24,7 +24,7 @@ until it is switched to this one.
   `agentturn` is required directly, by `internal/bind`'s binding of sets to
   agenttool tools, which `connect` and `offer` share, and comes in through
   `agentpolicy` too. `command` also imports agentworkspace's
-  `checkout`, `container` and `ecosystem` (the box command's docker maker,
+  `checkout`, `container`, `compose` (the nested module that reads a services file) and `ecosystem` (the box command's docker maker,
   its egress proxy and the ecosystems it detects), `box` and `unit`. `unit`
   imports agentworkspace's root and `container`, and agentredact's `secrets`
   module (`github.com/ChristopherDavenport/agentredact/secrets`, which
@@ -143,6 +143,10 @@ until it is switched to this one.
   session (`peerRegistry`), because one process holds a parent and its children. The
   parent's session knows a child by its handle alone: every result of the parent's session
   has the children's place ids taken out (`clean`), and no secret is in any result.
+  Services (`services.go`, machine 4): `Options.Services` has a `ServiceReader` (the host program reads the
+  person's compose file; box imports no docker code) and the caps; a make reads and checks them, a make that
+  had services reports its failures in fixed sentences (a reference to `OnError`), and the set
+  `workspace-mcp/service` (`services`, `service_logs`, `service_restart`) runs over the maker's `ServiceRunner`.
 - `unit`: MCP servers in containers of their own (a box's units): a `Set` of
   `Unit`s over `container.Starter`, offered with `workspace.Offer` and
   agentredact's `secrets` filter, with each unit's place statement and the

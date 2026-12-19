@@ -64,6 +64,7 @@ type session struct {
 	peers         *book             // the handles of the derived places this session's place has
 	missingChecks []string          // derived checks the place had when first made and has no more
 	ecoNotes      []string          // what deriving the ecosystem checks left out or could not read
+	svcNotes      []string          // what reading the services file honoured or overrode
 	adopted       int               // the derived places this session adopted when it took its place over
 	renamed       []string          // the adopted handles that were renumbered
 	orphans       int               // the derived places dropped when this session took its place over
@@ -127,6 +128,7 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 	req := o.Request
 	req.Mode, req.Persistent = mode, a.Persistent
 	loc := req.Location
+	svcNotes := []string(nil)
 	var (
 		made  workspace.Made
 		found bool // the place is the location's running persistent place
@@ -173,8 +175,15 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 	}
 	if !found {
 		var err error
+		if req.Services, svcNotes, err = s.readServices(ctx, mode); err != nil {
+			return refuse(err, nil, false)
+		}
 		made, err = o.Maker.Make(ctx, req)
 		if err != nil {
+			if len(req.Services) > 0 {
+				// The maker's words about services may name images, containers and host paths.
+				err = s.serviceMakeError(err)
+			}
 			// A place Make left behind beside its error is abandoned too.
 			return refuse(err, partialOf(made), made.ID != "")
 		}
@@ -185,6 +194,7 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 		return refuse(err, nil, true)
 	}
 	s.mu.Lock()
+	s.svcNotes = svcNotes
 	s.made, s.m, s.persist, s.remote = true, made, a.Persistent, remote
 	late := s.closing
 	s.mu.Unlock()
@@ -368,7 +378,9 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 	if leftOut > 0 {
 		st.Notes = append(slices.Clone(st.Notes), workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("the place's program served %d more notes than the %d a statement carries; they were left out", leftOut, maxPlaceNotes)})
 	}
+	st.Services = slices.Clone(m.Place.Services)
 	st.Notes = append(slices.Clone(st.Notes), s.checkNotes()...)
+	st.Notes = append(st.Notes, s.serviceNotes()...)
 	st.Notes = append(st.Notes, s.peerNotes()...)
 	s.mu.Lock()
 	for _, n := range s.ecoNotes {

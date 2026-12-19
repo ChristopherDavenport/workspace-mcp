@@ -23,6 +23,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -185,6 +186,10 @@ type boxConfig struct {
 	// CheckClipBytes is how much of the end of a command's output a check's
 	// result carries; zero is 4096.
 	CheckClipBytes int `json:"check_clip_bytes,omitempty"`
+	// Services are the containers that run beside each place, from the person's compose
+	// file (see ServicesConfig). The images they may run are listed here, and the maker
+	// never pulls them. Absent offers none.
+	Services *ServicesConfig `json:"services,omitempty"`
 }
 
 // The values of the config's network.internet.
@@ -267,8 +272,18 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	if cfg.CheckKeptRuns < 0 || cfg.CheckClipBytes < 0 {
 		return boxConfig{}, fmt.Errorf("check_kept_runs %d and check_clip_bytes %d are negative", cfg.CheckKeptRuns, cfg.CheckClipBytes)
 	}
+	if err := cfg.Services.Check(); err != nil {
+		return boxConfig{}, err
+	}
 	if err := box.CheckChecks(cfg.Checks); err != nil {
 		return boxConfig{}, err
+	}
+	if cfg.Services == nil {
+		for _, n := range slices.Sorted(maps.Keys(cfg.Checks)) {
+			if len(cfg.Checks[n].Services) > 0 {
+				return boxConfig{}, fmt.Errorf("check %q names services, but the config has no services member", n)
+			}
+		}
 	}
 	return cfg, nil
 }
@@ -350,6 +365,9 @@ func (o Options) boxPlan(cfg boxConfig, dir, self string) (checkout.DockerOption
 
 		MaxKeptRuns: cfg.CheckKeptRuns,
 	}
+	if cfg.Services != nil {
+		opts.Services = cfg.Services.Options()
+	}
 	return opts, nw, names, nil
 }
 
@@ -363,10 +381,15 @@ func (o Options) boxPlan(cfg boxConfig, dir, self string) (checkout.DockerOption
 // read limit; the box sets no MaxLimits.
 func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, nw *workspace.PlaceNetwork, names []string, sets []toolset.Builder) box.Options {
 	maxRead := f.maxRead
+	var services box.Services
+	if cfg.Services != nil {
+		services = box.Services{Read: cfg.Services.Reader(f.dir), Caps: cfg.Services.Caps()}
+	}
 	return box.Options{
-		Name:    defaultName,
-		Version: o.version(),
-		Maker:   m,
+		Services: services,
+		Name:     defaultName,
+		Version:  o.version(),
+		Maker:    m,
 		ExecArgv: func(ctx context.Context, id string, argv []string) ([]string, error) {
 			return m.ExecArgv(ctx, id, checkout.ExecRequest{Argv: argv, Interactive: true})
 		},
