@@ -61,13 +61,15 @@ type session struct {
 
 	languageMissing bool // the place's program serves no language tools, though they are configured
 
-	peers   *book             // the handles of the derived places this session's place has
-	adopted int               // the derived places this session adopted when it took its place over
-	renamed []string          // the adopted handles that were renumbered
-	orphans int               // the derived places dropped when this session took its place over
-	issued  map[string]string // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
-	child   *child            // the derived place this session opened, when it did
-	goneErr error             // why every tool is refused: the place is over (dropped, or its parent ended)
+	peers         *book             // the handles of the derived places this session's place has
+	missingChecks []string          // derived checks the place had when first made and has no more
+	ecoNotes      []string          // what deriving the ecosystem checks left out or could not read
+	adopted       int               // the derived places this session adopted when it took its place over
+	renamed       []string          // the adopted handles that were renumbered
+	orphans       int               // the derived places dropped when this session took its place over
+	issued        map[string]string // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
+	child         *child            // the derived place this session opened, when it did
+	goneErr       error             // why every tool is refused: the place is over (dropped, or its parent ended)
 }
 
 // newSession is a session with no place.
@@ -177,6 +179,7 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 			return refuse(err, partialOf(made), made.ID != "")
 		}
 	}
+	made.Workdir = normWorkdir(made.Workdir)
 	remote, err := s.start(ctx, made)
 	if err != nil {
 		return refuse(err, nil, true)
@@ -197,6 +200,8 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 	if found {
 		s.reclaimOrphans(ctx, made)
 	}
+	s.deriveChecks(ctx, made, found)
+	s.srv.noteEngine(s.engine)
 	// The place is made and attached, so the answer is success. A statement
 	// that cannot be read now is not cached: the place resource reads it again.
 	st, err := s.statement(ctx)
@@ -366,6 +371,11 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 	st.Notes = append(slices.Clone(st.Notes), s.checkNotes()...)
 	st.Notes = append(st.Notes, s.peerNotes()...)
 	s.mu.Lock()
+	for _, n := range s.ecoNotes {
+		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: n})
+	}
+	s.mu.Unlock()
+	s.mu.Lock()
 	missing := s.languageMissing
 	s.mu.Unlock()
 	if missing {
@@ -472,6 +482,7 @@ func (s *session) endWith(ctx context.Context, name string, end func(context.Con
 		s.ended = true
 		s.endName, s.endErr = "", nil
 		s.mu.Unlock()
+		s.srv.forgetChecks(m.ID)
 		s.srv.unhold(s.srv.o.Request.Location, s)
 	} else {
 		s.mu.Lock()
@@ -562,7 +573,15 @@ func (s *session) settle(m workspace.Made, persist bool) error {
 	s.mu.Lock()
 	s.ended = true
 	s.mu.Unlock()
+	s.srv.forgetChecks(m.ID)
 	// The place's derived places end with it.
 	s.parentEnded("returned", ret)
 	return nil
+}
+
+// noteEngine keeps the engine of the session that made last, which a test reads.
+func (r *Server) noteEngine(e *check.Engine) {
+	r.mu.Lock()
+	r.lastEngine = e
+	r.mu.Unlock()
 }

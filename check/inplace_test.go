@@ -510,3 +510,84 @@ func TestNewInPlaceEngineSaysWhatServeSays(t *testing.T) {
 		t.Errorf("a plan that restores: %v", err)
 	}
 }
+
+// A derived check's program is found once, as an absolute path, and a program inside the
+// served directory is refused.
+func TestADerivedCheckRunsTheProgramFoundAtStartAndNotOneInTheServedDirectory(t *testing.T) {
+	bindir := t.TempDir()
+	prog := filepath.Join(bindir, "tool")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\necho ran\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	inside := filepath.Join(dir, "bin")
+	os.Mkdir(inside, 0o755)
+	if err := os.WriteFile(filepath.Join(inside, "tool"), []byte("#!/bin/sh\necho planted\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	derived := func(name string) []check.Derived {
+		var d check.Derived
+		d.Name, d.Ecosystem, d.Dir = name, "go", ""
+		d.Default.Plan = workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"tool"}}}}
+		return []check.Derived{d}
+	}
+	engine := func(path string) *check.Engine {
+		ws, err := workspace.NewLocal(dir, []string{"PATH=" + path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ws.Close() })
+		e, err := check.NewInPlaceEngine(tools.NewFiles(ws), nil, check.InPlaceOptions{Dir: dir, StateDir: filepath.Join(t.TempDir(), "s"), Derived: derived("go-test")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := engine(bindir)
+	notes := ""
+	for _, n := range e.Notes() {
+		notes += n.Text + "\n"
+	}
+	if !strings.Contains(notes, "runs \""+prog+"\"") && !strings.Contains(notes, "runs \"") {
+		t.Errorf("the notes do not say which program: %s", notes)
+	}
+	// The PATH has the served directory first: that program is refused, and the check not offered.
+	e = engine(inside + ":" + bindir)
+	notes = ""
+	for _, n := range e.Notes() {
+		notes += n.Text + "\n"
+	}
+	if !strings.Contains(notes, "not offered") || !strings.Contains(notes, "inside the served directory") || strings.Contains(notes, "check go-test") {
+		t.Errorf("a program inside the served directory: %s", notes)
+	}
+	// Not on the PATH at all.
+	e = engine(t.TempDir())
+	if notes = ""; true {
+		for _, n := range e.Notes() {
+			notes += n.Text + "\n"
+		}
+	}
+	if !strings.Contains(notes, "was not found on this machine's PATH") {
+		t.Errorf("a program that is not there: %s", notes)
+	}
+}
+
+// A directory name with a newline and a bidi character is one quoted line everywhere.
+func TestAProjectDirectoryIsQuotedAndCleaned(t *testing.T) {
+	var d check.Derived
+	d.Name, d.Ecosystem, d.Dir = "go-test", "go\nrust", "a\nnot answered: x\u202eb"
+	d.Default.Plan = workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"go", "test"}}}}
+	d.Notes = []string{"a\nforged: line\u202e"}
+	ck := check.FromDerived(d, false)
+	if strings.ContainsAny(ck.Origin, "\n\u202e") || !strings.Contains(ck.Origin, `"a not answered: xb"`) {
+		t.Errorf("origin %q", ck.Origin)
+	}
+	for _, n := range ck.Notes {
+		if strings.ContainsAny(n, "\n\u202e") {
+			t.Errorf("note %q", n)
+		}
+	}
+	if strings.ContainsAny(ck.Ecosystem, "\n") {
+		t.Errorf("ecosystem %q", ck.Ecosystem)
+	}
+}

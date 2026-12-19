@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ChristopherDavenport/agentecosystem/checks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
 	"github.com/ChristopherDavenport/agentworkspace/container"
@@ -162,6 +163,9 @@ type boxConfig struct {
 	// Checks are the named checks the model may run (package box's Check): the
 	// server's own plans, never read from the place.
 	Checks map[string]box.Check `json:"checks,omitempty"`
+	// EcosystemChecks says which ecosystems' checks the box derives from the place's projects:
+	// a list of names (go, rust, typescript, python), "all" (the default when absent) or "off".
+	EcosystemChecks ecoChecks `json:"ecosystem_checks,omitempty"`
 	// PeersMax is how many derived places a parent's session holds at once (offered,
 	// working or resting); zero is 4.
 	PeersMax int `json:"peers_max,omitempty"`
@@ -242,6 +246,9 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 		return boxConfig{}, err
 	}
 	if err := checkServers(cfg.Servers); err != nil {
+		return boxConfig{}, err
+	}
+	if err := cfg.EcosystemChecks.check(); err != nil {
 		return boxConfig{}, err
 	}
 	if cfg.PeersMax < 0 {
@@ -388,13 +395,15 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 			// (box.Options.Language): the place's own program runs them, in the place.
 			return argv
 		},
-		Sets:         sets,
-		MaxReadBytes: maxRead,
-		Language:     box.Language{Servers: cfg.LanguageServers, Max: cfg.LanguageServersMax},
-		Peers:        box.Peers{Max: cfg.PeersMax},
-		Checks:       cfg.Checks,
-		KeptRuns:     m.KeptRuns(),
-		ClipBytes:    cfg.CheckClipBytes,
+		Sets:            sets,
+		MaxReadBytes:    maxRead,
+		Language:        box.Language{Servers: cfg.LanguageServers, Max: cfg.LanguageServersMax},
+		Peers:           box.Peers{Max: cfg.PeersMax},
+		EcosystemChecks: box.EcosystemChecks{Enabled: cfg.EcosystemChecks.enabled()},
+		StateDir:        cfg.StateDir,
+		Checks:          cfg.Checks,
+		KeptRuns:        m.KeptRuns(),
+		ClipBytes:       cfg.CheckClipBytes,
 	}
 }
 
@@ -549,4 +558,58 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		return 1
 	}
 	return 0
+}
+
+// ecoChecks is the config's ecosystem_checks: a string ("all" or "off") or a list of
+// ecosystem names. Absent is "all".
+type ecoChecks struct {
+	set   bool
+	names []string
+}
+
+func (e *ecoChecks) UnmarshalJSON(b []byte) error {
+	e.set = true
+	var one string
+	if json.Unmarshal(b, &one) == nil {
+		e.names = []string{one}
+		return nil
+	}
+	if err := json.Unmarshal(b, &e.names); err != nil {
+		return errors.New(`ecosystem_checks is "all", "off" or a list of ecosystems`)
+	}
+	return nil
+}
+
+// MarshalJSON is the form the file had.
+func (e ecoChecks) MarshalJSON() ([]byte, error) {
+	if !e.set || len(e.names) == 1 {
+		return json.Marshal(e.enabled())
+	}
+	return json.Marshal(e.names)
+}
+
+// enabled are the ecosystems to derive for: none when off.
+func (e ecoChecks) enabled() []string {
+	switch {
+	case !e.set:
+		return []string{"all"}
+	case len(e.names) == 1 && e.names[0] == "off", len(e.names) == 0:
+		return nil
+	}
+	return e.names
+}
+
+func (e ecoChecks) check() error {
+	if !e.set || (len(e.names) == 1 && (e.names[0] == "off" || e.names[0] == "all")) {
+		return nil
+	}
+	for _, n := range e.names {
+		if n == "off" {
+			return errors.New(`ecosystem_checks: "off" is not a name in a list`)
+		}
+		if _, ok := checks.Shipped()[n]; !ok && n != "all" {
+			return fmt.Errorf("ecosystem_checks: no checks are shipped for %q", n)
+		}
+	}
+	return nil
 }

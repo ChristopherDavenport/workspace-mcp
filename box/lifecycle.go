@@ -175,6 +175,12 @@ func (s *session) sweepTool() agenttool.Tool {
 			if sw == nil {
 				sw = []workspace.Swept{}
 			}
+			for _, w := range sw {
+				// A place the sweep found over is not found again: its record goes.
+				if w.Action == "returned" || w.Action == "abandoned" || w.Action == "unmade" {
+					s.srv.forgetChecks(w.ID)
+				}
+			}
 			return done(sw, nil)
 		},
 		nil)

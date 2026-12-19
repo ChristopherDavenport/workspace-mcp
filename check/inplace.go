@@ -386,6 +386,10 @@ type InPlaceOptions struct {
 	ClipBytes int
 	// OnError is told the text of an error a result does not show, under its reference.
 	OnError func(ref string, err error)
+	// Derived are checks derived from the served directory's projects (DiscoverEcosystem),
+	// added to the configured ones in their in-place form. Their runs claim
+	// check:derived:<ecosystem>, so a harness can ask before the first run.
+	Derived []Derived
 }
 
 // NewInPlaceEngine is the checks that serve offers: the engine over the served directory,
@@ -396,6 +400,20 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 	if err := ValidateInPlace(checks); err != nil {
 		return nil, err
 	}
+	// The checks an ecosystem has, in their in-place form: restore, remove and baseline
+	// dropped (they are the ecosystem's, not the user's, so they are not refused). A
+	// configured check of the same name replaces a derived one.
+	checks, _ = Merge(checks, o.Derived, true)
+	// A derived check runs a program of the host, found by the first word of its commands.
+	// It is resolved now to an absolute path, so a program planted later in a directory of
+	// the PATH that the model can write does not take its place, and one that resolves inside
+	// the served directory (which the session can write) is refused.
+	root := o.Dir
+	if root == "" {
+		root = f.Workspace().Descriptor().Root
+	}
+	var refused []string
+	checks, refused = resolvePrograms(checks, f.Workspace().Env(), root)
 	state := o.StateDir
 	if state == "" {
 		var err error
@@ -411,8 +429,9 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 	if err != nil {
 		return nil, fmt.Errorf("checks: %w", err)
 	}
-	return New(Options{
+	e, err := New(Options{
 		Checks:    checks,
+		Late:      len(checks) == 0, // every derived check was left out: the notes say why
 		Source:    src,
 		KeptRuns:  kept,
 		ClipBytes: o.ClipBytes,
@@ -429,6 +448,107 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 			return ""
 		},
 	})
+	if err != nil {
+		return nil, err
+	}
+	e.extra = append(e.extra, refused...)
+	return e, nil
+}
+
+// resolvePrograms gives each derived check's commands the absolute path of their program,
+// found on the PATH of env (an absolute entry only, as the workspace's own lookup does:
+// serve is local, so the host's file system is the one the commands run in). A derived
+// check whose program is not found, or is inside root, is left out and named in refused,
+// in words for the statement. A program with a slash is kept as it is, and a configured
+// check is not touched: it is the user's own.
+func resolvePrograms(cs map[string]Check, env []string, root string) (map[string]Check, []string) {
+	out := map[string]Check{}
+	var refused []string
+	path := ""
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "PATH="); ok {
+			path = v
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(cs)) {
+		ck := cs[n]
+		if ck.Ecosystem == "" || !ck.InPlace {
+			out[n] = ck
+			continue
+		}
+		var ran []string
+		fail := ""
+		resolve := func(cmds []workspace.PlanCommand) []workspace.PlanCommand {
+			c := slices.Clone(cmds)
+			for i := range c {
+				if len(c[i].Argv) == 0 || strings.Contains(c[i].Argv[0], "/") {
+					continue
+				}
+				abs, err := lookPath(path, c[i].Argv[0])
+				switch {
+				case err != nil:
+					fail = fmt.Sprintf("%s was not found on this machine's PATH", strconv.Quote(one(c[i].Argv[0])))
+				case inside(abs, root):
+					fail = fmt.Sprintf("%s resolves to %s, inside the served directory, which the session can write", strconv.Quote(one(c[i].Argv[0])), strconv.Quote(one(abs)))
+				default:
+					argv := slices.Clone(c[i].Argv)
+					argv[0] = abs
+					c[i].Argv = argv
+					if !slices.Contains(ran, abs) {
+						ran = append(ran, abs)
+					}
+				}
+			}
+			return c
+		}
+		ck.Plan.Build = resolve(ck.Plan.Build)
+		ck.Plan.Run = resolve(ck.Plan.Run)
+		if fail != "" {
+			refused = append(refused, fmt.Sprintf("ecosystem checks: %s is not offered: %s", strconv.Quote(one(n)), fail))
+			continue
+		}
+		if len(ran) > 0 {
+			ck.Origin += "; runs " + strings.Join(quoteAll(ran), ", ")
+		}
+		out[n] = ck
+	}
+	return out, refused
+}
+
+func quoteAll(ss []string) []string {
+	out := make([]string, len(ss))
+	for i, s := range ss {
+		out[i] = strconv.Quote(one(s))
+	}
+	return out
+}
+
+// lookPath finds the executable regular file name in the absolute directories of path.
+func lookPath(path, name string) (string, error) {
+	for _, d := range filepath.SplitList(path) {
+		if !filepath.IsAbs(d) {
+			continue
+		}
+		p := filepath.Join(d, name)
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		} else {
+			continue
+		}
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", fs.ErrNotExist
+}
+
+// inside says whether p is root or lies under it, both with their links resolved.
+func inside(p, root string) bool {
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		root = r
+	}
+	rel, err := filepath.Rel(root, p)
+	return err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))))
 }
 
 // The words of an in-place check set.
@@ -436,5 +556,5 @@ const (
 	// InPlaceIntro leads the check tool's description.
 	InPlaceIntro = "Run a named check in this directory: the person's commands, run in place through the workspace with the plan the server's own configuration gives. You name a check; you never give its plan. The result says definitive:false: the check ran over files this session can write, so a pass is not proof against edits to the tests or what they run. The result gives the run's number and each command's status and the end of its output; check_output reads the rest. The checks:"
 	// InPlaceCovers says what a tree's name covers.
-	InPlaceCovers = "tracked files and untracked files git does not ignore in the served repository, as they were when the run began, by content; not files git ignores (fixtures, .env, what .gitignore, .git/info/exclude or core.excludesFile hide), not changes inside a nested repository or submodule, not a change of mode alone; a file outside that was in neither the run nor the tree it names"
+	InPlaceCovers = "Not defended: a test process that deliberately forges the test tool's event stream, and a test whose own body can skip being made to skip by source. Covers tracked files and untracked files git does not ignore in the served repository, as they were when the run began, by content; not files git ignores (fixtures, .env, what .gitignore, .git/info/exclude or core.excludesFile hide), not changes inside a nested repository or submodule, not a change of mode alone; a file outside that was in neither the run nor the tree it names"
 )

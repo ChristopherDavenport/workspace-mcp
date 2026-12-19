@@ -15,6 +15,7 @@ import (
 	"maps"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -70,13 +71,13 @@ func parseRestore(name string, pats []string) ([]workspace.RestorePattern, error
 
 // newChecks validates cs. It is nil when the maker cannot run plans and name
 // trees, or no check is named, and then the check set is not offered.
-func newChecks(m workspace.Maker, cs map[string]Check, kept int) (*checks, error) {
+func newChecks(m workspace.Maker, cs map[string]Check, kept int, eco bool) (*checks, error) {
 	if err := CheckChecks(cs); err != nil {
 		return nil, fmt.Errorf("box: %w", err)
 	}
 	r, okR := m.(workspace.PlanRunner)
 	n, okN := m.(workspace.TreeNamer)
-	if len(cs) == 0 || !okR || !okN {
+	if (len(cs) == 0 && !eco) || !okR || !okN {
 		return nil, nil
 	}
 	if kept <= 0 {
@@ -99,7 +100,29 @@ func (b boxSource) Run(ctx context.Context, plan workspace.Plan) (workspace.RunR
 	if err != nil {
 		return workspace.RunResult{}, err
 	}
-	return b.s.srv.checks.runner.Run(ctx, m.ID, plan)
+	res, err := b.s.srv.checks.runner.Run(ctx, m.ID, plan)
+	if errors.Is(err, workspace.ErrNoPin) && b.s.derivedPlan(plan) {
+		// A place with no pin of the person's tree cannot restore the tests. A derived
+		// check still runs, over the tree as it is, and the result says so: nothing was
+		// restored, so it is not definitive.
+		plan.Restore, plan.Remove, plan.Baseline = nil, nil, nil
+		res, err = b.s.srv.checks.runner.Run(ctx, m.ID, plan)
+		if err == nil {
+			res.NoPin = true
+		}
+	}
+	return res, err
+}
+
+// derivedPlan says whether plan is the plan of a check derived from an ecosystem.
+func (s *session) derivedPlan(plan workspace.Plan) bool {
+	cs, _ := s.engine.Snapshot()
+	for _, c := range cs {
+		if c.Ecosystem != "" && reflect.DeepEqual(c.Plan, plan) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b boxSource) Tree(ctx context.Context) ([]workspace.RepoTree, error) {
@@ -115,12 +138,13 @@ func (s *session) newEngine() (*check.Engine, error) {
 	o := s.srv.o
 	return check.New(check.Options{
 		Checks:    s.srv.checks.byName,
+		Late:      len(s.srv.o.EcosystemChecks.Enabled) > 0,
 		Source:    boxSource{s},
 		KeptRuns:  o.KeptRuns,
 		ClipBytes: o.ClipBytes,
 		OnError:   o.OnError,
-		Intro:     "Run a named check over a snapshot of this place: the person's tests, with the paths the check restores laid back from the pin, run by the maker outside your control. A pass is definitive for the tree it names (tracked files and untracked files not ignored when the place was made). A command can still change the files a check restores; the run lays the person's version back and lists them in restored. The result gives the run's number and each command's status and the end of its output; check_output reads the rest. You name a check; you never give its plan. The checks:",
-		Covers:    "tracked files and untracked files not ignored when the place was made; a file outside that was in neither the run nor the tree it names",
+		Intro:     "Run a named check over a snapshot of this place: the person's tests, with the paths the check restores laid back from the pin, run by the maker outside your control. A pass means the check ran over the tree it names (tracked files and untracked files not ignored when the place was made) with the person's tests restored; it does not defend against a test process that deliberately forges the test tool's event stream, nor against a test whose own body can skip being made to skip by source. A command can still change the files a check restores; the run lays the person's version back and lists them in restored. The result gives the run's number and each command's status and the end of its output; check_output reads the rest. You name a check; you never give its plan. The checks:",
+		Covers:    "tracked files and untracked files not ignored when the place was made; a file outside that was in neither the run nor the tree it names. Not defended: a test process that deliberately forges the test tool's event stream, and a test whose own body can skip being made to skip by source",
 		Definitive: func(r workspace.RunResult) (bool, string) {
 			// A run with no pin restored nothing and had no baseline: not definitive.
 			return !r.NoPin, "this place has no pin of the person's tree, so nothing was restored and there was no baseline"
@@ -180,7 +204,7 @@ func (s *session) returnedChecks(ret workspace.Returned) []returnedEntry {
 	for _, n := range s.engine.Names() {
 		e := returnedEntry{Check: n, State: "none", TreeIsRun: "unknown"}
 		if r, ok := last[n]; ok {
-			e.LastRun, e.State = r.Number, r.State
+			e.LastRun, e.State, e.Manifests = r.Number, r.State, r.Manifests
 			if r.Number > 0 && len(r.Trees) > 0 {
 				e.TreeIsRun = sameReturned(r.Trees, ret.Repos)
 			}
@@ -189,6 +213,12 @@ func (s *session) returnedChecks(ret workspace.Returned) []returnedEntry {
 			e.Unnamed, e.Note = unnamed, "carried, not covered by the check"
 		}
 		out = append(out, e)
+	}
+	s.mu.Lock()
+	missing := slices.Clone(s.missingChecks)
+	s.mu.Unlock()
+	for _, n := range missing {
+		out = append(out, returnedEntry{Check: n, State: "missing", TreeIsRun: "unknown", Reason: "this check existed when the place was first made and its project marker is gone"})
 	}
 	return out
 }
@@ -209,6 +239,10 @@ type returnedEntry struct {
 	TreeIsRun string       `json:"returned_tree_is_run"`
 	Unnamed   []unnamedRef `json:"unnamed,omitempty"`
 	Note      string       `json:"unnamed_note,omitempty"`
+	// Manifests are the ecosystem's manifests (go.mod, go.sum) the last run found changed
+	// since the start: a pass may rest on them.
+	Manifests []string `json:"manifests_changed,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
 }
 
 type unnamedRef struct {

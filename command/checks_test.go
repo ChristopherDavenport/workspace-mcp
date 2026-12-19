@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,5 +119,120 @@ func TestServeRefusesChecksItCannotHonourOrCannotTrust(t *testing.T) {
 	cs := map[string]check.Check{"ok": {Plan: workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"true"}}}}}}
 	if code := Serve(context.Background(), []string{"--dir", dir, "--checks", file}, Stdio{In: strings.NewReader(""), Out: &out, Err: &out}, Options{Checks: cs}); code != 2 || !strings.Contains(out.String(), `"ok"`) {
 		t.Errorf("a repeated name: %d, %q", code, out.String())
+	}
+}
+
+// goModule makes a Go module with a passing test (and a failing one when failing), a git
+// repository so the tree has a name.
+func goModule(t *testing.T, failing bool) string {
+	t.Helper()
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	dir := t.TempDir()
+	test := "package m\n\nimport \"testing\"\n\nfunc TestOK(t *testing.T) {}\n"
+	if failing {
+		test += "\nfunc TestBad(t *testing.T) { t.Fatal(\"it fails\") }\n"
+	}
+	for n, c := range map[string]string{"go.mod": "module example.com/m\n\ngo 1.21\n", "m.go": "package m\n", "m_test.go": test} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "i"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return dir
+}
+
+func TestServeDerivesEcosystemChecksInPlace(t *testing.T) {
+	dir := goModule(t, true)
+	state := filepath.Join(t.TempDir(), "s")
+	s := startServerWith(t, Options{CheckStateDir: state}, "--dir", dir, "--ecosystem-checks", "go")
+	if !hasSet(s.r, check.SetID) {
+		t.Fatalf("no check set: %v", s.r.Sets())
+	}
+	var st check.StatusReport
+	if err := json.Unmarshal([]byte(callTool(t, s, "check_status", `{}`)), &st); err != nil || len(st.Checks) != 2 || st.Checks[0].Check != "go-test" || st.Checks[1].Check != "go-vet" {
+		t.Fatalf("status: %+v, %v", st, err)
+	}
+	p, err := s.r.Place(s.ctx)
+	if err != nil || p == nil || !strings.Contains(strings.Join(noteTexts(p), "\n"), "runs your tests as they are now; nothing is restored, so a pass is not definitive") {
+		t.Errorf("the statement: %v, %v", p, err)
+	}
+	var rep check.Report
+	if err := json.Unmarshal([]byte(callTool(t, s, "check", `{"name":"go-test"}`)), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.State != check.StateFailed || rep.Definitive || len(rep.Restored) != 0 || rep.Tests == nil || rep.Tests.Failed != 1 || len(rep.Tests.Failures) != 1 || rep.Tests.Failures[0].Test != "TestBad" || rep.Tests.Passed == 0 {
+		t.Errorf("go-test: %+v tests %+v", rep, rep.Tests)
+	}
+	// The claim of a derived in-place run names the ecosystem, beside the check; status and output do not.
+	f, err := s.r.Facts(s.ctx, connect.Call{Tool: "check", Call: agenttool.Call{ID: "c", Args: json.RawMessage(`{"name":"go-test"}`)}})
+	var subs []string
+	for _, c := range f.Calls {
+		subs = append(subs, c.Text)
+	}
+	if err != nil || !slices.Contains(subs, "check:run:go-test") || !slices.Contains(subs, "check:derived:go") {
+		t.Errorf("the run claims %v, %v", subs, err)
+	}
+	f, _ = s.r.Facts(s.ctx, connect.Call{Tool: "check_status", Call: agenttool.Call{ID: "c", Args: json.RawMessage(`{}`)}})
+	if len(f.Calls) != 1 || f.Calls[0].Text != "check:status" {
+		t.Errorf("status claims %v", f.Calls)
+	}
+}
+
+func noteTexts(p *workspace.Place) []string {
+	var out []string
+	for _, n := range p.Notes {
+		out = append(out, n.Text)
+	}
+	return out
+}
+
+func TestServeChecksFileReplacesADerivedCheckByName(t *testing.T) {
+	dir := goModule(t, false)
+	file := writeFile(t, t.TempDir(), "checks.json", `{"checks":{"go-vet":{"plan":{"run":[{"argv":["sh","-c","echo mine"]}]},"description":"mine"}}}`)
+	s := startServerWith(t, Options{CheckStateDir: filepath.Join(t.TempDir(), "s")}, "--dir", dir, "--ecosystem-checks", "all", "--checks", file)
+	var rep check.Report
+	if err := json.Unmarshal([]byte(callTool(t, s, "check", `{"name":"go-vet"}`)), &rep); err != nil || rep.Steps.Run.Commands[0].Output != "mine\n" {
+		t.Errorf("the configured go-vet did not replace the derived one: %+v, %v", rep, err)
+	}
+	if err := json.Unmarshal([]byte(callTool(t, s, "check", `{"name":"go-test"}`)), &rep); err != nil || rep.State != check.StatePassed || rep.Tests == nil || rep.Tests.Failed != 0 {
+		t.Errorf("go-test: %+v, %v", rep, err)
+	}
+}
+
+func TestServeEcosystemChecksAreOffByDefaultAndRefuseUnknownNames(t *testing.T) {
+	dir := goModule(t, false)
+	s := startServer(t, "--dir", dir)
+	if hasSet(s.r, check.SetID) {
+		t.Error("the check set is offered by default")
+	}
+	var out strings.Builder
+	if code := Serve(context.Background(), []string{"--dir", dir, "--ecosystem-checks", "cobol"}, Stdio{In: strings.NewReader(""), Out: &out, Err: &out}, Options{}); code != 2 || !strings.Contains(out.String(), "cobol") {
+		t.Errorf("%d %q", code, out.String())
+	}
+	// A directory with no project offers no check set and says so.
+	s = startServer(t, "--dir", t.TempDir(), "--ecosystem-checks", "all")
+	p, _ := s.r.Place(s.ctx)
+	if hasSet(s.r, check.SetID) || p == nil || !strings.Contains(strings.Join(noteTexts(p), "\n"), "no project of the enabled ecosystems") {
+		t.Errorf("no project: %v", p)
+	}
+}
+
+// The options of a Go program give the same, and a harness builds it in process.
+func TestServeTakesEcosystemChecksFromItsOptions(t *testing.T) {
+	dir := goModule(t, false)
+	s := startServerWith(t, Options{EcosystemChecks: []string{"go"}, CheckStateDir: filepath.Join(t.TempDir(), "s")}, "--dir", dir)
+	if !strings.Contains(callTool(t, s, "check_status", `{}`), `"go-vet"`) {
+		t.Error("no derived checks from the options")
 	}
 }

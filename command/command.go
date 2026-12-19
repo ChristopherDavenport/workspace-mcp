@@ -74,6 +74,11 @@ type Options struct {
 	// CheckKeptRuns is how many runs' output a check keeps, and CheckClipBytes the
 	// end of a command's output a result carries; zero is the default of each.
 	CheckKeptRuns, CheckClipBytes int
+	// EcosystemChecks are the ecosystems (go, rust, typescript, python, or all) whose checks
+	// serve derives from the served directory's projects, as --ecosystem-checks does; none
+	// derives nothing. They run project code on this machine as the user, in place, so the
+	// default is none: the harness or the person decides.
+	EcosystemChecks []string
 	// CheckStateDir is where the runs of checks in place keep their output, an
 	// absolute directory; "" is a directory keyed by the served directory under the
 	// user's cache directory.

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/ChristopherDavenport/agentecosystem/checks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -56,6 +58,7 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 	serversFile := fs.String("servers", "", "a JSON file declaring MCP servers a client may start, each run in --dir ({\"servers\":[{\"name\",\"description\",\"command\",\"args\",\"env\"}]}); needs --processes; outside --dir, owned by this user and writable by no other; each command an absolute path or a bare name, of a program outside --dir; no secrets, since the client can run commands here")
 	languageServers := fs.String("language-servers", "", "the language servers a query or language_server start may start, as a comma list of ecosystems ("+strings.Join(languageNames(), ", ")+") or all; empty offers no language tools. A language server runs the project's code to analyse it, so naming an ecosystem here is the consent to start its server; nothing starts one but a query or language_server start; needs a workspace that starts processes")
 	checksFile := fs.String("checks", "", "a JSON file naming checks the model may run in place ({\"checks\":{name:{plan,description}},\"check_kept_runs\":N,\"check_clip_bytes\":N}, the box config's shape): read once at start from this machine, outside --dir; each runs its plan's commands in --dir through the workspace, so its result says definitive:false; restore, remove, baseline and refuse_writes are refused. The file and its commands are out of reach of the file tools, not of bash, which runs as the same user on this machine; one serve process shares its check state across all its sessions")
+	ecoChecks := fs.String("ecosystem-checks", "", "the ecosystems (go, rust, typescript, python, or all; a comma list) whose checks to derive from the projects in --dir, with no config: go-test and go-vet for a Go module. They run in place, through the workspace, on this machine as you, over files the session can write: nothing is restored and a pass is not definitive. Off by default. --checks entries of the same name replace them")
 	languageMax := fs.Int("language-servers-max", 0, "the most language servers that run at once (0 is the library's default, 4): a start past it stops the one idle longest, and says so")
 	var passEnv []string
 	fs.Func("pass-env", "a variable to pass to the tools' processes although it looks like a credential (repeat for each); it reaches every command the model runs, so it is for what is not secret", func(v string) error {
@@ -198,6 +201,17 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 			checkClip = f.CheckClipBytes
 		}
 	}
+	ecosystem := o.EcosystemChecks
+	if *ecoChecks != "" {
+		for _, n := range strings.Split(*ecoChecks, ",") {
+			n = strings.TrimSpace(n)
+			if _, ok := ecosystemShipped()[n]; !ok && n != "all" {
+				fmt.Fprintf(std.Err, "%s: --ecosystem-checks: no checks are shipped for %q: want all or one of %s\n", name, n, strings.Join(slices.Sorted(maps.Keys(ecosystemShipped())), ", "))
+				return 2
+			}
+			ecosystem = append(ecosystem, n)
+		}
+	}
 	if len(checks) > 0 {
 		if err := check.ValidateInPlace(checks); err != nil {
 			fmt.Fprintf(std.Err, "%s: checks: %v\n", name, err)
@@ -225,7 +239,7 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 		processes: *processes, maxRead: *maxRead, place: made, observe: *observe, env: env,
 		kind: *kind, ref: *ref, host: *host, instance: *instance, project: *project,
 		servers: servers, programs: programs, language: language, languageMax: *languageMax,
-		checks: checks, checkKept: checkKept, checkClip: checkClip, checkState: o.CheckStateDir, stderr: std.Err,
+		checks: checks, ecosystem: ecosystem, checkKept: checkKept, checkClip: checkClip, checkState: o.CheckStateDir, stderr: std.Err,
 	}); err != nil {
 		fmt.Fprintf(std.Err, "%s: %v\n", o.name(), err)
 		return 1
@@ -247,6 +261,8 @@ type serveOptions struct {
 	language                           []string                   // the ecosystems whose language servers may start, resolved; none offers no language tools
 	languageMax                        int                        // the most language servers running at once; 0 is the library's default
 	checks                             map[string]check.Check     // the checks that run in place; none offers no check tools
+	ecosystem                          []string                   // the ecosystems whose checks are derived from the served directory
+	derived                            []check.Derived            // what was derived from the served directory
 	checkKept, checkClip               int                        // the kept runs and the clip of their results; 0 is the default
 	checkState                         string                     // where the runs keep their output; "" is under the user's cache directory
 	stderr                             io.Writer                  // where what a result does not show is logged
@@ -378,7 +394,23 @@ func serveDir(ctx context.Context, t sdk.Transport, dir string, o Options, so se
 		sets = append(sets, prov.Builder())
 		made = withNotes(made, prov.Notes(ctx, ws))
 	}
-	if len(so.checks) > 0 {
+	var derived []check.Derived
+	if len(so.ecosystem) > 0 {
+		ds, rep, derr := check.DiscoverEcosystem(ctx, ws.FS(), check.EcosystemOptions{Enabled: so.ecosystem})
+		switch {
+		case derr != nil:
+			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: "ecosystem checks: not derived: the directory could not be searched for projects"}})
+		case len(ds) == 0:
+			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: "ecosystem checks: no project of the enabled ecosystems (" + strings.Join(so.ecosystem, ", ") + ") was found"}})
+		default:
+			derived = ds
+			if rep.DirsCut || rep.EntriesCut || rep.ChecksCut {
+				made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: "ecosystem checks: the search for projects stopped short, so a project may be missing"}})
+			}
+		}
+	}
+	if len(so.checks) > 0 || len(derived) > 0 {
+		so.derived = derived
 		eng, err := inPlaceChecks(dir, files, so)
 		if err != nil {
 			var perr error
@@ -469,7 +501,7 @@ func loadChecks(path string) (checksFile, error) {
 // a harness that builds the set in process says the same.
 func inPlaceChecks(dir string, files *tools.Files, so serveOptions) (*check.Engine, error) {
 	return check.NewInPlaceEngine(files, so.checks, check.InPlaceOptions{
-		Dir: dir, StateDir: so.checkState, KeptRuns: so.checkKept, ClipBytes: so.checkClip,
+		Dir: dir, StateDir: so.checkState, KeptRuns: so.checkKept, ClipBytes: so.checkClip, Derived: so.derived,
 		OnError: func(ref string, err error) {
 			if so.stderr != nil {
 				fmt.Fprintf(so.stderr, "workspace-mcp: check %s: %v\n", ref, err)
@@ -477,3 +509,6 @@ func inPlaceChecks(dir string, files *tools.Files, so serveOptions) (*check.Engi
 		},
 	})
 }
+
+// ecosystemShipped are the ecosystems that have checks shipped.
+func ecosystemShipped() map[string][]checks.Default { return checks.Shipped() }

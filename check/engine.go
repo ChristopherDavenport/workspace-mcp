@@ -29,6 +29,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ChristopherDavenport/agentecosystem/checks"
+	"github.com/ChristopherDavenport/agentecosystem/reader"
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
@@ -79,6 +81,9 @@ type Options struct {
 	// Open is called for check_output: ended says the source is gone, so the runs
 	// are expired, and an error says the question cannot be answered at all.
 	Open func() (ended bool, err error)
+	// Late says the engine may hold no check yet: checks are added with Add, such as those
+	// derived from the place's ecosystems when it is made. The tool descriptions then say so.
+	Late bool
 	// Subjects are the subjects every call also claims, such as the place; none
 	// from a non-nil Subjects means the call claims nothing yet and is refused.
 	Subjects func() []string
@@ -86,15 +91,20 @@ type Options struct {
 
 // Engine is the checks of one session: its state, and the tools over it.
 type Engine struct {
-	o     Options
-	names []string
-	st    *checkState
+	o  Options
+	st *checkState
+
+	mu     sync.RWMutex
+	checks map[string]Check
+	names  []string
+	extra  []string        // notes of the engine's own: derived checks it left out
+	told   map[string]bool // the checks whose derivation notes a result has said
 }
 
 // New is an Engine for o, which must name at least one check, a source and the
 // number of kept runs. The checks are validated (CheckChecks).
 func New(o Options) (*Engine, error) {
-	if len(o.Checks) == 0 {
+	if len(o.Checks) == 0 && !o.Late {
 		return nil, errors.New("check: no check")
 	}
 	if o.Source == nil {
@@ -115,12 +125,54 @@ func New(o Options) (*Engine, error) {
 	if o.Definitive == nil {
 		o.Definitive = func(workspace.RunResult) (bool, string) { return true, "" }
 	}
-	e := &Engine{o: o, names: slices.Sorted(maps.Keys(o.Checks)), st: newCheckState()}
+	e := &Engine{o: o, checks: maps.Clone(o.Checks), st: newCheckState(), told: map[string]bool{}}
+	if e.checks == nil {
+		e.checks = map[string]Check{}
+	}
+	e.names = slices.Sorted(maps.Keys(e.checks))
 	return e, nil
 }
 
+// Add adds checks to an engine made with Late, such as those derived from a place's
+// ecosystems once the place is made. A name the engine has already is kept as it is: a
+// configured check replaces a derived one. It returns the names added.
+func (e *Engine) Add(cs map[string]Check) ([]string, error) {
+	if err := CheckChecks(cs); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var added []string
+	for _, n := range slices.Sorted(maps.Keys(cs)) {
+		if _, ok := e.checks[n]; ok {
+			continue
+		}
+		e.checks[n] = cs[n]
+		added = append(added, n)
+	}
+	e.names = slices.Sorted(maps.Keys(e.checks))
+	return added, nil
+}
+
+// get is the check named name.
+func (e *Engine) get(name string) (Check, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	ck, ok := e.checks[name]
+	return ck, ok
+}
+
+// snapshot is the checks and their names now.
+func (e *Engine) Snapshot() (map[string]Check, []string) { return e.snapshot() }
+
+func (e *Engine) snapshot() (map[string]Check, []string) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return maps.Clone(e.checks), slices.Clone(e.names)
+}
+
 // Names are the checks' names, sorted.
-func (e *Engine) Names() []string { return slices.Clone(e.names) }
+func (e *Engine) Names() []string { _, n := e.snapshot(); return n }
 
 // LastRun is a check's last run that made a result, for a caller that compares it
 // with something else, such as what a return carried.
@@ -128,6 +180,8 @@ type LastRun struct {
 	Number int
 	State  string
 	Trees  []workspace.RepoTree
+	// Manifests are the ecosystem's manifests the run found changed since the start.
+	Manifests []string
 }
 
 // Last are the last runs, by check name; a check that has not run is not in it.
@@ -135,7 +189,7 @@ func (e *Engine) Last() map[string]LastRun {
 	last, _, _ := e.st.snapshot()
 	out := map[string]LastRun{}
 	for n, r := range last {
-		out[n] = LastRun{Number: r.number, State: r.state, Trees: slices.Clone(r.trees)}
+		out[n] = LastRun{Number: r.number, State: r.state, Trees: slices.Clone(r.trees), Manifests: slices.Clone(r.manifests)}
 	}
 	return out
 }
@@ -155,11 +209,18 @@ func (e *Engine) Set() toolset.Set {
 // Notes are the check notes of the place statement, one for each check.
 func (e *Engine) Notes() []workspace.Note {
 	var out []workspace.Note
-	for _, n := range e.names {
-		ck := e.o.Checks[n]
+	cs, names := e.snapshot()
+	for _, x := range e.extra {
+		out = append(out, workspace.Note{Source: workspace.SourceMade, Text: x})
+	}
+	for _, n := range names {
+		ck := cs[n]
 		t := "check " + n
 		if ck.Description != "" {
 			t += ": " + ck.Description
+		}
+		if ck.Origin != "" {
+			t += " (" + ck.Origin + ")"
 		}
 		if e.o.Mark != nil {
 			t += e.o.Mark(n, ck, true)
@@ -172,11 +233,15 @@ func (e *Engine) Notes() []workspace.Note {
 // list is the configured checks, one per line, for the tool descriptions.
 func (e *Engine) list() string {
 	var b strings.Builder
-	for _, n := range e.names {
-		ck := e.o.Checks[n]
+	cs, names := e.snapshot()
+	for _, n := range names {
+		ck := cs[n]
 		b.WriteString("\n- " + n)
 		if ck.Description != "" {
 			b.WriteString(": " + ck.Description)
+		}
+		if ck.Origin != "" {
+			b.WriteString(" (" + ck.Origin + ")")
 		}
 		if e.o.Mark != nil {
 			b.WriteString(e.o.Mark(n, ck, false))
@@ -201,7 +266,14 @@ func (e *Engine) facts(action, name string) agenttool.Facts {
 	if name != "" {
 		s += ":" + name
 	}
-	return agenttool.Facts{Calls: append(calls, subject(s))}
+	calls = append(calls, subject(s))
+	if action == "run" {
+		if ck, ok := e.get(name); ok && ck.InPlace && ck.Ecosystem != "" {
+			// A derived check that runs project code here: a harness may ask before the first run.
+			calls = append(calls, subject("check:derived:"+one(ck.Ecosystem)))
+		}
+	}
+	return agenttool.Facts{Calls: calls}
 }
 
 type noArgs struct {
@@ -209,10 +281,14 @@ type noArgs struct {
 }
 
 func (e *Engine) checkTool() agenttool.Tool {
-	return tool(ToolCheck, e.o.Intro+e.list(),
+	late := ""
+	if e.o.Late {
+		late = "\nChecks derived from the place's ecosystems are added when the place is made; check_status lists every check."
+	}
+	return tool(ToolCheck, e.o.Intro+e.list()+late,
 		func(ctx context.Context, a checkArgs) (agenttool.Result, error) {
-			if _, ok := e.o.Checks[a.Name]; !ok {
-				return failed(fmt.Errorf("no check named %q; the checks are: %s", a.Name, strings.Join(e.names, ", ")))
+			if _, ok := e.get(a.Name); !ok {
+				return failed(fmt.Errorf("no check named %q; the checks are: %s", a.Name, strings.Join(e.Names(), ", ")))
 			}
 			if e.o.Live != nil {
 				if err := e.o.Live(); err != nil {
@@ -251,7 +327,7 @@ func (e *Engine) outputTool() agenttool.Tool {
 
 // run runs the check name and records its outcome.
 func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error) {
-	ck := e.o.Checks[name]
+	ck, _ := e.get(name)
 	e.st.begin(name)
 	defer e.st.finish(name)
 	res, err := e.o.Source.Run(ctx, ck.Plan)
@@ -266,6 +342,32 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	r := &checkRun{check: name, plan: ck.Plan, res: res, trees: res.Trees}
 	r.definitive, r.notDef = e.o.Definitive(res)
 	r.state, r.why = judge(ck.Plan, res)
+	var judged judgement
+	r.tests, r.readNotes, judged = readTests(ck, res)
+	if res.NoPin && ck.Ecosystem != "" {
+		r.readNotes = append(r.readNotes, "the tests were NOT restored: this place has no pin of the person's tree, so the run is over the tree as it is and is not definitive")
+	}
+	r.readNotes = append(r.readNotes, notFoundNotes(ck.Plan, res)...)
+	r.ecosystem = ck.Ecosystem
+	r.manifests = changedManifests(ck.Manifests, res.Changed)
+	r.readNotes = append(r.readNotes, removedNotes(ck.Plan, res.Removed)...)
+	e.applyExpect(r, ck, judged)
+	if r.tests != nil {
+		switch {
+		case r.state == StatePassed && r.tests.Failed > 0:
+			// A reader that reports failed tests fails the check, whatever the exit status.
+			r.state = StateFailed
+			r.why = fmt.Sprintf("the commands exited 0 but the output reports %d failed tests", r.tests.Failed)
+		case r.state == StateFailed && r.tests.Failed == 0 && r.tests.Passed > 0:
+			r.readNotes = append(r.readNotes, "the output reports no failed test but the run failed; the exit's verdict stands: failed")
+		}
+	}
+	e.mu.Lock()
+	if !e.told[name] {
+		e.told[name] = true
+		r.readNotes = append(r.readNotes, ck.Notes...)
+	}
+	e.mu.Unlock()
 	e.st.record(r, true)
 	return done(e.checkResult(r), nil)
 }
@@ -415,6 +517,25 @@ type Check struct {
 	// Description is one line the tool descriptions and the place statement give
 	// the model.
 	Description string `json:"description,omitempty"`
+	// Reader names the reader of the run step's output (agentecosystem's reader package:
+	// exit, go-test-json, tap or junit). Empty is exit: the status judges and no tests are
+	// read. The reader runs in this process, outside the place, over what project code wrote.
+	Reader string `json:"reader,omitempty"`
+
+	// Ecosystem and Origin are set on a check derived from a project's ecosystem: its
+	// name (go) and the words that say where it comes from; Notes are what the derivation
+	// says of its width. They are not config.
+	Ecosystem string `json:"-"`
+	Origin    string `json:"-"`
+	// Expect are the tests the person's test files declare when the check was derived: a
+	// pass needs each of them reported as run. ExpectNotes say what the list leaves out, or
+	// why there is none; Manifests are the files whose change is put in front of the result.
+	Expect      []checks.Expected `json:"-"`
+	ExpectNotes []string          `json:"-"`
+	Manifests   []string          `json:"-"`
+	// InPlace says a derived check runs in place, so that its run claims check:derived.
+	InPlace bool     `json:"-"`
+	Notes   []string `json:"-"`
 }
 
 // CheckChecks reports the first fault of a config's checks: a name outside
@@ -436,6 +557,9 @@ func CheckChecks(cs map[string]Check) error {
 		}
 		if ck.RefuseWrites && len(ps) == 0 {
 			return fmt.Errorf("check %q refuses writes but restores no path", name)
+		}
+		if ck.Reader != "" && !slices.Contains(reader.Names(), ck.Reader) {
+			return fmt.Errorf("check %q: reader %q is not one of %s", name, ck.Reader, strings.Join(reader.Names(), ", "))
 		}
 		if len(ck.Description) > maxDescription || strings.ContainsAny(ck.Description, "\r\n\x00") {
 			return fmt.Errorf("check %q: the description is one line of at most %d bytes", name, maxDescription)
@@ -473,6 +597,14 @@ type checkRun struct {
 	// notDef says why not when it is not: every result that reports the run says it.
 	definitive bool
 	notDef     string
+	// tests is what the check's reader made of the run step's output; nil with the exit
+	// reader. readNotes are ours: how the reader and the status disagree, or failed.
+	tests     *Tests
+	readNotes []string
+	// ecosystem is the derived check's, and manifests the ecosystem's manifests (go.mod,
+	// go.sum) the run found changed since the start.
+	ecosystem string
+	manifests []string
 }
 
 // checkState is the session's record of its checks. For each check it keeps
@@ -724,7 +856,10 @@ type Report struct {
 	Notes         []string             `json:"notes,omitempty"`
 	NotesDropped  int                  `json:"notes_dropped,omitempty"`
 	KeptRuns      int                  `json:"kept_runs"`
-	Steps         steps                `json:"steps"`
+	// Tests is what the check's reader read of the run step's output; absent with the exit
+	// reader. The verdict is the exit's.
+	Tests *Tests `json:"tests,omitempty"`
+	Steps steps  `json:"steps"`
 }
 
 // steps are a run's two steps.
@@ -748,6 +883,11 @@ func (e *Engine) checkResult(r *checkRun) Report {
 		out.NotDefinitive = why
 	}
 	out.Notes, out.NotesDropped = KeepNotes(r.res.Notes)
+	out.Notes = append(out.Notes, r.readNotes...)
+	if len(r.manifests) > 0 {
+		out.Notes = append(manifestNotes(r.manifests), out.Notes...)
+	}
+	out.Tests = r.tests
 	clip := e.o.ClipBytes
 	step := func(name string, want []workspace.PlanCommand, got workspace.StepResult) stepOut {
 		so := stepOut{Ran: got.Ran}
@@ -956,6 +1096,8 @@ func (e *Engine) checkOutput(a outputArgs) (agenttool.Result, error) {
 
 // statusEntry is one check in check_status.
 type statusEntry struct {
+	// Expects is how many of the person's tests a derived check holds a run to.
+	Expects     int    `json:"expects,omitempty"`
 	Check       string `json:"check"`
 	Description string `json:"description,omitempty"`
 	Running     bool   `json:"running,omitempty"`
@@ -975,6 +1117,8 @@ type lastRunInfo struct {
 	Trees         []workspace.RepoTree `json:"trees,omitempty"`
 	TreeIsRun     string               `json:"tree_is_run"`
 	Reason        string               `json:"reason,omitempty"`
+	// Tests are the counts and the names of the failing tests of the run, without their output.
+	Tests *TestsBrief `json:"tests,omitempty"`
 }
 
 type attemptInfo struct {
@@ -1014,11 +1158,12 @@ func (e *Engine) checkStatus(ctx context.Context) StatusReport {
 	rep := StatusReport{Checks: []statusEntry{}, Done: []string{}}
 	rep.Covers = e.o.Covers
 	rep.Definitive, rep.NotDefinitive = e.o.Definitive(workspace.RunResult{})
-	for _, n := range e.names {
-		ent := statusEntry{Check: n, Description: e.o.Checks[n].Description, Running: running[n]}
+	cs, names := e.snapshot()
+	for _, n := range names {
+		ent := statusEntry{Check: n, Description: cs[n].Description, Running: running[n], Expects: countExpected(cs[n].Expect)}
 		r, a := last[n], attempt[n]
 		if r != nil {
-			li := &lastRunInfo{Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}
+			li := &lastRunInfo{Tests: r.tests.brief(), Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}
 			if !r.definitive && rep.Definitive {
 				rep.Definitive, rep.NotDefinitive = false, r.notDef
 			}

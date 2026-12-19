@@ -119,7 +119,11 @@ until it is switched to this one.
   (`inplace.go`), which runs the plan's commands through the workspace and
   refuses what only a made place can honour (`ValidateInPlace`). Every result says
   whether it is definitive, and none holds a host path (output files are read
-  through an `os.Root`, never following a link). It imports `tools` and `toolset`.
+  through an `os.Root`, never following a link). A check's `reader` reads the run's
+  output here (agentecosystem's `reader`), and `derived.go` derives checks from a
+  tree's projects (agentecosystem's `checks`), added to an engine made `Late` at `make`
+  (box) or at start (serve). Project text is cleaned by `internal/clean`, which
+  `language` shares. It imports `tools` and `toolset`.
 - `box`: a made place as one MCP server (`docs/plans/box-offering.md`), with
   the units it offers beside the place (`Options.Units`, an interface, so
   that `box` imports no docker code and not `unit`). Its checks (`checks.go`,
