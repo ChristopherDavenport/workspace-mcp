@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ChristopherDavenport/agentecosystem/lsp"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -65,8 +66,15 @@ type Options struct {
 	// MaxResultBytes.
 	MaxResultBytes int
 
-	// pairs replaces the package's pairs, in tests.
-	pairs func(ws workspace.Workspace, enabled []string) []lsp.Pair
+	// MaxRunning is the most servers that run at once: a start past it stops the
+	// one idle longest, and says so. Zero is the library's default (4); negative
+	// is no cap.
+	MaxRunning int
+
+	// pairs replaces discovery, and overrides replaces the commands it gives, in
+	// tests.
+	pairs     func(ws workspace.Workspace, enabled []string) []lsp.Pair
+	overrides map[string][]string
 }
 
 // Resolve checks the names a flag or a caller gives and returns the ecosystems
@@ -100,18 +108,26 @@ func Resolve(names []string) ([]string, error) {
 	return slices.Compact(out), nil
 }
 
-// pairs are the language servers on offer over ws for the enabled ecosystems:
-// for now one pair for each, serving the workspace root, from lsp.Shipped. It is
-// the one place that decides which pairs there are.
-func pairs(_ workspace.Workspace, enabled []string) []lsp.Pair {
-	shipped := lsp.Shipped()
-	var out []lsp.Pair
-	for _, e := range enabled {
-		if p, ok := shipped[e]; ok {
-			out = append(out, p)
-		}
+// StartHint and StopHint tell the model, in the manager's messages, how a
+// server is started and stopped.
+const (
+	startHint = "language_server (action start)"
+	stopHint  = "language_server (action stop)"
+)
+
+// discoverTimeout bounds one discovery, which reads the file system alone.
+const discoverTimeout = 30 * time.Second
+
+// discover finds the pairs on offer over ws for the enabled ecosystems, from the
+// project's marker files (lsp.Discover): the one place that decides which pairs
+// there are.
+func (p *Provider) discover(ctx context.Context, ws workspace.Workspace) ([]lsp.Pair, lsp.DiscoverReport, error) {
+	if p.o.pairs != nil {
+		return p.o.pairs(ws, p.o.Enabled), lsp.DiscoverReport{}, nil
 	}
-	return out
+	ctx, cancel := context.WithTimeout(ctx, discoverTimeout)
+	defer cancel()
+	return lsp.Discover(ctx, ws, lsp.DiscoverOptions{Ecosystems: p.o.Enabled, Overrides: p.o.overrides})
 }
 
 // Provider offers the language set and holds the managers behind it.
@@ -120,10 +136,16 @@ type Provider struct {
 
 	mu     sync.Mutex
 	closed bool
-	mgrs   map[string]*lsp.Manager // by the workspace's kind and root
+	mgrs   map[string]*entry // by the workspace's kind and root
 	// refused are the starts a query asked for that the policy refused, by pair,
 	// with the reason.
 	refused map[string]string
+}
+
+// entry is the manager of a workspace, with what discovery said when it was made.
+type entry struct {
+	m   *lsp.Manager
+	rep lsp.DiscoverReport
 }
 
 // explicitKey marks a context of an explicit language_server start.
@@ -149,7 +171,7 @@ func New(o Options) (*Provider, error) {
 		return nil, err
 	}
 	o.Enabled = enabled
-	return &Provider{o: o, mgrs: map[string]*lsp.Manager{}, refused: map[string]string{}}, nil
+	return &Provider{o: o, mgrs: map[string]*entry{}, refused: map[string]string{}}, nil
 }
 
 // Offered says whether the set is offered over ws: some ecosystem is enabled
@@ -162,10 +184,12 @@ func (p *Provider) Offered(ws workspace.Workspace) bool {
 	return ok
 }
 
-// Notes are the notes the place statement carries for the set: the pairs, what
-// starts a server and what a server does, and how diagnostics are read. They
-// are the server's own words, so they are made.
-func (p *Provider) Notes(ws workspace.Workspace) []workspace.Note {
+// Notes are the notes the place statement carries for the set: the pairs
+// discovery found, what it cut, noted or did not know, what starts a server and
+// what a server does, and how diagnostics are read. They are the server's own
+// words, so they are made. Taking them makes the manager, which runs discovery
+// and starts nothing.
+func (p *Provider) Notes(ctx context.Context, ws workspace.Workspace) []workspace.Note {
 	if !p.Offered(ws) {
 		return nil
 	}
@@ -173,10 +197,42 @@ func (p *Provider) Notes(ws workspace.Workspace) []workspace.Note {
 	note := func(format string, args ...any) {
 		out = append(out, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf(format, args...)})
 	}
-	for _, pr := range p.pairsFor(ws) {
-		note("language server %s: %s serves the workspace root, off until a query or language_server start asks for it", pr.Ecosystem, strings.Join(pr.Command, " "))
+	e, err := p.entry(ctx, ws.(workspace.Starter))
+	if err != nil {
+		note("language servers: discovery failed: %s", one(err.Error()))
+	} else {
+		for _, pr := range e.m.Pairs() {
+			note("language server %s in %s: %s, off until a query or language_server start asks for it", one(pr.Ecosystem), one(dirName(pr.Dir)), one(strings.Join(pr.Command, " ")))
+		}
+		if len(e.m.Pairs()) == 0 {
+			note("language servers: no project of the enabled ecosystems (%s) was found", strings.Join(p.o.Enabled, ", "))
+		}
+		for _, l := range reportLines(e.rep) {
+			note("%s", l)
+		}
 	}
 	note("a language server runs the project's code to analyse it; nothing starts one but a query or language_server start; diagnostics are read with the diagnostics tool, never pushed")
+	return out
+}
+
+// reportLines say what discovery cut, noted or did not know, a line each.
+func reportLines(r lsp.DiscoverReport) []string {
+	var out []string
+	if r.DirsCut {
+		out = append(out, "language server discovery: the walk stopped short, so a project may be missing")
+	}
+	if r.EntriesCut {
+		out = append(out, "language server discovery: the walk read its bound of directory entries")
+	}
+	if r.PairsCut {
+		out = append(out, "language server discovery: more projects were found than are served")
+	}
+	for _, n := range r.Notes {
+		out = append(out, "language server discovery: "+one(n))
+	}
+	for _, u := range r.Unknown {
+		out = append(out, "language server discovery: no language server is shipped for "+one(u))
+	}
 	return out
 }
 
@@ -201,33 +257,108 @@ func (p *Provider) Builder() toolset.Builder {
 	}
 }
 
-// manager is the shared manager of the workspace ws, made at the first use.
-func (p *Provider) manager(ws workspace.Starter) (*lsp.Manager, error) {
+// entry is the shared manager of the workspace ws, made at the first use: it
+// runs discovery, which reads the file system and starts no server.
+func (p *Provider) entry(ctx context.Context, ws workspace.Starter) (*entry, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return nil, lsp.ErrClosed
 	}
 	key := workspaceKey(ws)
-	if m := p.mgrs[key]; m != nil {
-		return m, nil
+	if e := p.mgrs[key]; e != nil {
+		return e, nil
 	}
-	o := p.o.LSP
-	o.Allow = p.allow
-	m, err := lsp.NewManager(ws, p.pairsFor(ws), o)
+	e, err := p.build(ctx, ws)
 	if err != nil {
 		return nil, err
 	}
-	p.mgrs[key] = m
-	return m, nil
+	p.mgrs[key] = e
+	return e, nil
 }
 
-// pairsFor are the pairs over ws.
-func (p *Provider) pairsFor(ws workspace.Workspace) []lsp.Pair {
-	if p.o.pairs != nil {
-		return p.o.pairs(ws, p.o.Enabled)
+// build discovers the pairs of ws and makes a manager over them.
+func (p *Provider) build(ctx context.Context, ws workspace.Starter) (*entry, error) {
+	pairs, rep, err := p.discover(ctx, ws)
+	if err != nil {
+		return nil, fmt.Errorf("language server discovery: %w", err)
 	}
-	return pairs(ws, p.o.Enabled)
+	o := p.o.LSP
+	o.Allow = p.allow
+	o.StartHint, o.StopHint = startHint, stopHint
+	if p.o.MaxRunning != 0 {
+		o.MaxRunning = p.o.MaxRunning
+	}
+	m, err := lsp.NewManager(ws, pairs, o)
+	if err != nil {
+		return nil, err
+	}
+	return &entry{m: m, rep: rep}, nil
+}
+
+// manager is the shared manager of ws.
+func (p *Provider) manager(ctx context.Context, ws workspace.Starter) (*lsp.Manager, error) {
+	e, err := p.entry(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	return e.m, nil
+}
+
+// rescan runs discovery again. A Manager cannot change its pairs once made, so
+// a changed set of pairs means a new manager; that is refused while any server is
+// starting or ready, since it would end them. A set that has not changed leaves
+// the manager, and what it knows, as it is. It returns the pairs added and removed.
+func (p *Provider) rescan(ctx context.Context, ws workspace.Starter) (added, removed []lsp.Pair, rep lsp.DiscoverReport, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, nil, rep, lsp.ErrClosed
+	}
+	key := workspaceKey(ws)
+	old := p.mgrs[key]
+	fresh, err := p.build(ctx, ws)
+	if err != nil {
+		return nil, nil, rep, err
+	}
+	if old == nil {
+		p.mgrs[key] = fresh
+		return fresh.m.Pairs(), nil, fresh.rep, nil
+	}
+	added, removed = diffPairs(old.m.Pairs(), fresh.m.Pairs())
+	if len(added) == 0 && len(removed) == 0 {
+		fresh.m.Close()
+		old.rep = fresh.rep
+		return nil, nil, old.rep, nil
+	}
+	for _, st := range old.m.Status() {
+		if st.State == lsp.StateStarting || st.State == lsp.StateReady {
+			fresh.m.Close()
+			return nil, nil, rep, fmt.Errorf("the language server %s in %s is %s, and a changed set of servers needs the manager made again, which would end it: stop it first with %s, then rescan", st.Ecosystem, dirName(st.Dir), st.State, stopHint)
+		}
+	}
+	old.m.Close()
+	p.mgrs[key] = fresh
+	return added, removed, fresh.rep, nil
+}
+
+// diffPairs are the pairs of next that are not in prev, and those of prev not in
+// next: by ecosystem, directory and command.
+func diffPairs(prev, next []lsp.Pair) (added, removed []lsp.Pair) {
+	same := func(a, b lsp.Pair) bool {
+		return a.Ecosystem == b.Ecosystem && a.Dir == b.Dir && slices.Equal(a.Command, b.Command) && slices.Equal(a.Globs, b.Globs)
+	}
+	for _, n := range next {
+		if !slices.ContainsFunc(prev, func(x lsp.Pair) bool { return same(x, n) }) {
+			added = append(added, n)
+		}
+	}
+	for _, o := range prev {
+		if !slices.ContainsFunc(next, func(x lsp.Pair) bool { return same(x, o) }) {
+			removed = append(removed, o)
+		}
+	}
+	return added, removed
 }
 
 // allow is the manager's start policy.
@@ -271,10 +402,10 @@ func (p *Provider) Close() error {
 	p.mu.Lock()
 	p.closed = true
 	ms := make([]*lsp.Manager, 0, len(p.mgrs))
-	for _, m := range p.mgrs {
-		ms = append(ms, m)
+	for _, e := range p.mgrs {
+		ms = append(ms, e.m)
 	}
-	p.mgrs = map[string]*lsp.Manager{}
+	p.mgrs = map[string]*entry{}
 	p.mu.Unlock()
 	var errs []error
 	for _, m := range ms {

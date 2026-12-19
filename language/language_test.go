@@ -44,9 +44,27 @@ type kit struct {
 
 func newKit(t *testing.T, edit func(*Options)) *kit {
 	t.Helper()
+	return newKitFiles(t, map[string]string{"a.go": aGo}, edit)
+}
+
+// discovering makes a kit find its pairs by discovery, every Go server the scripted one.
+func discovering(o *Options) {
+	self, _ := os.Executable()
+	o.pairs = nil
+	o.overrides = map[string][]string{"go": {self, fakeFlag}}
+}
+
+// newKitFiles is newKit over a repository holding files.
+func newKitFiles(t *testing.T, content map[string]string, edit func(*Options)) *kit {
+	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte(aGo), 0o644); err != nil {
-		t.Fatal(err)
+	for name, text := range content {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// The servers are told of what changed through git, so the place is a repository.
 	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init"}} {
@@ -120,6 +138,9 @@ func (k *kit) must(tool, args string) string {
 
 func (k *kit) write(name, content string) {
 	k.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(k.dir, name)), 0o755); err != nil {
+		k.t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(k.dir, name), []byte(content), 0o644); err != nil {
 		k.t.Fatal(err)
 	}
@@ -405,7 +426,7 @@ func TestArgumentsAreChecked(t *testing.T) {
 		{"rename", `{"file":"a.go","line":2,"column":3}`, "new_name"},
 		{"symbols", `{}`, "file or query"},
 		{"symbols", `{"file":"a.go","query":"x"}`, "file or query"},
-		{"language_server", `{"action":"restart"}`, "status, start or stop"},
+		{"language_server", `{"action":"restart"}`, "status, start, stop or rescan"},
 		{"language_server", `{"action":"start","dir":"x"}`, "ecosystem"},
 		{"language_server", `{"action":"start","ecosystem":"cobol"}`, "no language server"},
 	} {
@@ -467,32 +488,49 @@ func mustStamp(t *testing.T, args json.RawMessage) json.RawMessage {
 }
 
 func TestNotesSayWhatAServerDoes(t *testing.T) {
-	prov, err := New(Options{Enabled: []string{"go", "rust"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer prov.Close()
-	ws, err := workspace.NewLocal(t.TempDir(), tools.DefaultEnv(nil))
+	k := newKitFiles(t, map[string]string{"go.mod": "module m\n", "a.go": aGo, "go.work": "go 1.21\n// " + strings.Repeat("x", 70<<10) + "\n"},
+		func(o *Options) { discovering(o); o.Enabled = []string{"go", "rust"} })
+	ws, err := workspace.NewLocal(k.dir, tools.DefaultEnv(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ws.Close()
 	var all []string
-	for _, n := range prov.Notes(ws) {
+	notes := k.prov.Notes(context.Background(), ws)
+	for _, n := range notes {
 		all = append(all, n.Text)
 		if n.Source != workspace.SourceMade {
 			t.Errorf("note %q is %s, not made", n.Text, n.Source)
 		}
 	}
 	text := strings.Join(all, "\n")
-	for _, want := range []string{"language server go: gopls", "language server rust: rust-analyzer", "runs the project's code", "nothing starts one but a query or language_server start", "diagnostics are read with the diagnostics tool"} {
+	for _, want := range []string{"language server go in .:", "off until a query or language_server start asks for it", "language server discovery: ", "go.work", "runs the project's code", "nothing starts one but a query or language_server start", "diagnostics are read with the diagnostics tool"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the notes lack %q:\n%s", want, text)
 		}
 	}
-	p := workspace.Place{Notes: prov.Notes(ws)}
+	if strings.Contains(text, "language server rust in") {
+		t.Errorf("a note for a pair discovery did not find:\n%s", text)
+	}
+	p := workspace.Place{Notes: notes}
 	if err := p.Validate(); err != nil {
 		t.Errorf("the notes are not a valid made statement: %v", err)
+	}
+	// Status says the same, a line each, and starts nothing.
+	st := k.must("language_server", `{"action":"status"}`)
+	if !hasLine(st, "language server discovery: ") || !hasLine(st, "go dir=. state=off starts=0") {
+		t.Errorf("status: %s", st)
+	}
+	// No project at all is said.
+	empty := newKitFiles(t, map[string]string{"x.txt": "x"}, func(o *Options) { discovering(o) })
+	ews, _ := workspace.NewLocal(empty.dir, tools.DefaultEnv(nil))
+	defer ews.Close()
+	var en []string
+	for _, n := range empty.prov.Notes(context.Background(), ews) {
+		en = append(en, n.Text)
+	}
+	if !strings.Contains(strings.Join(en, "\n"), "no project of the enabled ecosystems (go) was found") {
+		t.Errorf("an empty place: %v", en)
 	}
 }
 
@@ -620,8 +658,15 @@ func TestAQueryThatStartsAServerSaysSo(t *testing.T) {
 		t.Errorf("a query after a stop: %q", text)
 	}
 	// A start by language_server is not a query's: its own result says it.
-	if got := stoppedLines([]string{"go . (idle)", "rust\n."}); strings.Join(got, "|") != "stopped: go . (idle)|stopped: rust ." {
+	m := lsp.Meta{Stopped: []string{"go web"}, Message: "stopped go web to start rust .; at most 1 run at once. the server may be behind"}
+	if got := stoppedLines(m); strings.Join(got, "|") != "stopped: go web to start rust .; at most 1 run at once" {
 		t.Errorf("stoppedLines = %q", got)
+	}
+	if _, rest := splitStopped(m); rest != "the server may be behind" {
+		t.Errorf("the rest of the message = %q", rest)
+	}
+	if got := stoppedLines(lsp.Meta{Stopped: []string{"go web", "rust"}, Message: "something else"}); strings.Join(got, "|") != "stopped: go web, rust" {
+		t.Errorf("a message in another form: %q", got)
 	}
 }
 
@@ -676,18 +721,6 @@ func TestAQueryClaimsTheStartItWouldMake(t *testing.T) {
 	}
 }
 
-func TestCovers(t *testing.T) {
-	p := lsp.PairStatus{Ecosystem: "ts", Dir: "web", Globs: []string{"**/*.{ts,tsx}", "src/*.js"}}
-	for file, want := range map[string]bool{
-		"web/a.ts": true, "web/x/y/b.tsx": true, "web/src/c.js": true, "web/src/d/c.js": false,
-		"a.ts": false, "web2/a.ts": false, "web/a.go": false,
-	} {
-		if got := covers(p, file); got != want {
-			t.Errorf("covers(%q) = %v; want %v", file, got, want)
-		}
-	}
-}
-
 func TestOneManagerForOneRootWhateverTheWorkspaceValue(t *testing.T) {
 	prov, err := New(Options{Enabled: []string{"go"}, pairs: fakePairs})
 	if err != nil {
@@ -703,16 +736,16 @@ func TestOneManagerForOneRootWhateverTheWorkspaceValue(t *testing.T) {
 		t.Cleanup(func() { ws.Close() })
 		return ws
 	}
-	m1, err := prov.manager(open())
+	m1, err := prov.manager(context.Background(), open())
 	if err != nil {
 		t.Fatal(err)
 	}
-	m2, err := prov.manager(open())
+	m2, err := prov.manager(context.Background(), open())
 	if err != nil || m1 != m2 {
 		t.Errorf("two workspace values over one root gave two managers (%v)", err)
 	}
 	// A workspace type that cannot be a map key does not panic.
-	m3, err := prov.manager(uncomparable{Local: open(), x: []int{1}})
+	m3, err := prov.manager(context.Background(), uncomparable{Local: open(), x: []int{1}})
 	if err != nil || m3 != m1 {
 		t.Errorf("an uncomparable workspace: %v", err)
 	}
@@ -722,7 +755,7 @@ func TestOneManagerForOneRootWhateverTheWorkspaceValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	if m4, err := prov.manager(other); err != nil || m4 == m1 {
+	if m4, err := prov.manager(context.Background(), other); err != nil || m4 == m1 {
 		t.Errorf("another root shares a manager (%v)", err)
 	}
 }
@@ -778,5 +811,128 @@ func TestTheManagersOwnPolicyIsRefused(t *testing.T) {
 	_, err := New(Options{Enabled: []string{"go"}, LSP: lsp.Options{Allow: lsp.AllowAll}})
 	if err == nil || !strings.Contains(err.Error(), "AllowStart") {
 		t.Errorf("New with LSP.Allow set gave %v", err)
+	}
+}
+
+func twoModules() map[string]string {
+	return map[string]string{
+		"a/go.mod": "module a\n", "a/a.go": "package a\nfunc A() {}\nvar x = A()\n",
+		"b/go.mod": "module b\n", "b/b.go": "package b\nfunc B() {}\nvar y = B()\n",
+	}
+}
+
+func TestTwoModulesAreTwoPairsAndEachQueryStartsItsOwn(t *testing.T) {
+	k := newKitFiles(t, twoModules(), discovering)
+	st := k.must("language_server", `{"action":"status"}`)
+	if !hasLine(st, "go dir=a state=off starts=0") || !hasLine(st, "go dir=b state=off starts=0") {
+		t.Fatalf("two Go modules and no go.work: %s", st)
+	}
+	if text := k.must("hover", `{"file":"a/a.go","line":2,"symbol":"A"}`); !strings.HasPrefix(text, "started: go a (start 1)\n") {
+		t.Errorf("a query in a: %q", text)
+	}
+	st = k.must("language_server", `{"action":"status"}`)
+	if !hasLine(st, "go dir=a state=ready starts=1") || !hasLine(st, "go dir=b state=off starts=0") {
+		t.Errorf("after the first query: %s", st)
+	}
+	if text := k.must("hover", `{"file":"b/b.go","line":2,"symbol":"B"}`); !strings.HasPrefix(text, "started: go b (start 1)\n") {
+		t.Errorf("a query in b: %q", text)
+	}
+	if st := k.must("language_server", `{"action":"status"}`); !hasLine(st, "go dir=a state=ready starts=1") || !hasLine(st, "go dir=b state=ready starts=1") {
+		t.Errorf("after both: %s", st)
+	}
+	// A claim finds the pair of the file, with its directory.
+	f, err := k.r.Facts(k.bounded(), connect.Call{Tool: "hover", Call: agenttool.Call{ID: "x", Args: json.RawMessage(`{"file":"a/a.go","line":2,"column":1}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.Calls {
+		if strings.HasPrefix(c.Text, "language_server:start:") {
+			t.Errorf("a running server's file claims %q", c.Text)
+		}
+	}
+}
+
+func TestAGoWorkAtTheRootIsOnePair(t *testing.T) {
+	files := twoModules()
+	files["go.work"] = "go 1.21\nuse (\n\t./a\n\t./b\n)\n"
+	k := newKitFiles(t, files, discovering)
+	st := k.must("language_server", `{"action":"status"}`)
+	if !hasLine(st, "go dir=. state=off starts=0") || hasLine(st, "go dir=a") || hasLine(st, "go dir=b") {
+		t.Errorf("a go.work at the root: %s", st)
+	}
+	if text := k.must("hover", `{"file":"b/b.go","line":2,"symbol":"B"}`); !strings.HasPrefix(text, "started: go . (start 1)\n") {
+		t.Errorf("a query: %q", text)
+	}
+}
+
+func TestTheCapStopsTheIdleServerAndSaysSo(t *testing.T) {
+	k := newKitFiles(t, twoModules(), func(o *Options) { discovering(o); o.MaxRunning = 1 })
+	k.must("hover", `{"file":"a/a.go","line":2,"symbol":"A"}`)
+	text := k.must("hover", `{"file":"b/b.go","line":2,"symbol":"B"}`)
+	lines := strings.Split(text, "\n")
+	if len(lines) < 3 || !strings.HasPrefix(lines[0], "started: go b (start 1)") || !strings.HasPrefix(lines[1], "stopped: ") || !strings.Contains(lines[1], "to start") || !strings.Contains(lines[1], "at most 1 run at once") {
+		t.Errorf("the second query: %q", text)
+	}
+	if strings.Contains(text, "note: stopped") {
+		t.Errorf("the stop is said twice: %q", text)
+	}
+	st := k.must("language_server", `{"action":"status"}`)
+	if !hasLine(st, "go dir=a state=off starts=1") || !hasLine(st, "; stopped to make room for go in b") || !hasLine(st, "go dir=b state=ready starts=1") {
+		t.Errorf("status after the cap: %s", st)
+	}
+	// An explicit start past the cap says it too.
+	text = k.must("language_server", `{"action":"start","ecosystem":"go","dir":"a"}`)
+	if !strings.Contains(text, "stopped ") || !strings.Contains(text, "at most 1 run at once") {
+		t.Errorf("an explicit start past the cap: %q", text)
+	}
+}
+
+func TestRescanFindsAnAddedModuleAndStopsNothing(t *testing.T) {
+	k := newKitFiles(t, twoModules(), discovering)
+	text := k.must("language_server", `{"action":"rescan"}`)
+	if !strings.HasPrefix(text, "no change: ") {
+		t.Errorf("a rescan with nothing new: %q", text)
+	}
+	k.must("hover", `{"file":"a/a.go","line":2,"symbol":"A"}`)
+	// A module is added.
+	k.write("c/go.mod", "module c\n")
+	k.write("c/c.go", "package c\nfunc C() {}\n")
+	// A server is running: the rescan is refused, naming stop, and stops nothing.
+	text, isErr := k.do("language_server", `{"action":"rescan"}`)
+	if !isErr || !strings.Contains(text, "language_server (action stop)") {
+		t.Errorf("a rescan while a server runs: %q, %v", text, isErr)
+	}
+	if st := k.must("language_server", `{"action":"status"}`); !hasLine(st, "go dir=a state=ready starts=1") || hasLine(st, "go dir=c") {
+		t.Errorf("a refused rescan changed something: %s", st)
+	}
+	k.must("language_server", `{"action":"stop"}`)
+	text = k.must("language_server", `{"action":"rescan"}`)
+	if !hasLine(text, "added: go dir=c") || hasLine(text, "removed:") || !hasLine(text, "go dir=c state=off starts=0") {
+		t.Errorf("rescan: %q", text)
+	}
+	if text := k.must("hover", `{"file":"c/c.go","line":2,"symbol":"C"}`); !strings.HasPrefix(text, "started: go c (start 1)\n") {
+		t.Errorf("a query in the new module: %q", text)
+	}
+	// A module is removed.
+	k.must("language_server", `{"action":"stop"}`)
+	if err := os.RemoveAll(filepath.Join(k.dir, "b")); err != nil {
+		t.Fatal(err)
+	}
+	if text := k.must("language_server", `{"action":"rescan"}`); !hasLine(text, "removed: go dir=b") {
+		t.Errorf("rescan after a removal: %q", text)
+	}
+	if _, isErr := k.do("language_server", `{"action":"rescan","ecosystem":"go"}`); !isErr {
+		t.Error("a rescan with an ecosystem was accepted")
+	}
+}
+
+func TestMore(t *testing.T) {
+	lines, _ := header(lsp.Meta{Answered: true, Truncated: true, More: 7})
+	if len(lines) != 1 || lines[0] != "truncated: 7 more" {
+		t.Errorf("truncated with a count: %q", lines)
+	}
+	lines, _ = header(lsp.Meta{Answered: true, Truncated: true})
+	if len(lines) != 1 || lines[0] != "truncated" {
+		t.Errorf("truncated with none: %q", lines)
 	}
 }

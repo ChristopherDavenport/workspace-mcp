@@ -2,7 +2,6 @@ package language
 
 import (
 	"fmt"
-	"path"
 	"strings"
 	"unicode/utf8"
 
@@ -14,12 +13,9 @@ import (
 // know (not answered, the state, that the server may be behind, a cut, the
 // files not settled).
 
-// words rewrites the manager's advice to the tool that does it. The manager's
-// messages carry what a server said, so they are cleaned as server text is.
-func words(msg string) string {
-	msg = strings.ReplaceAll(msg, "Start it again with Start;", "Start it again with language_server (action start);")
-	return one(msg)
-}
+// words is a message of the manager's, which carries what a server said, cleaned
+// as server text is. The manager names the tools in its advice (Options.StartHint).
+func words(msg string) string { return one(msg) }
 
 // serverText is s without what could forge or hide the structure of a result: C0
 // controls but tab and newline (the caller splits on newlines), DEL, C1
@@ -80,7 +76,11 @@ func dirName(dir string) string {
 func statusLines(ps []lsp.PairStatus) []string {
 	var out []string
 	for _, p := range ps {
-		out = append(out, fmt.Sprintf("%s dir=%s state=%s starts=%d command: %s", one(p.Ecosystem), one(dirName(p.Dir)), p.State, p.Starts, one(strings.Join(p.Command, " "))))
+		l := fmt.Sprintf("%s dir=%s state=%s starts=%d command: %s", one(p.Ecosystem), one(dirName(p.Dir)), p.State, p.Starts, one(strings.Join(p.Command, " ")))
+		if p.StoppedFor != "" {
+			l += "; stopped to make room for " + one(p.StoppedFor)
+		}
+		out = append(out, l)
 		if p.Failure != "" {
 			out = append(out, block("  the server failed and printed:", p.Failure)...)
 		}
@@ -109,14 +109,16 @@ func header(m lsp.Meta) (lines []string, answered bool) {
 		}
 		return lines, false
 	}
-	if m.Message != "" {
-		lines = append(lines, "note: "+words(m.Message))
+	if _, rest := splitStopped(m); rest != "" {
+		lines = append(lines, "note: "+words(rest))
 	}
 	if m.Behind && !strings.Contains(m.Message, "behind") {
 		lines = append(lines, "the server may be behind: it may not have seen the latest changes in the place")
 	}
-	if m.Truncated {
-		lines = append(lines, "truncated: a bound cut the server's answer")
+	if m.More > 0 {
+		lines = append(lines, fmt.Sprintf("truncated: %d more", m.More))
+	} else if m.Truncated {
+		lines = append(lines, "truncated")
 	}
 	return lines, true
 }
@@ -136,21 +138,35 @@ func startedLines(m lsp.Meta, before []lsp.PairStatus) []string {
 			out = append(out, fmt.Sprintf("started: %s %s (start %d)", one(m.Server.Ecosystem), one(dirName(m.Server.Dir)), m.Server.Starts))
 		}
 	}
-	return append(out, stoppedLines(metaStopped(m))...)
+	return append(out, stoppedLines(m)...)
 }
 
-// metaStopped are the servers the manager stopped during the call, as it says
-// them: agentecosystem v0.0.2's Meta.Stopped, which v0.0.1 has not. This is the
-// one place that reads it.
-func metaStopped(lsp.Meta) []string { return nil }
-
-// stoppedLines are the header lines for servers the manager stopped.
-func stoppedLines(stopped []string) []string {
-	var out []string
-	for _, s := range stopped {
-		out = append(out, "stopped: "+one(s))
+// stoppedLines are the header lines for the servers the manager stopped to make
+// room for the query's: its own sentence, "<pair> to start <pair>; at most N run
+// at once".
+func stoppedLines(m lsp.Meta) []string {
+	if len(m.Stopped) == 0 {
+		return nil
 	}
-	return out
+	sentence, _ := splitStopped(m)
+	return []string{"stopped: " + one(sentence)}
+}
+
+// splitStopped separates, in a Meta that stopped servers, the manager's sentence
+// about them ("stopped X to start Y; at most N run at once", without its first
+// word) from the rest of its message. A message in another form is the rest, and
+// the sentence the names alone.
+func splitStopped(m lsp.Meta) (sentence, rest string) {
+	if len(m.Stopped) == 0 {
+		return "", m.Message
+	}
+	const end = "run at once"
+	if tail, ok := strings.CutPrefix(m.Message, "stopped "); ok {
+		if i := strings.Index(tail, end); i >= 0 {
+			return tail[:i+len(end)], strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(tail[i+len(end):]), "."))
+		}
+	}
+	return strings.Join(m.Stopped, ", "), m.Message
 }
 
 func locationLines(m lsp.Meta, locs []lsp.Location, none string) []string {
@@ -317,66 +333,4 @@ func capLines(lines []string, max int) string {
 		}
 	}
 	return b.String()
-}
-
-// covers says whether the pair serves the file (relative to the workspace root):
-// its directory holds it and one of its globs matches what is below the
-// directory. It follows lsp's own rule, for a claim made before the query; a
-// "**" segment matches any number of directories and a "{a,b}" group alternates.
-func covers(p lsp.PairStatus, file string) bool {
-	rel := file
-	if p.Dir != "" {
-		r, ok := strings.CutPrefix(file, p.Dir+"/")
-		if !ok {
-			return false
-		}
-		rel = r
-	}
-	for _, g := range p.Globs {
-		for _, e := range expandBraces(g) {
-			if matchSegments(strings.Split(e, "/"), strings.Split(rel, "/")) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// expandBraces are the globs a "{a,b}" group of p stands for, one level.
-func expandBraces(p string) []string {
-	open := strings.IndexByte(p, '{')
-	if open < 0 {
-		return []string{p}
-	}
-	end := strings.IndexByte(p[open:], '}')
-	if end < 0 {
-		return []string{p}
-	}
-	end += open
-	var out []string
-	for _, alt := range strings.Split(p[open+1:end], ",") {
-		out = append(out, expandBraces(p[:open]+alt+p[end+1:])...)
-	}
-	return out
-}
-
-func matchSegments(pat, name []string) bool {
-	for len(pat) > 0 {
-		if pat[0] == "**" {
-			for i := 0; i <= len(name); i++ {
-				if matchSegments(pat[1:], name[i:]) {
-					return true
-				}
-			}
-			return false
-		}
-		if len(name) == 0 {
-			return false
-		}
-		if ok, err := path.Match(pat[0], name[0]); err != nil || !ok {
-			return false
-		}
-		pat, name = pat[1:], name[1:]
-	}
-	return len(name) == 0
 }

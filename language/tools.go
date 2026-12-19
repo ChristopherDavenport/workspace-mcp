@@ -100,8 +100,8 @@ func (t *toolkit) result(lines []string) agenttool.Result {
 
 // manager is the shared manager of the session's workspace; a closed one is the
 // tool's error.
-func (t *toolkit) manager() (*lsp.Manager, error) {
-	m, err := t.p.manager(t.ws)
+func (t *toolkit) manager(ctx context.Context) (*lsp.Manager, error) {
+	m, err := t.p.manager(ctx, t.ws)
 	if err != nil {
 		return nil, fmt.Errorf("the language servers are not available: %w", err)
 	}
@@ -138,7 +138,8 @@ func (t *toolkit) position(name, stamp, file string, line, column int, symbol st
 
 func (t *toolkit) server() agenttool.Tool {
 	desc := "Show, start or stop the language servers of this workspace. " +
-		"action status lists every server: its ecosystem, directory, state (off, starting, ready or failed), command and how many times it was started; for a failed one, what it printed. " +
+		"action status lists every server: its ecosystem, directory, state (off, starting, ready or failed), command and how many times it was started; for a failed one, what it printed; for one stopped to make room, what for; and what the search for the servers cut or noted. " +
+		"action rescan searches the workspace for projects again (after you add one): it stops nothing, reports the servers added and removed, and is refused while a server is starting or ready, since a changed set of servers makes the manager again: stop them first. " +
 		"Starting a server runs it, and a language server runs the project's code to analyse it; a start needs the server's own configuration to allow it. " +
 		"A query (definition, references, hover, symbols of a file, rename, diagnostics of a file) starts the server that covers its file when it is allowed; nothing restarts a server that failed, and start does. " +
 		"Name an ecosystem (and dir) for one server, or none for all. " +
@@ -146,7 +147,7 @@ func (t *toolkit) server() agenttool.Tool {
 		"Enabled here: " + strings.Join(t.p.o.Enabled, ", ") + "."
 	return tools.ExactArgs[serverArgs](agenttool.New(toolServer, desc,
 		func(ctx context.Context, in serverArgs) (agenttool.Result, error) {
-			m, err := t.manager()
+			m, err := t.manager(ctx)
 			if err != nil {
 				return agenttool.Result{}, err
 			}
@@ -156,14 +157,21 @@ func (t *toolkit) server() agenttool.Tool {
 			}
 			return t.result(lines), nil
 		},
-		agenttool.WithFacts(func(_ context.Context, raw json.RawMessage) (agenttool.Facts, error) {
+		agenttool.WithFacts(func(ctx context.Context, raw json.RawMessage) (agenttool.Facts, error) {
 			var in serverArgs
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return agenttool.Facts{}, err
 			}
 			calls := []agenttool.FactCall{}
+			if in.Action == "rescan" {
+				calls = append(calls, subject("language_server:rescan"))
+			}
 			if in.Action == "start" || in.Action == "stop" {
-				for _, pr := range t.p.pairsFor(t.ws) {
+				var pairs []lsp.Pair
+				if m, err := t.p.manager(ctx, t.ws); err == nil {
+					pairs = m.Pairs()
+				}
+				for _, pr := range pairs {
 					if in.Ecosystem != "" && (pr.Ecosystem != in.Ecosystem || pr.Dir != strings.Trim(in.Dir, "/")) {
 						continue
 					}
@@ -181,10 +189,16 @@ func (t *toolkit) server() agenttool.Tool {
 func (t *toolkit) serverAction(ctx context.Context, m *lsp.Manager, in serverArgs) ([]string, error) {
 	switch in.Action {
 	case "status":
-		return statusLines(m.Status()), nil
+		lines := statusLines(m.Status())
+		if e, err := t.p.entry(ctx, t.ws); err == nil {
+			lines = append(lines, reportLines(e.rep)...)
+		}
+		return lines, nil
+	case "rescan":
+		return t.rescan(ctx, in)
 	case "start", "stop":
 	default:
-		return nil, fmt.Errorf("action is status, start or stop, not %q", in.Action)
+		return nil, fmt.Errorf("action is status, start, stop or rescan, not %q", in.Action)
 	}
 	if in.Ecosystem == "" && in.Dir != "" {
 		return nil, errors.New("name the ecosystem of the server in dir")
@@ -223,6 +237,32 @@ func (t *toolkit) serverAction(ctx context.Context, m *lsp.Manager, in serverArg
 	return lines, nil
 }
 
+// rescan runs discovery again and says what changed.
+func (t *toolkit) rescan(ctx context.Context, in serverArgs) ([]string, error) {
+	if in.Ecosystem != "" || in.Dir != "" {
+		return nil, errors.New("rescan takes no ecosystem or dir")
+	}
+	added, removed, rep, err := t.p.rescan(ctx, t.ws)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, p := range added {
+		lines = append(lines, fmt.Sprintf("added: %s dir=%s command: %s", one(p.Ecosystem), one(dirName(p.Dir)), one(strings.Join(p.Command, " "))))
+	}
+	for _, p := range removed {
+		lines = append(lines, fmt.Sprintf("removed: %s dir=%s (it was not running)", one(p.Ecosystem), one(dirName(p.Dir))))
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "no change: the same language servers are found")
+	}
+	lines = append(lines, reportLines(rep)...)
+	if m, err := t.p.manager(ctx, t.ws); err == nil {
+		lines = append(lines, statusLines(m.Status())...)
+	}
+	return lines, nil
+}
+
 // answer is what a query's run gives back: the manager's Meta, and the lines.
 type answer struct {
 	meta  lsp.Meta
@@ -234,7 +274,7 @@ type answer struct {
 func fileTool[A any](t *toolkit, name, desc, def, field string, run func(ctx context.Context, m *lsp.Manager, in A) (answer, error)) agenttool.Tool {
 	return tools.ExactArgs[A](agenttool.New(name, desc,
 		func(ctx context.Context, in A) (agenttool.Result, error) {
-			m, err := t.manager()
+			m, err := t.manager(ctx)
 			if err != nil {
 				return agenttool.Result{}, err
 			}
@@ -257,7 +297,7 @@ func (t *toolkit) claim(name, def, field string) agenttool.Option {
 		if err != nil {
 			return f, err
 		}
-		if sub := t.startSubject(raw, field); sub != "" {
+		if sub := t.startSubject(ctx, raw, field); sub != "" {
 			f.Calls = append(f.Calls, subject(sub))
 		}
 		return f, nil
@@ -266,7 +306,7 @@ func (t *toolkit) claim(name, def, field string) agenttool.Option {
 
 // startSubject is the subject of the start a query on the file in raw's field
 // would make, or "" when none: no file, no pair covers it, or its server runs.
-func (t *toolkit) startSubject(raw json.RawMessage, field string) string {
+func (t *toolkit) startSubject(ctx context.Context, raw json.RawMessage, field string) string {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(raw, &m) != nil {
 		return ""
@@ -279,18 +319,12 @@ func (t *toolkit) startSubject(raw json.RawMessage, field string) string {
 	if err != nil {
 		return ""
 	}
-	mgr, err := t.p.manager(t.ws)
+	mgr, err := t.p.manager(ctx, t.ws)
 	if err != nil {
 		return ""
 	}
-	var best *lsp.PairStatus
-	st := mgr.Status()
-	for i := range st {
-		if covers(st[i], rel) && (best == nil || len(st[i].Dir) > len(best.Dir)) {
-			best = &st[i]
-		}
-	}
-	if best == nil || (best.State != lsp.StateOff && best.State != lsp.StateFailed) {
+	best, ok := mgr.PairFor(rel)
+	if !ok || (best.State != lsp.StateOff && best.State != lsp.StateFailed) {
 		return ""
 	}
 	return "language_server:start:" + best.Ecosystem + ":" + dirName(best.Dir)
