@@ -2,6 +2,7 @@ package box
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -159,4 +160,68 @@ func callUnstamped(t *testing.T, r *connect.Remote, tool, args string) (string, 
 		return err.Error(), true
 	}
 	return tools.Text(res), false
+}
+
+// The notes taken from the place's own program are capped, and the box says in its
+// own word that more were left out.
+func TestTheNotesOfThePlacesProgramAreCapped(t *testing.T) {
+	dir, ws := localDir(t)
+	var notes []workspace.Note
+	for i := 0; i < 20; i++ {
+		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("note %02d of the place", i)})
+	}
+	inner, err := offer.NewServer(offer.ServeOptions{Name: "place", Version: "test", Processes: true, Place: &workspace.Place{Notes: notes}},
+		toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { inner.Close() })
+	m := &fakeMaker{dir: dir, inner: inner}
+	r := client(t, newBox(t, testOptions(m)))
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	p, err := r.Place(bounded(t))
+	if err != nil || p == nil {
+		t.Fatalf("place: %+v, %v", p, err)
+	}
+	var placeNotes, ours int
+	for _, n := range p.Notes {
+		switch {
+		case strings.HasPrefix(n.Text, "note "):
+			placeNotes++
+		case strings.Contains(n.Text, "4 more notes than the 16"):
+			ours++
+			if n.Source != workspace.SourceMade {
+				t.Errorf("the box's note is %s", n.Source)
+			}
+		}
+	}
+	if placeNotes != 16 || ours != 1 {
+		t.Errorf("%d notes of the place and %d of the box's own: %v", placeNotes, ours, p.Notes)
+	}
+	// Few enough notes are all kept, with no note of ours.
+	few := newFewNotes(t)
+	if strings.Contains(few, "left out") {
+		t.Errorf("a statement with few notes says some were left out: %s", few)
+	}
+}
+
+func newFewNotes(t *testing.T) string {
+	t.Helper()
+	m, o := languageMaker(t, true)
+	_ = m
+	r := client(t, newBox(t, o))
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	p, err := r.Place(bounded(t))
+	if err != nil || p == nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, n := range p.Notes {
+		texts = append(texts, n.Text)
+	}
+	return strings.Join(texts, "\n")
 }

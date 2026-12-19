@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -37,6 +39,51 @@ const (
 	treeMaxFileBytes = 32 << 20
 	treeMaxBytes     = 256 << 20
 )
+
+// The cache of content hashes. A tracked tree of thousands of files is read again
+// at every check_status, so a file's hash is kept by (workspace, path, size,
+// modification time, inode), and used while all of them are as they were. Git's
+// racy rule holds: a file modified within racyWindow of the moment its hash was
+// taken is not kept, since an edit that keeps the size and falls in the same
+// timestamp tick could not be told. A symbolic link is never kept (its text is
+// read each time), and the cache holds at most maxHashCache entries: past them it
+// is dropped whole.
+const (
+	racyWindow   = 2 * time.Second
+	maxHashCache = 50000
+)
+
+type hashKey struct {
+	ws    string // the workspace's kind and root
+	name  string
+	size  int64
+	mtime int64
+	ino   uint64 // 0 where the workspace's Stat gives none
+}
+
+var hashCache = struct {
+	sync.Mutex
+	m map[hashKey]string
+}{m: map[hashKey]string{}}
+
+func cachedMark(k hashKey) (string, bool) {
+	hashCache.Lock()
+	defer hashCache.Unlock()
+	v, ok := hashCache.m[k]
+	return v, ok
+}
+
+func keepMark(k hashKey, mark string, mtime time.Time) {
+	if time.Since(mtime) < racyWindow {
+		return
+	}
+	hashCache.Lock()
+	defer hashCache.Unlock()
+	if len(hashCache.m) >= maxHashCache {
+		hashCache.m = map[hashKey]string{}
+	}
+	hashCache.m[k] = mark
+}
 
 // GitTreeName names the state of the git work tree holding dir (a name relative
 // to the workspace's root, "." for the root) as a hash of the commit HEAD is on
@@ -69,6 +116,8 @@ func gitTreeName(ctx context.Context, f *Files, dir string, withhold bool) (stri
 		return "", err
 	}
 	fsys := f.Workspace().FS()
+	d := f.Workspace().Descriptor()
+	wsName := d.Kind + "\x00" + d.Root
 	if _, err := fs.Stat(fsys, filepath.ToSlash(rel)); errors.Is(err, fs.ErrNotExist) {
 		return "", ErrGone
 	}
@@ -128,7 +177,7 @@ func gitTreeName(ctx context.Context, f *Files, dir string, withhold bool) (stri
 	fmt.Fprintf(h, "head %s\n", head)
 	var total int64
 	for _, name := range names {
-		mark, size, err := fileMark(f, fsys, path.Join(topRel, strings.TrimSuffix(name, "/")), strings.HasSuffix(name, "/"))
+		mark, size, err := fileMark(f, fsys, wsName, path.Join(topRel, strings.TrimSuffix(name, "/")), strings.HasSuffix(name, "/"))
 		if err != nil {
 			return "", fmt.Errorf("naming the tree: %w", err)
 		}
@@ -144,7 +193,7 @@ func gitTreeName(ctx context.Context, f *Files, dir string, withhold bool) (stri
 // content, the text of a symbolic link, dir for a directory (a nested repository,
 // which git lists as a directory or a gitlink) or gone for a path that is no more.
 // size is the bytes it read.
-func fileMark(f *Files, fsys fs.FS, name string, listedAsDir bool) (mark string, size int64, err error) {
+func fileMark(f *Files, fsys fs.FS, wsName, name string, listedAsDir bool) (mark string, size int64, err error) {
 	info, err := fs.Lstat(fsys, name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -164,11 +213,20 @@ func fileMark(f *Files, fsys fs.FS, name string, listedAsDir bool) (mark string,
 	case info.Size() > treeMaxFileBytes:
 		return "", 0, fmt.Errorf("%w: %s is %d bytes", ErrTreeTooBig, strconv.Quote(name), info.Size())
 	}
+	key := hashKey{ws: wsName, name: name, size: info.Size(), mtime: info.ModTime().UnixNano()}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		key.ino = uint64(st.Ino)
+	}
+	if mark, ok := cachedMark(key); ok {
+		return mark, info.Size(), nil
+	}
 	b, err := f.ReadFile(name, treeMaxFileBytes)
 	if err != nil {
 		return "", 0, err
 	}
-	return "file " + hex.EncodeToString(sum(b)), int64(len(b)), nil
+	mark = "file " + hex.EncodeToString(sum(b))
+	keepMark(key, mark, info.ModTime())
+	return mark, int64(len(b)), nil
 }
 
 func sum(b []byte) []byte {

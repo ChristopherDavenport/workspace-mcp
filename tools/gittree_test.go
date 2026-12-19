@@ -3,12 +3,17 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	workspace "github.com/ChristopherDavenport/agentworkspace"
 )
 
 func TestGitTreeNameFollowsContent(t *testing.T) {
@@ -310,5 +315,148 @@ func TestGitTreeNameIsUnknownBeyondItsBounds(t *testing.T) {
 	fh.Close()
 	if _, err := GitTreeName(context.Background(), newWS(t, dir), "."); !errors.Is(err, ErrTreeTooBig) {
 		t.Errorf("a file over the bound: %v", err)
+	}
+}
+
+// countingFS counts the opens of files it serves.
+type countingFS struct {
+	fs.FS
+	opens *atomic.Int32
+}
+
+func (c countingFS) Open(name string) (fs.File, error) {
+	if strings.HasSuffix(name, ".txt") {
+		c.opens.Add(1)
+	}
+	return c.FS.Open(name)
+}
+func (c countingFS) Stat(name string) (fs.FileInfo, error) { return fs.Stat(c.FS, name) }
+func (c countingFS) ReadLink(name string) (string, error)  { return fs.ReadLink(c.FS, name) }
+func (c countingFS) Lstat(name string) (fs.FileInfo, error) {
+	return fs.Lstat(c.FS, name)
+}
+
+type countingWS struct {
+	workspace.Workspace
+	opens *atomic.Int32
+}
+
+func (c countingWS) FS() fs.FS { return countingFS{c.Workspace.FS(), c.opens} }
+
+func TestGitTreeNameReadsNoContentOfAnUnchangedTree(t *testing.T) {
+	dir, write := gitRepo(t)
+	for i := 0; i < 5; i++ {
+		write(fmt.Sprintf("f%d.txt", i), fmt.Sprintf("content %d\n", i))
+	}
+	gitRun(t, dir, "add", "-A")
+	gitRun(t, dir, "commit", "-q", "-m", "one")
+	old := time.Now().Add(-time.Hour)
+	for i := 0; i < 5; i++ {
+		if err := os.Chtimes(filepath.Join(dir, fmt.Sprintf("f%d.txt", i)), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := newWS(t, dir)
+	var opens atomic.Int32
+	f := NewFiles(countingWS{base.Workspace(), &opens})
+	ctx := context.Background()
+	name := func() string {
+		t.Helper()
+		n, err := GitTreeName(ctx, f, ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	first := name()
+	if opens.Load() != 5 {
+		t.Fatalf("the first naming read %d files; want 5", opens.Load())
+	}
+	opens.Store(0)
+	if second := name(); second != first || opens.Load() != 0 {
+		t.Errorf("a second naming of an unchanged tree read %d files (same name %v); want none", opens.Load(), second == first)
+	}
+	// An edit that keeps the size, with a new modification time, is seen and read.
+	write("f2.txt", "CONTENT 2\n")
+	later := old.Add(10 * time.Second)
+	if err := os.Chtimes(filepath.Join(dir, "f2.txt"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	opens.Store(0)
+	edited := name()
+	if edited == first || opens.Load() != 1 {
+		t.Errorf("a same-size edit: name changed %v, %d files read; want it seen and one read", edited != first, opens.Load())
+	}
+	// A cached entry is not trusted for an edit that keeps the size and the time of the
+	// file: a different inode (a replaced file) is seen.
+	tmp := filepath.Join(dir, "f2.tmp")
+	if err := os.WriteFile(tmp, []byte("REPLACE 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(tmp, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, "f2.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if replaced := name(); replaced == edited {
+		t.Error("a replaced file with the same size and time was not seen")
+	}
+}
+
+// Git's racy rule: a file modified within two seconds of the read is not kept, so a
+// second edit in the same tick is seen.
+func TestGitTreeNameDoesNotTrustAFileJustWritten(t *testing.T) {
+	dir, write := gitRepo(t)
+	write("a.txt", "aaaa\n")
+	gitRun(t, dir, "add", "-A")
+	gitRun(t, dir, "commit", "-q", "-m", "one")
+	f := newWS(t, dir)
+	ctx := context.Background()
+	name := func() string {
+		t.Helper()
+		n, err := GitTreeName(ctx, f, ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	mt := time.Now()
+	write("a.txt", "bbbb\n")
+	if err := os.Chtimes(filepath.Join(dir, "a.txt"), mt, mt); err != nil {
+		t.Fatal(err)
+	}
+	first := name()
+	// The same size, and the same modification time: only the racy rule tells.
+	write("a.txt", "cccc\n")
+	if err := os.Chtimes(filepath.Join(dir, "a.txt"), mt, mt); err != nil {
+		t.Fatal(err)
+	}
+	if name() == first {
+		t.Error("an edit in the same tick, keeping size and time, was not seen")
+	}
+}
+
+func TestGitTreeNameNeverCachesALink(t *testing.T) {
+	dir, write := gitRepo(t)
+	write("a.txt", "a\n")
+	write("b.txt", "b\n")
+	if err := os.Symlink("a.txt", filepath.Join(dir, "ln")); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, dir, "add", "-A")
+	gitRun(t, dir, "commit", "-q", "-m", "one")
+	f := newWS(t, dir)
+	ctx := context.Background()
+	n1, err := GitTreeName(ctx, f, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(dir, "ln"))
+	if err := os.Symlink("b.txt", filepath.Join(dir, "ln")); err != nil {
+		t.Fatal(err)
+	}
+	if n2, err := GitTreeName(ctx, f, "."); err != nil || n2 == n1 {
+		t.Errorf("a retargeted link after a naming: %v, same %v", err, n2 == n1)
 	}
 }

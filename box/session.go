@@ -287,6 +287,10 @@ func readOf(t connect.Tool) (any, error) {
 	return m, nil
 }
 
+// maxPlaceNotes is the most notes taken from the place's own program for the
+// statement.
+const maxPlaceNotes = 16
+
 // statement is the place statement the offering serves: nil before the place
 // is made, so the read says it is not made yet; the made part with what the
 // place's offering observed, once made; and an error once the place is ended.
@@ -315,6 +319,7 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 		return nil, err
 	}
 	st := m.Place.Made()
+	leftOut := 0
 	if observed != nil {
 		// What the place's own program says of itself is the place's own word. Its notes
 		// are made in its own statement (serve gives them as its made part), and the
@@ -324,12 +329,21 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 		// come from the maker alone.
 		o := *observed
 		o.Notes = slices.Clone(observed.Notes)
+		if len(o.Notes) > maxPlaceNotes {
+			// A program that serves more notes than a statement should carry has the
+			// rest left out, and the box says so in its own word.
+			leftOut = len(o.Notes) - maxPlaceNotes
+			o.Notes = o.Notes[:maxPlaceNotes]
+		}
 		for i := range o.Notes {
 			if o.Notes[i].Source == workspace.SourceMade {
 				o.Notes[i].Source = workspace.SourceDeclared
 			}
 		}
 		st = workspace.MergePlace(m.Place, o)
+	}
+	if leftOut > 0 {
+		st.Notes = append(slices.Clone(st.Notes), workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("the place's program served %d more notes than the %d a statement carries; they were left out", leftOut, maxPlaceNotes)})
 	}
 	st.Notes = append(slices.Clone(st.Notes), s.checkNotes()...)
 	s.mu.Lock()
