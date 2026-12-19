@@ -5,6 +5,11 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: services (agentworkspace's machine 4). The box config's `services` member (`file`, `images`, `ready_seconds`, `volume_bytes`, `max`) names the person's compose file, read at each make (from committed `HEAD` in clone mode, from disk when outside `--dir`, refused inside `--dir` in mode rw), checked against the image allow-list and handed to the maker (`box.Options.Services`). A make that had services reports its failures in fixed sentences. The place statement renders the `internal` network and lists the services. The set `workspace-mcp/service` (`services`, `service_logs`, `service_restart`) is offered when the maker is a `workspace.ServiceRunner`.
+- Changed: requires agentworkspace at the `services` branch (a pseudo-version until it is released) and its `compose` module.
+
 ## v0.0.13 - 2026-12-19
 
 - Changed: requires agentworkspace v0.0.23 (a peer's place: `PeerPlaces`, `BringerAs`) and agentecosystem v0.0.3 (`checks`, `reader`).

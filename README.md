@@ -171,6 +171,7 @@ The config is one JSON object, and an unknown field is refused:
 | `language_servers` | the ecosystems whose language servers a session may start in its place, or `["all"]` (see [Language servers in a box](#language-servers-in-a-box)); none offers no language tools |
 | `peers_max` | how many derived places a parent's session holds at once (offered, working or resting); zero is 4 (see [A peer's place](#a-peers-place)) |
 | `language_servers_max` | the most language servers running at once in a place; zero is the library's default |
+| `services` | containers that run beside each place, from the person's compose file: `{"file", "images", "ready_seconds", "volume_bytes", "max"}` (see [Services](#services)); absent offers none |
 | `check_kept_runs` | how many runs' output the maker keeps for each place; zero is the maker's default (8). The box reads the number back from the maker, which the result reports and `check_output` expires by |
 | `check_clip_bytes` | how much of the end of a command's output a check's result carries; zero is 4096 |
 
@@ -185,7 +186,8 @@ language set (`workspace-mcp/language`) when language servers are.
 `workspace-mcp/place` holds `make`,
 `return`, `abandon`, `status`, `discards` and `sweep`. `workspace-mcp/fetch`
 holds `fetch`. `workspace-mcp/check` holds `check`, `check_status` and
-`check_output` (see [Checks](#checks)). `workspace-mcp/standard` holds
+`check_output` (see [Checks](#checks)). `workspace-mcp/service` holds `services`,
+`service_logs` and `service_restart` when services are configured (see [Services](#services)). `workspace-mcp/standard` holds
 the standard tools, relayed into the place. The place's statement is the
 resource `workspace:///place`.
 
@@ -502,6 +504,41 @@ as they are now; nothing is restored, so a pass is not definitive". A `--checks`
 derived one. A derived check's run also claims `check:derived:<ecosystem>`, so a harness can ask before the first
 run; the status and output claims are unchanged. A directory with no project offers no check set, and the
 statement says so.
+
+### Services
+
+`services` in the config starts containers beside each place: a database a test needs, with
+no route out. They are machine 4 of agentworkspace's `docs/proposals/behaviours.md`
+and `docs/services.md`; the box only reads the file, hands plain data to the maker and
+offers the tools.
+
+```json
+{"image": "dax-workspace-go", "services": {"file": "compose.yaml", "images": ["postgres:*"], "ready_seconds": 60, "max": 4}}
+```
+
+- `file` is the PERSON's compose file, never the agent's. An absolute path outside `--dir`
+  is read from disk as it is (the file must be yours, not a link, not writable by others,
+  at most 1 MiB). A relative path, or one inside `--dir`, names a file of the repository and is
+  read from its committed `HEAD` at each `make` in clone mode (git runs with none of the
+  person's configuration; a change not committed is not seen, and a file not committed fails
+  `make` saying so). In mode `rw` that is refused, since the place is the person's directory
+  and the agent could change what the next session starts: put the file outside the directory.
+- The file is read by agentworkspace's `compose` reader, which honours a closed list of keys
+  and refuses the rest; its notes go in the place statement.
+- `images` is the allow-list of images. Empty allows none. The maker never pulls: the
+  person pulls the images on the host first.
+- `make` fails whole if a service does not become ready. Its failure is told in fixed
+  sentences (the maker's own words may name host paths and go to the server's log under a
+  reference); an image outside `images` is named with the config member to change.
+- The place's network is `internal` (the services and nothing else, no route out), and the
+  statement lists the services by name and port.
+
+The set `workspace-mcp/service` is offered when `services` is configured and the maker runs
+services: `services` (each service's state, address, ports, image, starts, exit code, out of
+memory and last health output), `service_logs` (`name`, `tail_bytes` up to 64 KiB, `cursor`)
+and `service_restart` (`name`; the service starts EMPTY, since what it writes lives in memory,
+and its dependents are not restarted). Nothing starts or restarts a service behind the model's
+back, and no event is made when one ends.
 
 ### Language servers in a box
 
