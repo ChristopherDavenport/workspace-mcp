@@ -1050,10 +1050,13 @@ func headRepos(in []workspace.BroughtRepo) []HeadRepo {
 
 // PeerView is a handle as derived tells it.
 type PeerView struct {
-	Handle string     `json:"handle"`
-	State  string     `json:"state"`
-	Reason string     `json:"reason,omitempty"`
-	Heads  []HeadRepo `json:"heads,omitempty"`
+	// CanBringAgain is told of a brought place: whether its work can still be brought
+	// again, to write back a ref that was lost. False once the maker freed it.
+	CanBringAgain *bool      `json:"can_bring_again,omitempty"`
+	Handle        string     `json:"handle"`
+	State         string     `json:"state"`
+	Reason        string     `json:"reason,omitempty"`
+	Heads         []HeadRepo `json:"heads,omitempty"`
 }
 
 type bringArgs struct {
@@ -1140,6 +1143,10 @@ func (s *session) peerViews(ctx context.Context, pm peerMaker, m workspace.Made)
 				v.State = string(d.State)
 			}
 			v.Heads = headRepos(d.Held)
+			if v.State == peerBrought {
+				again := d.Refetchable
+				v.CanBringAgain = &again
+			}
 			// What the maker sees is what the handle is.
 			reg.mu.Lock()
 			if v.State == peerHeld || v.State == peerBrought || v.State == peerGone {
@@ -1187,7 +1194,11 @@ type BringResult struct {
 	// Missing names the refs a repeated bring found gone, or at another oid, as
 	// "<repository>: <ref>"; the work was brought before and is not written again.
 	Missing []string `json:"missing,omitempty"`
-	Note    string   `json:"note,omitempty"`
+	// Rewritten names the refs a repeated bring found missing or moved and wrote again from
+	// the work the maker still holds, as "<repository>: <ref>".
+	Rewritten []string `json:"rewritten,omitempty"`
+	// Notes say each of those in a plain line.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // bring writes the held heads of the child into this place, under the handle.
@@ -1236,10 +1247,13 @@ func (s *session) bring(ctx context.Context, handle string) (agenttool.Result, e
 		}
 		res.Repos = append(res.Repos, hr)
 	}
-	if len(brought.Missing) > 0 {
-		res.Missing = brought.Missing
-		res.Note = "these refs are no longer in your repository at the oid that was brought: " + strings.Join(brought.Missing, ", ") + "; bring does not write them again"
+	for _, r := range brought.Rewritten {
+		res.Notes = append(res.Notes, r+" was missing or had moved in your repository, and was written again from the peer's work")
 	}
+	for _, r := range brought.Missing {
+		res.Notes = append(res.Notes, r+" is no longer in your repository at the oid that was brought, and it cannot be written again: the maker no longer holds that work")
+	}
+	res.Missing, res.Rewritten = brought.Missing, brought.Rewritten
 	return done(res, nil)
 }
 

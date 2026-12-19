@@ -248,16 +248,40 @@ func TestAPeersPlaceFromDeriveToBring(t *testing.T) {
 	if !strings.Contains(k.m.refs(t), "refs/remotes/derived/p1/work") || strings.Contains(k.m.refs(t), k.m.ids()[0]) {
 		t.Errorf("refs after a second bring: %s", k.m.refs(t))
 	}
-	// A repeated bring answers from the maker's record and says which refs are gone.
-	del := exec.Command("git", "update-ref", "-d", "refs/remotes/derived/p1/work")
-	del.Dir = k.m.dir
-	if out, err := del.CombinedOutput(); err != nil {
-		t.Fatalf("git update-ref -d: %v\n%s", err, out)
+	// A repeated bring writes a lost ref again from the work the maker still holds, and says so;
+	// derived says the work can be brought again.
+	if v := k.views(parent)["p1"]; v.CanBringAgain == nil || !*v.CanBringAgain {
+		t.Errorf("derived of a brought place that can be brought again: %+v", v)
 	}
+	del := func() {
+		t.Helper()
+		c := exec.Command("git", "update-ref", "-d", "refs/remotes/derived/p1/work")
+		c.Dir = k.m.dir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git update-ref -d: %v\n%s", err, out)
+		}
+	}
+	del()
+	var again2 BringResult
+	if err := json.Unmarshal([]byte(parent.must("bring", `{"handle":"p1"}`)), &again2); err != nil || len(again2.Rewritten) != 1 || len(again2.Missing) != 0 ||
+		len(again2.Notes) != 1 || !strings.Contains(again2.Notes[0], "refs/remotes/derived/p1/work") || !strings.Contains(again2.Notes[0], "written again from the peer's work") {
+		t.Errorf("a bring of a ref that was lost: %+v, %v", again2, err)
+	}
+	if !strings.Contains(k.m.refs(t), "refs/remotes/derived/p1/work "+k.m.oid) {
+		t.Errorf("the lost ref was not written back: %s", k.m.refs(t))
+	}
+	// Once the maker freed the work, a lost ref is named and cannot be written again.
+	k.m.freed = true
+	del()
 	var gone BringResult
-	if err := json.Unmarshal([]byte(parent.must("bring", `{"handle":"p1"}`)), &gone); err != nil || len(gone.Missing) != 1 || !strings.Contains(gone.Missing[0], "refs/remotes/derived/p1/work") || !strings.Contains(gone.Note, "no longer in your repository at the oid that was brought") {
+	if err := json.Unmarshal([]byte(parent.must("bring", `{"handle":"p1"}`)), &gone); err != nil || len(gone.Missing) != 1 || len(gone.Rewritten) != 0 || len(gone.Notes) != 1 ||
+		!strings.Contains(gone.Notes[0], "no longer in your repository at the oid that was brought") {
 		t.Errorf("a bring of refs that are gone: %+v, %v", gone, err)
 	}
+	if v := k.views(parent)["p1"]; v.CanBringAgain == nil || *v.CanBringAgain {
+		t.Errorf("derived of a brought place whose work was freed: %+v", v)
+	}
+	k.m.freed = false
 	// A handle that is not one.
 	if text, isErr := parent.do("bring", `{"handle":"p9"}`); !isErr || !strings.Contains(text, "no derived place") {
 		t.Errorf("bring of an unknown handle: %q, %v", text, isErr)

@@ -391,8 +391,11 @@ Model tools, in the peer set (`workspace-mcp/peer`):
   under the handle itself (`BringAs`), so no name it holds for the derived place is ever in the
   parent's repository; it then frees what the derived place held, so a brought child holds
   neither a slot nor disk. A repeated bring answers from the maker's record with the same refs
-  and checks they are still there: `missing` names those that are not ("these refs are no longer
-  in your repository at the oid that was brought"), and they are not written again. From offered,
+  and checks they are still there: a ref that is missing or moved is written again from the
+  work the maker still holds (`rewritten`), and one the maker no longer holds the work for is
+  `missing` ("no longer in your repository at the oid that was brought"); each has a plain line in
+  `notes`. `derived` says, for a brought place, whether its work can still be brought again
+  (`can_bring_again`); the maker keeps that work for the few newest brought places only. From offered,
   working or resting it is refused, naming the state. Merging is the model's own git.
 - `derived {}` lists each handle with its state (`offered`, `working`, `resting`, `held`,
   `brought` or `gone`, with how it ended: `abandoned`, `dropped`, `expired: not opened in

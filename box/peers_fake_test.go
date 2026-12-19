@@ -36,6 +36,9 @@ type peerFake struct {
 	returnGate, returnEntered chan struct{}
 	// extraNote is added to the notes of a parent's end, as a maker says what it did.
 	extraNote string
+	// freed says the maker freed the held work of brought children, so a repeated bring
+	// cannot write a lost ref again.
+	freed bool
 	// failBring makes BringAs fail with a message that names the place.
 	failBring bool
 	// brought records what a bring wrote, by child: the name it was written as, and the refs.
@@ -170,7 +173,7 @@ func (m *peerFake) Derived(_ context.Context, parent string) ([]workspace.Derive
 	var out []workspace.DerivedChild
 	for _, id := range m.order {
 		if k := m.kids[id]; k.parent == parent {
-			out = append(out, workspace.DerivedChild{ID: id, State: k.state, Reason: k.reason, Held: k.held})
+			out = append(out, workspace.DerivedChild{ID: id, State: k.state, Reason: k.reason, Held: k.held, Refetchable: k.state == workspace.StateBrought && !m.freed})
 		}
 	}
 	return out, nil
@@ -257,7 +260,14 @@ func (m *peerFake) BringAs(_ context.Context, into, from, as string) (workspace.
 			check := exec.Command("git", "rev-parse", "--verify", "-q", r.Name)
 			check.Dir = m.dir
 			if got, err := check.Output(); err != nil || strings.TrimSpace(string(got)) != r.OID {
-				out.Missing = append(out.Missing, ".: "+r.Name)
+				if m.freed {
+					out.Missing = append(out.Missing, ".: "+r.Name)
+					continue
+				}
+				write := exec.Command("git", "update-ref", r.Name, r.OID)
+				write.Dir = m.dir
+				_ = write.Run()
+				out.Rewritten = append(out.Rewritten, ".: "+r.Name)
 			}
 		}
 		return out, nil
