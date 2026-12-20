@@ -201,6 +201,8 @@ func TestThePlaceArgumentIsInEveryRelayedSchemaOnlyWhenOn(t *testing.T) {
 						t.Errorf("off: %s is not the relay's record", g.Name())
 					}
 				}
+			case has && on && (g.Name() == "return" || strings.HasPrefix(g.Name(), "check")):
+				// The box's own tools that act in a place take it too (see the box tools' test).
 			case has:
 				t.Errorf("on=%v: %s is not relayed and takes the place argument", on, g.Name())
 			}
