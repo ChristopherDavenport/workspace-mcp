@@ -441,6 +441,15 @@ from its model beside `make` and `return`):
   holds at most `peers_max` places at once: offered, working, resting, and held until it is
   brought or dropped (a refusal names the handles holding slots and their states); a session
   derives at most 256 in all.
+- `reissue {handle, verifier}` gives a derived place of this session a new token (the harness made it; only its
+  verifier comes here, under `derive`'s checks and its "already taken" refusal) and answers `{handle, state}`. The
+  old token opens nothing from then on. The handle is looked up among this session's own children only (another
+  parent's handle is answered as an unknown one). Allowed while the place is offered or resting; refused in fixed
+  sentences while a session holds it or its work waits to be brought, and once it is over. Where the parent's
+  children are recorded (below) the record is written first, with the new verifier, and nothing changes if the
+  write fails; for any other parent there is nothing to write and the step is skipped. The check, the write and
+  the change are one step under the registry's lock, so an open that came first makes the reissue refuse and a
+  reissue that came first makes the old token open nothing.
 - `drop {handle}` ends the child in any state: a working peer's next call of any tool (the
   standard set relayed included) is refused, saying its parent dropped it, and its offering is
   closed; held heads are dropped and named. It answers `{handle, was, heads}`.
@@ -488,7 +497,7 @@ The model never sees a place id of a child: the ids of every place the session w
 are taken out of every result of the parent's session, the peer set's included, even after the
 handle is forgotten. The heads `derived` lists are plain branch names.
 
-Claims: `peer:derive`, `peer:drop:<handle>`, `peer:bring:<handle>`
+Claims: `peer:derive`, `peer:reissue:<handle>`, `peer:drop:<handle>`, `peer:bring:<handle>`
 and `peer:derived`, beside `place:<id>` once the place is made. A derived place not opened
 within the bound (`box.Options.Peers.OfferedMaxAge`, ten minutes) is dropped. The parent's
 `return` and `abandon` name each handle and what became of it (`derived`) in place of the
@@ -498,14 +507,17 @@ ids taken out of its text. A child's tools are refused with "the parent place en
 
 What survives a new process: only a **persistent** parent's peers, and only when the box has a
 `state_dir`. Beside the place's kept record the box writes `box-kept/<place id>.peers.json` (0600,
-on the host, never in a place): for each live child its handle, the SHA-256 of its secret (never the
-secret), its place id, the state last known and when it was derived, rewritten at every change. A
+on the host, never in a place): for each live child its handle, its verifier (the SHA-256 of its place token, never the token; none for a child that needs `reissue`), its place id, the state last known and when it was derived, under a format `version`, rewritten at every change. A
 process that finds the parent again (`make` with `persistent`) rebuilds the children the maker still
-holds: a resting one (a place nobody holds) opens with the old secret and has its work; a held one is
+holds: a resting one (a place nobody holds) opens with its token and has its work; a held one is
 brought with `bring <handle>`; an offered one that nobody opened stays offered. A child the record
 names and the maker lost is listed `gone` ("no longer held"); a child the maker holds and the record
 does not name is dropped; a brought one is not kept. A throwaway parent writes no record, and its
-children end with the process. The record is never in a result, and the secret is not in it.
+children end with the process. The record is never in a result, and no token is in it. A record with no `version` (written before place
+tokens) is still read, but none of its hashes is: each child it names is loaded with no hash, invisible to the
+bearer lookup, and opens only after `reissue` (so a secret from an old session record or export opens nothing); so
+are both children of a record that gives two the same hash. The next write is in the current format. A record of a
+later version is not read: nothing is adopted or dropped from it, the statement says so, and the file is left as it is.
 
 One server process holds a parent and its children, because a place has one holder. A place's token
 is presented at the server that made it, in a session of that server: `box.Server.Connect` once

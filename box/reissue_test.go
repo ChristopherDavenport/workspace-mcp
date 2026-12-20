@@ -1,0 +1,356 @@
+package box
+
+// reissue: a derived place's token replaced by handle, and the kept-peers file's format
+// version.
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// httpOver serves the kit's current server over HTTP, as newHTTPKit does.
+func httpOver(t *testing.T, k *peerKit) *httpKit {
+	t.Helper()
+	h := k.srv.HTTPHandler(HTTPOptions{Token: testToken}).(*connHandler)
+	h.wrongDelay = time.Millisecond
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	return &httpKit{peerKit: k, ts: ts, h: h}
+}
+
+func reissueArgsFor(handle, verifier string) string {
+	return `{"handle":"` + handle + `","verifier":"` + verifier + `"}`
+}
+
+func TestReissueReplacesTheToken(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	parent := k.parent()
+	d := k.derive(parent)
+	// The place is opened, written in, and rests.
+	child := k.mustDial(d.Secret)
+	child.must("write", `{"path":"w.txt","content":"kept work"}`)
+	child.r.Close()
+	eventually(t, "the child to rest", func() bool { return k.views(parent)["p1"].State == "resting" })
+
+	token, verifier := mintToken(t)
+	text := parent.must("reissue", reissueArgsFor("p1", verifier))
+	var res ReissueResult
+	if err := json.Unmarshal([]byte(text), &res); err != nil || res != (ReissueResult{Handle: "p1", State: "resting"}) {
+		t.Fatalf("reissue answered %q, %v", text, err)
+	}
+	var generic map[string]any
+	_ = json.Unmarshal([]byte(text), &generic)
+	if len(generic) != 2 {
+		t.Errorf("the result holds more than the handle and the state: %s", text)
+	}
+	for what, bad := range map[string]string{"the token": token, "its verifier": verifier, "the old token": d.Secret, "the old verifier": verifierOf(d.Secret), "a path": "/"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("reissue's result holds %s: %s", what, text)
+		}
+	}
+	// The old token opens nothing: the usual error in process, the usual delayed 401 over HTTP.
+	if text, isErr := k.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
+		t.Errorf("the old token in process: %q, %v", text, isErr)
+	}
+	if code, _, _ := k.rawRequest(http.MethodPost, d.Secret, "", initBody); code != http.StatusUnauthorized {
+		t.Errorf("the old token over HTTP: %d, want 401", code)
+	}
+	if _, err := k.dial(d.Secret); err == nil {
+		t.Error("a client connected with the old token")
+	}
+	// The new one opens the place, and the work in it is still there.
+	again := k.mustDial(token)
+	if got := again.must("read", `{"path":"w.txt"}`); !strings.Contains(got, "kept work") {
+		t.Errorf("the work after reissue: %q", got)
+	}
+	k.noLeak(parent, []string{token, verifier, d.Secret}, true)
+}
+
+func TestReissueAnswersAnotherParentsHandleAsUnknown(t *testing.T) {
+	k := newPeerKit(t, nil)
+	owner, other, empty := k.parent(), k.parent(), k.parent()
+	d := k.derive(owner)
+	_, verifier := mintToken(t)
+	want, isErr := empty.do("reissue", reissueArgsFor("p1", verifier))
+	if !isErr || !strings.Contains(want, "there is no derived place") {
+		t.Fatalf("an unknown handle: %q, %v", want, isErr)
+	}
+	if got, isErr := other.do("reissue", reissueArgsFor("p1", verifier)); !isErr || got != want {
+		t.Errorf("another parent's handle: %q, %v; want exactly %q", got, isErr, want)
+	}
+	// Nothing changed: the token opens it still.
+	k.open(d.Secret)
+}
+
+func TestReissueRefusesWhatItMustAndChangesNothing(t *testing.T) {
+	k := newPeerKit(t, nil)
+	parent := k.parent()
+	held := k.derive(parent)
+	k.derive(parent)
+	_, fresh := mintToken(t)
+
+	// A session holds the place: refused, and the holder's session goes on.
+	child := k.open(held.Secret)
+	if text, isErr := parent.do("reissue", reissueArgsFor("p1", fresh)); !isErr || text != reissueHeld {
+		t.Errorf("a place a session holds: %q, %v", text, isErr)
+	}
+	if _, isErr := child.do("status", `{}`); isErr {
+		t.Error("the holder's session stopped working")
+	}
+	if text, isErr := k.tryOpen(held.Secret); !isErr || !strings.Contains(text, opensNothing) {
+		t.Errorf("the place is in use: %q, %v", text, isErr)
+	}
+	// Its work waits to be brought: still held.
+	child.must("return", `{}`)
+	if text, isErr := parent.do("reissue", reissueArgsFor("p1", fresh)); !isErr || text != reissueHeld {
+		t.Errorf("a place whose work is held: %q, %v", text, isErr)
+	}
+	// Brought: over.
+	parent.must("bring", `{"handle":"p1"}`)
+	if text, isErr := parent.do("reissue", reissueArgsFor("p1", fresh)); !isErr || text != reissueGone {
+		t.Errorf("a brought place: %q, %v", text, isErr)
+	}
+	// Dropped: over.
+	parent.must("drop", `{"handle":"p2"}`)
+	if text, isErr := parent.do("reissue", reissueArgsFor("p2", fresh)); !isErr || text != reissueGone {
+		t.Errorf("a dropped place: %q, %v", text, isErr)
+	}
+
+	// A verifier refused as derive refuses it, and the place keeps its token.
+	live := k.derive(parent)
+	taken := k.derive(parent)
+	for _, c := range []struct{ name, verifier, want string }{
+		{"malformed", "abc", verifierMalformed},
+		{"upper case", strings.ToUpper(verifierOf(live.Secret)), verifierMalformed},
+		{"the hash of nothing", verifierOf(""), verifierEmpty},
+		{"another place's", verifierOf(taken.Secret), verifierTaken},
+		{"its own", verifierOf(live.Secret), verifierTaken},
+	} {
+		text, isErr := parent.do("reissue", reissueArgsFor(live.Handle, c.verifier))
+		if !isErr || text != c.want {
+			t.Errorf("%s: %q, %v, want %q", c.name, text, isErr, c.want)
+		}
+	}
+	if text, isErr := parent.do("reissue", `{"handle":"`+live.Handle+`"}`); !isErr || !strings.Contains(text, "verifier") {
+		t.Errorf("no verifier: %q, %v", text, isErr)
+	}
+	k.open(live.Secret)
+}
+
+func TestAnOpenAndAReissueAtOnceEndInOneOfTwoOutcomes(t *testing.T) {
+	k := newPeerKit(t, nil)
+	parent := k.parent()
+	opened, reissued := 0, 0
+	for i := 0; i < 60; i++ {
+		d := k.derive(parent)
+		token, verifier := mintToken(t)
+		var wg sync.WaitGroup
+		var openErr error
+		var rText string
+		var rErr bool
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			r, err := k.connectDerived(d.Secret)
+			openErr = err
+			_ = r
+		}()
+		go func() {
+			defer wg.Done()
+			rText, rErr = parent.cli.do("reissue", reissueArgsFor(d.Handle, verifier))
+		}()
+		wg.Wait()
+		switch {
+		case openErr == nil && rErr && rText == reissueHeld:
+			// The open came first: the place is held, and the new token opens nothing.
+			opened++
+			if text, isErr := k.tryOpen(token); !isErr || !strings.Contains(text, opensNothing) {
+				t.Fatalf("round %d: the unissued token opened: %q, %v", i, text, isErr)
+			}
+		case openErr != nil && !rErr:
+			// The reissue came first: the old token opens nothing, the new one does.
+			reissued++
+			if openErr.Error() != secretOpens {
+				t.Fatalf("round %d: the old token failed with %v", i, openErr)
+			}
+			k.open(token)
+		default:
+			t.Fatalf("round %d: open %v, reissue %q (%v): not one of the two legal outcomes", i, openErr, rText, rErr)
+		}
+		parent.must("drop", `{"handle":"`+d.Handle+`"}`)
+	}
+	t.Logf("%d opens first, %d reissues first", opened, reissued)
+}
+
+// --- the record ---
+
+// editWholeRecord rewrites the parent's record.
+func (k *procKit) editWholeRecord(edit func(rec map[string]any)) []byte {
+	k.t.Helper()
+	raw, err := os.ReadFile(k.peersFile())
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		k.t.Fatal(err)
+	}
+	edit(rec)
+	raw, _ = json.Marshal(rec)
+	if err := os.WriteFile(k.peersFile(), raw, 0o600); err != nil {
+		k.t.Fatal(err)
+	}
+	return raw
+}
+
+// restingChild derives a place on a persistent parent, writes in it, and lets it rest.
+func (k *procKit) restingChild(parent *psession, file string) derivedPlace {
+	k.t.Helper()
+	d := k.derive(parent)
+	c := k.open(d.Secret)
+	c.must("write", `{"path":"`+file+`","content":"kept work"}`)
+	c.r.Close()
+	eventually(k.t, "the child to rest", func() bool { return k.views(parent)[d.Handle].State == "resting" })
+	return d
+}
+
+func TestAnOldFormatRecordOpensNothingUntilReissue(t *testing.T) {
+	k := newProcKit(t)
+	a := k.parent()
+	d := k.restingChild(a, "w.txt")
+	k.close(a)
+	// A record as the release before place tokens wrote it: no version member.
+	raw := k.editWholeRecord(func(rec map[string]any) { delete(rec, "version") })
+	if strings.Contains(string(raw), `"version"`) || !strings.Contains(string(raw), verifierOf(d.Secret)) {
+		t.Fatalf("the hand-made old record: %s", raw)
+	}
+	k.restart()
+	b := k.session()
+	b.must("make", `{"persistent":true}`)
+	if v := k.views(b)["p1"]; v.State != "resting" {
+		t.Fatalf("the old record's child: %+v", v)
+	}
+	// Its token, which the test knows, opens nothing: in process, and over HTTP.
+	if text, isErr := k.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
+		t.Errorf("the old token in process: %q, %v", text, isErr)
+	}
+	h := httpOver(t, k.peerKit)
+	if code, _, _ := h.rawRequest(http.MethodPost, d.Secret, "", initBody); code != http.StatusUnauthorized {
+		t.Errorf("the old token over HTTP: %d, want 401", code)
+	}
+	// Reissue makes it usable, and the file is now in the new format.
+	token, verifier := mintToken(t)
+	b.must("reissue", reissueArgsFor("p1", verifier))
+	disk, err := os.ReadFile(k.peersFile())
+	if err != nil || !strings.Contains(string(disk), `"version":1`) || !strings.Contains(string(disk), verifier) || strings.Contains(string(disk), verifierOf(d.Secret)) {
+		t.Errorf("the record after reissue: %s, %v", disk, err)
+	}
+	if text, isErr := k.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
+		t.Errorf("the old token after reissue: %q, %v", text, isErr)
+	}
+	child := h.mustDial(token)
+	if got := child.must("read", `{"path":"w.txt"}`); !strings.Contains(got, "kept work") {
+		t.Errorf("the work: %q", got)
+	}
+}
+
+func TestChildrenThatShareAHashLoadWithNoHash(t *testing.T) {
+	k := newProcKit(t)
+	a := k.parent()
+	d1 := k.restingChild(a, "one.txt")
+	d2 := k.restingChild(a, "two.txt")
+	k.close(a)
+	// A new-format record whose two children carry one hash.
+	k.editWholeRecord(func(rec map[string]any) {
+		peers := rec["peers"].([]any)
+		peers[1].(map[string]any)["hash"] = peers[0].(map[string]any)["hash"]
+	})
+	k.restart()
+	b := k.session()
+	b.must("make", `{"persistent":true}`)
+	views := k.views(b)
+	if views["p1"].State != "resting" || views["p2"].State != "resting" {
+		t.Fatalf("the children: %+v", views)
+	}
+	for name, tok := range map[string]string{"the first's": d1.Secret, "the second's": d2.Secret} {
+		if text, isErr := k.tryOpen(tok); !isErr || !strings.Contains(text, opensNothing) {
+			t.Errorf("%s token opened a place that shares its hash: %q, %v", name, text, isErr)
+		}
+	}
+	// Each needs reissue, and then opens.
+	t1, v1 := mintToken(t)
+	t2, v2 := mintToken(t)
+	b.must("reissue", reissueArgsFor("p1", v1))
+	b.must("reissue", reissueArgsFor("p2", v2))
+	if got := k.open(t1).must("read", `{"path":"one.txt"}`); !strings.Contains(got, "kept work") {
+		t.Errorf("p1's work: %q", got)
+	}
+	if got := k.open(t2).must("read", `{"path":"two.txt"}`); !strings.Contains(got, "kept work") {
+		t.Errorf("p2's work: %q", got)
+	}
+}
+
+func TestARecordOfALaterVersionIsLeftAsItIs(t *testing.T) {
+	k := newProcKit(t)
+	a := k.parent()
+	d := k.restingChild(a, "w.txt")
+	k.close(a)
+	raw := k.editWholeRecord(func(rec map[string]any) { rec["version"] = keptPeersVersion + 1 })
+	k.restart()
+	b := k.session()
+	statement := b.must("make", `{"persistent":true}`)
+	if !strings.Contains(statement, "of a version this server does not read") {
+		t.Errorf("the statement says nothing of it: %s", statement)
+	}
+	if len(k.m.dropped) != 0 {
+		t.Errorf("the maker dropped %v", k.m.dropped)
+	}
+	if len(k.views(b)) != 0 {
+		t.Errorf("a child was loaded from a record of a later version: %+v", k.views(b))
+	}
+	if text, isErr := k.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
+		t.Errorf("the token of a child from such a record: %q, %v", text, isErr)
+	}
+	// A change by this session does not rewrite the file.
+	k.derive(b)
+	disk, err := os.ReadFile(k.peersFile())
+	if err != nil || string(disk) != string(raw) {
+		t.Errorf("the record was changed: %s, %v", disk, err)
+	}
+}
+
+func TestAFailedRecordWriteRefusesReissueAndChangesNothing(t *testing.T) {
+	k := newProcKit(t)
+	a := k.parent()
+	d := k.restingChild(a, "w.txt")
+	// The temporary file's name is taken by a directory: no write can succeed.
+	if err := os.Mkdir(k.peersFile()+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token, verifier := mintToken(t)
+	if text, isErr := a.do("reissue", reissueArgsFor("p1", verifier)); !isErr || text != reissueWrite {
+		t.Fatalf("a failed write: %q, %v", text, isErr)
+	}
+	// Nothing changed: the old token opens the place, the new one does not.
+	if text, isErr := k.tryOpen(token); !isErr || !strings.Contains(text, opensNothing) {
+		t.Errorf("the new token after a failed write: %q, %v", text, isErr)
+	}
+	k.open(d.Secret).r.Close()
+	eventually(t, "the child to rest", func() bool { return k.views(a)["p1"].State == "resting" })
+	// With the write possible again the reissue goes through, record first.
+	if err := os.Remove(k.peersFile() + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	a.must("reissue", reissueArgsFor("p1", verifier))
+	disk, err := os.ReadFile(k.peersFile())
+	if err != nil || !strings.Contains(string(disk), verifier) {
+		t.Errorf("the record: %s, %v", disk, err)
+	}
+	k.open(token)
+}

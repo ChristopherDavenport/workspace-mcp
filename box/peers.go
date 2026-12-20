@@ -43,6 +43,7 @@ const (
 const (
 	toolDerive  = "derive"
 	toolDrop    = "drop"
+	toolReissue = "reissue"
 	toolBring   = "bring"
 	toolDerived = "derived"
 )
@@ -346,6 +347,87 @@ func (s *session) deriveTool() agenttool.Tool {
 			f := s.claim(noArgs{})
 			return append1(f, subject("peer:derive"))
 		})
+}
+
+// reissueArgs are reissue's arguments: the child's handle and the verifier of its new token.
+type reissueArgs struct {
+	Handle   string `json:"handle" desc:"The derived place's handle, from derive"`
+	Verifier string `json:"verifier" desc:"The lowercase hex SHA-256 (64 characters) of the new token the harness made for this place: not the hash of an empty token, and not one another derived place has"`
+	Stamp    string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+}
+
+// ReissueResult is what reissue answers: the handle and the place's state, nothing else.
+type ReissueResult struct {
+	Handle string `json:"handle"`
+	State  string `json:"state"`
+}
+
+// The fixed refusals of reissue (the verifier's are derive's).
+const (
+	reissueHeld  = "this derived place is held: a session has it open, or its work waits to be brought, so it cannot be reissued"
+	reissueGone  = "this derived place is over, so it cannot be reissued"
+	reissueWrite = "the record of the derived places could not be written, so nothing was changed"
+)
+
+func (s *session) reissueTool() agenttool.Tool {
+	return tool(toolReissue,
+		"Give a derived place of this session a new token, by its handle: the harness made the token, keeps it, and sends here only its verifier (the SHA-256 of the token, in lowercase hex). The old token opens nothing from then on. Allowed while the place is offered or resting; refused while a session holds it and once it is over. It answers the handle and the place's state.",
+		func(ctx context.Context, a reissueArgs) (agenttool.Result, error) {
+			return s.cleanResult(s.reissue(a.Handle, a.Verifier))
+		},
+		func(a reissueArgs) agenttool.Facts {
+			f := s.claim(noArgs{})
+			return append1(f, subject("peer:reissue:"+oneToken(a.Handle)))
+		})
+}
+
+// reissue replaces the verifier of the child with the handle, among this session's own
+// children only. Where the parent's children are recorded the record is written first, with
+// the new verifier, and memory changes only if that succeeded; the state check, the write
+// and the change are one step under the registry's lock, the lock an open of the place
+// takes, so an open that came first makes the reissue refuse and a reissue that came first
+// makes the old token open nothing.
+func (s *session) reissue(handle, verifier string) (agenttool.Result, error) {
+	hash, err := parseVerifier(verifier)
+	if err != nil {
+		return failed(err, nil)
+	}
+	r := s.srv
+	reg := r.peerReg
+	path, persist := r.keptTarget(s)
+	if persist {
+		// The record's lock comes before the registry's, as persistPeers takes them.
+		r.peersFileMu.Lock()
+		defer r.peersFileMu.Unlock()
+	}
+	b := s.book()
+	st := s.recordState()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	c, ok := b.children[handle]
+	if !ok || c.id == "" {
+		return failed(fmt.Errorf("there is no derived place with the handle %q in this session", oneToken(handle)), nil)
+	}
+	switch {
+	case c.state == peerGone || c.state == peerBrought:
+		return failed(errors.New(reissueGone), nil)
+	case c.holder != nil || (c.state != peerOffered && c.state != peerResting):
+		return failed(errors.New(reissueHeld), nil)
+	}
+	if _, taken := reg.secrets[hash]; taken {
+		return failed(errors.New(verifierTaken), nil)
+	}
+	if persist {
+		if writeKept(path, r.snapshot(st, c, hash)) != nil {
+			return failed(errors.New(reissueWrite), nil)
+		}
+	}
+	if c.hasSecret {
+		delete(reg.secrets, c.hash)
+	}
+	c.hash, c.hasSecret = hash, true
+	reg.secrets[hash] = c
+	return done(ReissueResult{Handle: c.handle, State: c.state}, nil)
 }
 
 func (s *session) dropTool() agenttool.Tool {
@@ -955,7 +1037,15 @@ func (s *session) reclaimOrphans(ctx context.Context, m workspace.Made) {
 	adopted, dropped := 0, 0
 	// What an earlier process recorded of this place's children: those the maker still
 	// holds are rebuilt, with their secrets, and not dropped.
-	kept := s.srv.loadPeers(m.ID)
+	kept, readable := s.srv.loadPeers(m.ID)
+	if !readable {
+		// A record of a later version: nothing is adopted or dropped from it, and the
+		// file is never rewritten by this session.
+		s.mu.Lock()
+		s.keptRefused = true
+		s.mu.Unlock()
+		return
+	}
 	restored := map[string]bool{}
 	for _, d := range list {
 		if d.State == workspace.StateGone {
@@ -1416,6 +1506,12 @@ func (s *session) peerNotes() []workspace.Note {
 	notes := s.peerNotesBase()
 	if s.srv.o.PlaceArgument && s.child == nil {
 		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: "tools that act in the place take an optional `place` naming a derived place's handle; without it they act here"})
+	}
+	s.mu.Lock()
+	refused := s.keptRefused
+	s.mu.Unlock()
+	if s.child == nil && refused {
+		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: "the record of this place's derived places is of a version this server does not read: none was adopted or dropped, and the record was left as it is"})
 	}
 	if s.child == nil && nkept > 0 {
 		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("%d derived places the maker still holds could not be opened by this process: derived lists them as kept, and none was dropped", nkept)})

@@ -5,8 +5,9 @@ package box
 // would lose every peer's unbrought work although the maker still holds the places. For a
 // persistent parent alone, the box writes, in its state directory beside the place's kept
 // record (box-kept/<place id>.peers.json, mode 0600, on the host and never in a place),
-// per child: its handle, the SHA-256 of its secret (never the secret), its place id, the
-// state last known and when it was derived. A process that finds the parent again rebuilds
+// per child: its handle, its verifier (the SHA-256 of its place token, never the token; none
+// for a child that needs reissue), its place id, the state last known and when it was derived,
+// under a format version. A process that finds the parent again rebuilds
 // the entries of the children the maker still holds.
 //
 // A crash between the maker's derive and the record write leaves a child the record does
@@ -20,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,17 +32,26 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 )
 
-// keptPeers is the file: the numbering's high mark and the live children.
+// keptPeersVersion is the format this release writes. A file with no version is the
+// format before place tokens: its hashes were of secrets the box made and gave out, so
+// none of them is read (see loadPeers), and each child it names opens only after
+// reissue. A file of a later version is not read at all.
+const keptPeersVersion = 1
+
+// keptPeers is the file: the format's version, the numbering's high mark and the live
+// children.
 type keptPeers struct {
-	Next  int        `json:"next"`
-	Peers []keptPeer `json:"peers"`
+	Version int        `json:"version"`
+	Next    int        `json:"next"`
+	Peers   []keptPeer `json:"peers"`
 }
 
-// keptPeer is one child. Hash is hex SHA-256 of the redeem secret. Made is kept only for a
+// keptPeer is one child. Hash is the hex verifier (SHA-256 of the place token), or empty
+// for a child that has none to open with (it needs reissue). Made is kept only for a
 // child nobody opened yet (its first opening needs the statement Derive made).
 type keptPeer struct {
 	Handle    string          `json:"handle"`
-	Hash      string          `json:"hash"`
+	Hash      string          `json:"hash,omitempty"`
 	ID        string          `json:"id"`
 	State     string          `json:"state"`
 	Opened    bool            `json:"opened,omitempty"`
@@ -61,26 +72,45 @@ func (r *Server) peersPath(id string) string {
 	return filepath.Join(r.o.StateDir, "box-kept", id+".peers.json")
 }
 
-// persistPeers writes the parent session's live children, when the session holds a
-// persistent place and the box has a state directory; with none to write it removes the
-// file. A throwaway parent writes nothing. The latest state wins: the snapshot is taken
-// under the file's lock.
-func (r *Server) persistPeers(p *session) {
+// keptTarget is the path of the parent session's record, when the session is one whose
+// children are recorded: a persistent, made, non-derived place, with a state directory.
+// A session that read a record of a version it does not know records nothing, so that
+// the file is left as it is.
+func (r *Server) keptTarget(p *session) (path string, ok bool) {
 	if r.o.StateDir == "" || p == nil {
-		return
+		return "", false
 	}
 	p.mu.Lock()
-	persist, made, m, isChild, b := p.persist, p.made, p.m, p.child != nil, p.peers
-	keptKids := slices.Clone(p.keptKids)
+	persist, made, m, isChild, refused := p.persist, p.made, p.m, p.child != nil, p.keptRefused
 	p.mu.Unlock()
-	if !persist || !made || isChild || !placeIDRE.MatchString(m.ID) {
-		return
+	if !persist || !made || isChild || refused || !placeIDRE.MatchString(m.ID) {
+		return "", false
 	}
-	r.peersFileMu.Lock()
-	defer r.peersFileMu.Unlock()
-	rec := keptPeers{}
-	reg := r.peerReg
-	reg.mu.Lock()
+	return r.peersPath(m.ID), true
+}
+
+// recordState is what a session holds of its children's record, read under the
+// session's own lock before the registry's is taken (the two are never held in the other
+// order).
+type recordState struct {
+	b        *book
+	keptKids []keptKid
+	keptNext int
+}
+
+func (s *session) recordState() recordState {
+	s.mu.Lock()
+	b, kids := s.peers, slices.Clone(s.keptKids)
+	s.mu.Unlock()
+	return recordState{b: b, keptKids: kids, keptNext: s.keptNext()}
+}
+
+// snapshot is the record of the parent session's live children; the caller holds
+// reg.mu. When with is not nil its hash in the record is hash (and it has one): what a
+// reissue is about to make true.
+func (r *Server) snapshot(st recordState, with *child, hash [sha256.Size]byte) keptPeers {
+	b := st.b
+	rec := keptPeers{Version: keptPeersVersion}
 	if b != nil {
 		rec.Next = b.next
 		for _, h := range b.order {
@@ -89,51 +119,113 @@ func (r *Server) persistPeers(p *session) {
 			if c == nil || c.state == peerGone || c.state == peerBrought || c.id == "" {
 				continue
 			}
-			e := keptPeer{Handle: c.handle, Hash: hex.EncodeToString(c.hash[:]), ID: c.id, State: c.state, Opened: c.opened, DerivedAt: c.derivedAt}
+			hs, has := c.hash, c.hasSecret
+			if c == with {
+				hs, has = hash, true
+			}
+			e := keptPeer{Handle: c.handle, ID: c.id, State: c.state, Opened: c.opened, DerivedAt: c.derivedAt}
+			if has {
+				e.Hash = hex.EncodeToString(hs[:])
+			}
 			if c.state == peerOffered && !c.opened {
 				e.Made, _ = json.Marshal(c.made)
 			}
 			rec.Peers = append(rec.Peers, e)
 		}
 	}
-	reg.mu.Unlock()
 	// A child the record names and this process could not open stays named.
-	for _, k := range keptKids {
+	for _, k := range st.keptKids {
 		rec.Peers = append(rec.Peers, k.e)
 	}
-	rec.Next = max(rec.Next, p.keptNext())
-	path := r.peersPath(m.ID)
+	rec.Next = max(rec.Next, st.keptNext)
+	return rec
+}
+
+// writeKept writes the record atomically (a temporary file, then a rename), mode 0600; a
+// record with no children removes the file.
+func writeKept(path string, rec keptPeers) error {
 	if len(rec.Peers) == 0 {
-		_ = os.Remove(path)
-		return
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
-	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
-		return
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
 	}
 	data, err := json.Marshal(rec)
 	if err != nil {
-		return
+		return err
 	}
 	tmp := path + ".tmp"
-	if os.WriteFile(tmp, data, 0o600) != nil {
-		return
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
 	}
-	if os.Rename(tmp, path) != nil {
+	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
+		return err
 	}
+	return nil
 }
 
-// loadPeers reads what an earlier process recorded of the place's children.
-func (r *Server) loadPeers(id string) keptPeers {
+// persistPeers writes the parent session's live children, when the session holds a
+// persistent place and the box has a state directory; with none to write it removes the
+// file. A throwaway parent writes nothing. The latest state wins: the snapshot is taken
+// under the file's lock. A failed write is not reported: the next change writes again
+// (reissue, which must not change memory unless the file says so, writes by itself).
+func (r *Server) persistPeers(p *session) {
+	path, ok := r.keptTarget(p)
+	if !ok {
+		return
+	}
+	r.peersFileMu.Lock()
+	defer r.peersFileMu.Unlock()
+	reg := r.peerReg
+	st := p.recordState()
+	reg.mu.Lock()
+	rec := r.snapshot(st, nil, [sha256.Size]byte{})
+	reg.mu.Unlock()
+	_ = writeKept(path, rec)
+}
+
+// loadPeers reads what an earlier process recorded of the place's children. The second
+// result is false for a record of a version this server does not know: it is not read, and
+// the caller leaves every place and the file as they are.
+//
+// A record of the old format (no version) has its hashes dropped: they were of secrets the
+// box gave out, and such a secret must not open a place any more, so the child is loaded
+// with no hash, invisible to the bearer lookup, and opens only after reissue. So are both
+// children of two that share a hash (a hash is one place's credential or nobody's).
+func (r *Server) loadPeers(id string) (keptPeers, bool) {
 	var rec keptPeers
 	if r.o.StateDir == "" || !placeIDRE.MatchString(id) {
-		return rec
+		return rec, true
 	}
 	b, err := os.ReadFile(r.peersPath(id))
 	if err != nil || json.Unmarshal(b, &rec) != nil {
-		return keptPeers{}
+		return keptPeers{}, true
 	}
-	return rec
+	if rec.Version > keptPeersVersion {
+		return keptPeers{}, false
+	}
+	if rec.Version < keptPeersVersion {
+		for i := range rec.Peers {
+			rec.Peers[i].Hash = ""
+		}
+	}
+	seen := map[string]int{}
+	for _, e := range rec.Peers {
+		if e.Hash != "" {
+			seen[e.Hash]++
+		}
+	}
+	for i, e := range rec.Peers {
+		if seen[e.Hash] > 1 {
+			rec.Peers[i].Hash = ""
+		}
+	}
+	rec.Version = keptPeersVersion
+	return rec, true
 }
 
 // forgetPeers removes the file when the parent place has ended.
@@ -168,18 +260,22 @@ func (r *Server) peerHas(id string) bool {
 // maker and listed as kept (keepChild).
 func (s *session) restoreChild(ctx context.Context, pm peerMaker, e keptPeer, d workspace.DerivedChild, next int) bool {
 	var hash [sha256.Size]byte
-	raw, err := hex.DecodeString(e.Hash)
-	if err != nil || len(raw) != sha256.Size {
-		return false
+	// No hash is a child that opens only after reissue (see loadPeers).
+	hashed := e.Hash != ""
+	if hashed {
+		raw, err := hex.DecodeString(e.Hash)
+		if err != nil || len(raw) != sha256.Size {
+			return false
+		}
+		copy(hash[:], raw)
 	}
-	copy(hash[:], raw)
 	state, hasSecret := "", false
 	var made workspace.Made
 	switch d.State {
 	case workspace.StateHeld:
 		state = peerHeld
 	case workspace.StateResting, workspace.StateWorking:
-		state, hasSecret = peerResting, true
+		state, hasSecret = peerResting, hashed
 		if e.State == peerOffered && !e.Opened {
 			if len(e.Made) == 0 || json.Unmarshal(e.Made, &made) != nil || made.ID != e.ID {
 				return false
@@ -283,8 +379,14 @@ func (s *session) insertChild(c *child, next int) bool {
 	b.order = append(b.order, c.handle)
 	b.next = max(b.next, n, next)
 	reg.all[c] = struct{}{}
+	// One restored hash must not take another child's place in the lookup: a hash some
+	// other child holds already is nobody's, and this child needs reissue.
 	if c.hasSecret {
-		reg.secrets[c.hash] = c
+		if _, taken := reg.secrets[c.hash]; taken {
+			c.hasSecret = false
+		} else {
+			reg.secrets[c.hash] = c
+		}
 	}
 	if c.state == peerGone {
 		b.ended = append(b.ended, c.handle)

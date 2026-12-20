@@ -69,7 +69,7 @@ func (s *session) lifecycle() toolset.Builder {
 			Tools: []agenttool.Tool{
 				s.makeTool(), s.returnTool(), s.abandonTool(),
 				s.statusTool(), s.discardsTool(), s.sweepTool(),
-				s.deriveTool(), s.dropTool(),
+				s.deriveTool(), s.reissueTool(), s.dropTool(),
 			},
 			ReadOnly: []string{toolStatus, toolDiscards},
 		}, nil
