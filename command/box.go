@@ -171,6 +171,10 @@ type boxConfig struct {
 	// PeersMax is how many derived places a parent's session holds at once (offered,
 	// working or resting); zero is 4.
 	PeersMax int `json:"peers_max,omitempty"`
+	// PlaceArgument adds an optional "place" argument to every relayed tool of a parent's
+	// session, a handle from derive: for a host whose sub-agents share the parent's one
+	// connection. Experimental; false (the default) leaves every schema as it was.
+	PlaceArgument bool `json:"place_argument,omitempty"`
 	// LanguageServers are the ecosystems whose language servers a session may
 	// start in its place, as language.Resolve takes them (names, or "all"); none
 	// offers no language tools. The file is the server's own, which the model
@@ -423,6 +427,7 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		MaxReadBytes:    maxRead,
 		Language:        box.Language{Servers: cfg.LanguageServers, Max: cfg.LanguageServersMax},
 		Peers:           box.Peers{Max: cfg.PeersMax},
+		PlaceArgument:   cfg.PlaceArgument,
 		EcosystemChecks: box.EcosystemChecks{Enabled: cfg.EcosystemChecks.enabled()},
 		StateDir:        cfg.StateDir,
 		PlaceExists:     placeDirExists(cfg.StateDir),

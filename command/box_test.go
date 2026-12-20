@@ -613,3 +613,26 @@ func TestBoxConfigEcosystemChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestBoxConfigPlaceArgument(t *testing.T) {
+	cfg, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","place_argument":true}`))
+	if err != nil || !cfg.PlaceArgument {
+		t.Fatalf("%+v, %v", cfg, err)
+	}
+	if o := (Options{}).boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); !o.PlaceArgument {
+		t.Error("the option did not reach the box")
+	}
+	// Off by default.
+	plain, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i"}`))
+	if err != nil || plain.PlaceArgument {
+		t.Fatalf("%+v, %v", plain, err)
+	}
+	if o := (Options{}).boxOptions(plain, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); o.PlaceArgument {
+		t.Error("the option is on by default")
+	}
+	for _, bad := range []string{`"yes"`, `1`, `null1`} {
+		if _, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","place_argument":`+bad+`}`)); err == nil {
+			t.Errorf("place_argument %s was accepted", bad)
+		}
+	}
+}
