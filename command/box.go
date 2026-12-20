@@ -396,7 +396,7 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 			services.Read = cfg.Services.Reader(f.dir)
 		}
 		if cfg.ProjectFile != projectFileOff {
-			services.Project = projectServices(f.dir)
+			services.Project = cfg.Services.ProjectReader(f.dir)
 		}
 	}
 	return box.Options{

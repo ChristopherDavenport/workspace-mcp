@@ -147,3 +147,29 @@ func TestProjectServicesRefuseAGitElementALinkedDirectoryAndAFIFO(t *testing.T) 
 		t.Errorf("a FIFO compose file: %v", err)
 	}
 }
+
+func TestServicesConfigProjectReaderAsAnEmbeddingProgramUsesIt(t *testing.T) {
+	cfg := &ServicesConfig{Images: []string{"busybox:*"}}
+	read := cfg.ProjectReader
+	// The root file names a compose file: its services are read.
+	dir := writeProject(t, map[string]string{
+		"workspace.md": "---\nservices:\n  file: compose.yaml\n---\n",
+		"compose.yaml": projectCompose,
+	})
+	ps, err := read(dir)(context.Background())
+	if err != nil || ps.File != "compose.yaml" || len(ps.Services) != 1 || ps.Services[0].Name != "web" || ps.Hash == "" {
+		t.Errorf("a root file naming a compose file: %+v %v", ps, err)
+	}
+	// No root file: no services, no error.
+	if ps, err := read(t.TempDir())(context.Background()); err != nil || len(ps.Services) != 0 || ps.File != "" {
+		t.Errorf("no root file: %+v %v", ps, err)
+	}
+	// A path through .git is refused, without quoting it.
+	dir = writeProject(t, map[string]string{
+		"workspace.md":  "---\nservices:\n  file: a/.git/c.yaml\n---\n",
+		"a/.git/c.yaml": projectCompose,
+	})
+	if ps, err := read(dir)(context.Background()); err == nil || len(ps.Services) != 0 || !strings.Contains(err.Error(), ".git") || strings.Contains(err.Error(), "c.yaml") {
+		t.Errorf("a .git path: %+v %v", ps, err)
+	}
+}

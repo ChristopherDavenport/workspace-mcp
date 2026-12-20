@@ -93,6 +93,18 @@ func (s *ServicesConfig) Options() checkout.ServiceOptions {
 	}
 }
 
+// ProjectReader is the box's ProjectServiceReader (the value for box.Services.Project) over
+// dir, the person's directory. It reads the root workspace.md from disk as it is now,
+// uncommitted edits included, and the compose file that names (services.file), the same
+// way: each must be a regular file within its bound, no link is followed at any step of
+// either path, and a path with a .git element is refused (the error names the key, not the
+// value). A directory with no root workspace.md gives no services and no error. The images
+// stay the program's own list (Caps); the reader only supplies the person's file. A program
+// that builds box.Options itself sets box.Services.Project to this, as the box command does.
+func (s *ServicesConfig) ProjectReader(dir string) box.ProjectServiceReader {
+	return projectServices(dir)
+}
+
 // Reader is the box's ServiceReader for the file, over dir, the box's location.
 func (s *ServicesConfig) Reader(dir string) box.ServiceReader {
 	file := s.File

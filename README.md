@@ -703,7 +703,7 @@ in agentworkspace's `docs/proposals/behaviours.md`.
   and before the notes, under a line that says the project wrote it, each line prefixed `  | ` so it cannot
   pass for the statement's own. Not in force or found again, the same text is shown.
 - **Switch.** The box config `project_file` is `"on"` (the default) or `"off"` (nothing is read: no checks,
-  no services file, no project text); `box.Options.ProjectFileOff` is the same for a Go program.
+  no services file, no project text); `box.Options.ProjectFileOff` is the same for a Go program, and `(*command.ServicesConfig).ProjectReader(dir)` gives it the reader for `box.Services.Project` that reads the root `workspace.md` and the compose file it names from `dir`, never through a link or a `.git` directory.
 - **In place.** `serve --project-file=on` (off by default: a served directory has no one to ask, so the
   setting is the consent) reads the served directory's files at start. Their checks run in place, are
   never definitive, claim `check:project:<first 16 hex of the file's hash>` beside `check:run:<name>`, and

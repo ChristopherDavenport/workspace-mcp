@@ -7,6 +7,7 @@ versions may break the API.
 
 ## Unreleased
 
+- Added: `command.ServicesConfig.ProjectReader(dir)`, the reader for `box.Services.Project` that the box command uses, for a program that builds `box.Options` itself.
 - Added: a project's own file, `workspace.md` (agentecosystem's `project` and `workspacemd`). A box reads the root file and those lower in the tree from the place's pin at `make`: its checks are added after the configured and shipped ones (the person's configuration wins by name, a project may not take a shipped name), a check that restores nothing reports `definitive: false`, a command the image lacks is named, and the body is the statement's `project_text` member (agentworkspace's `Place.ProjectText`), rendered by `place.Render` as `  | `-prefixed lines under a header that says the project wrote it. Not in force in mode `rw`, for resumed work or below the location; a place found again uses what was recorded at its first make. `check_status` entries have an `origin`.
 - Added: services from the root `workspace.md`: with `services.images` and no `services.file`, a clone make reads the person's `workspace.md` and the compose file it names from disk, not through a link, as the person left them (`box.Services.Project`); a change between that read and the place's copy is told in the statement.
 - Added: the box config `project_file` (`on`, the default, or `off`) and `box.Options.ProjectFileOff`; `services.file` is optional when `images` is given.
