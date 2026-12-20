@@ -94,29 +94,12 @@ func (l *lazy) route(ctx context.Context, c bind.Call) (tl *lazy, handle string,
 	if s == nil || s.isChild() {
 		return nil, "", c, false, nil
 	}
-	var m map[string]json.RawMessage
-	if json.Unmarshal(c.Args, &m) != nil || m == nil {
+	handle, args, has, err := splitPlaceArgs(c.Args)
+	if err != nil {
+		return nil, "", c, true, err
+	}
+	if !has {
 		return nil, "", c, false, nil
-	}
-	found := false
-	for k := range m {
-		switch {
-		case k == placeKey:
-			found = true
-		case strings.EqualFold(k, placeKey):
-			return nil, "", c, true, fmt.Errorf("argument %q is %q in another case; write it once, as %q", k, placeKey, placeKey)
-		}
-	}
-	if !found {
-		return nil, "", c, false, nil
-	}
-	if json.Unmarshal(m[placeKey], &handle) != nil || handle == "" {
-		return nil, "", c, true, errors.New("the argument place is a derived place's handle, as a string")
-	}
-	delete(m, placeKey)
-	args, merr := json.Marshal(m)
-	if merr != nil {
-		return nil, "", c, true, merr
 	}
 	out = c
 	out.Args = args
@@ -196,8 +179,10 @@ func (s *session) checkHandle(handle string) error {
 	reg.mu.Unlock()
 	switch {
 	case c == nil || state == peerGone:
+		s.dropEmbedded(handle)
 		return errNoPlaceHandle(handle)
 	case state == peerHeld || state == peerBrought:
+		s.dropEmbedded(handle)
 		return fmt.Errorf("the derived place %q is held or brought: its work is done and nothing acts in it", oneToken(handle))
 	}
 	if holder != nil {
@@ -328,4 +313,34 @@ func withPlaceKey(args json.RawMessage, handle string) json.RawMessage {
 		return args
 	}
 	return out
+}
+
+// splitPlaceArgs reads the place argument of a call's arguments: the handle, and the arguments
+// with it taken out. has is false when there is none. A key that is "place" in another case, a
+// value that is not a non-empty string, are errors.
+func splitPlaceArgs(raw json.RawMessage) (handle string, rest json.RawMessage, has bool, err error) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return "", raw, false, nil
+	}
+	for k := range m {
+		switch {
+		case k == placeKey:
+			has = true
+		case strings.EqualFold(k, placeKey):
+			return "", raw, true, fmt.Errorf("argument %q is %q in another case; write it once, as %q", k, placeKey, placeKey)
+		}
+	}
+	if !has {
+		return "", raw, false, nil
+	}
+	if json.Unmarshal(m[placeKey], &handle) != nil || handle == "" {
+		return "", raw, true, errors.New("the argument place is a derived place's handle, as a string")
+	}
+	delete(m, placeKey)
+	rest, merr := json.Marshal(m)
+	if merr != nil {
+		return "", raw, true, merr
+	}
+	return handle, rest, true, nil
 }

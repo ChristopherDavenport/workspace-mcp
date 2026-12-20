@@ -278,15 +278,23 @@ func (s *Server) offering() (*session, *offer.Server, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	first := []toolset.Builder{sess.lifecycle(), sess.fetchSet()}
+	// With the place argument on, the box's own tools that can act in a derived place take it
+	// (check, check_status, check_output, return), and the service tools say they cannot.
+	routeOn := func(b toolset.Builder, kind routeKind, only ...string) toolset.Builder {
+		if !s.o.PlaceArgument {
+			return b
+		}
+		return sess.routeSet(b, kind, only...)
+	}
+	first := []toolset.Builder{routeOn(sess.lifecycle(), kindReturn, toolReturn), sess.fetchSet()}
 	if s.checks != nil {
-		first = append(first, sess.checkSet())
+		first = append(first, routeOn(sess.checkSet(), kindEngine))
 	}
 	if _, ok := newPeerMaker(s.o.Maker); ok {
 		first = append(first, sess.peerSet())
 	}
 	if _, ok := s.serviceRunner(); ok {
-		first = append(first, sess.serviceSet())
+		first = append(first, routeOn(sess.serviceSet(), kindService))
 	}
 	sets := append(first, s.rel.builders(sess.l)...)
 	o := offer.ServeOptions{

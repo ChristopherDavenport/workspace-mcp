@@ -1293,6 +1293,14 @@ func (s *session) derivedList(ctx context.Context) (agenttool.Result, error) {
 	if views == nil {
 		views = []PeerView{}
 	}
+	// A place this session acts in through the place argument is marked: its work is going on here.
+	s.mu.Lock()
+	for i, v := range views {
+		if e := s.table[v.Handle]; e != nil && v.State == peerWorking {
+			views[i].State = peerWorking + " (open in this session)"
+		}
+	}
+	s.mu.Unlock()
 	return done(map[string]any{"derived": views}, nil)
 }
 
@@ -1373,6 +1381,9 @@ func (s *session) peerNotes() []workspace.Note {
 	nkept := len(s.keptKids)
 	s.mu.Unlock()
 	notes := s.peerNotesBase()
+	if s.srv.o.PlaceArgument && s.child == nil {
+		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: "tools that act in the place take an optional `place` naming a derived place's handle; without it they act here"})
+	}
 	if s.child == nil && nkept > 0 {
 		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("%d derived places the maker still holds could not be opened by this process: derived lists them as kept, and none was dropped", nkept)})
 	}

@@ -597,3 +597,169 @@ func slicesEq(a, b []string) bool {
 	}
 	return true
 }
+
+func goModule() map[string]string { return map[string]string{"go.mod": "module m\n"} }
+
+func TestTheBoxToolsThatCanActInAPlaceTakeThePlaceArgument(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		pk := newPlaceKitWith(t, on, goModule())
+		p := pk.session()
+		list, err := p.r.Tools(bounded(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		takes := map[string]bool{"check": true, "check_status": true, "check_output": true, "return": true}
+		seen := 0
+		for _, tl := range list {
+			b, _ := json.Marshal(tl)
+			has := strings.Contains(string(b), placeDescription)
+			relayed := false
+			for _, w := range pk.srv.rel.tools {
+				relayed = relayed || w.Name() == tl.Name()
+			}
+			switch {
+			case relayed:
+			case takes[tl.Name()]:
+				seen++
+				if has != on {
+					t.Errorf("on=%v: %s has the place argument: %v", on, tl.Name(), has)
+				}
+			case has:
+				t.Errorf("on=%v: %s takes the place argument", on, tl.Name())
+			}
+		}
+		if seen != len(takes) {
+			t.Errorf("on=%v: saw %d of the tools", on, seen)
+		}
+		if !on {
+			// A place key is refused naming it.
+			p.must("make", `{}`)
+			if text, isErr := refused(p, "check_status", `{"place":"p1"}`); !isErr || !strings.Contains(text, "place") {
+				t.Errorf("off: check_status with a place: %q, %v", text, isErr)
+			}
+		}
+	}
+}
+
+func TestChecksInADerivedPlaceThroughThePlaceArgument(t *testing.T) {
+	pk := newPlaceKitWith(t, true, goModule())
+	p := pk.parent()
+	d := pk.derive(p)
+	pc := pk.srv.o.Maker.(*peerCheck)
+	// The status of p1 lists the inherited checks, and opens the place.
+	var st struct {
+		Checks []struct {
+			Check string `json:"check"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal([]byte(p.must("check_status", `{"place":"p1"}`)), &st); err != nil || len(st.Checks) != 2 {
+		t.Fatalf("check_status in p1: %+v, %v", st, err)
+	}
+	if v := pk.views(p)["p1"]; v.State != "working (open in this session)" {
+		t.Errorf("derived: %+v", v)
+	}
+	// A run in p1 is a run of the maker over p1, counted in the parent's idle tracking while it runs.
+	p.tasks = true
+	if text := p.must("check", `{"name":"go-vet","place":"p1"}`); !strings.Contains(text, "passed") {
+		t.Errorf("check in p1: %s", text)
+	}
+	if pc.cm.planCount() != 1 {
+		t.Fatalf("plans run: %d", pc.cm.planCount())
+	}
+	// check_output finds the run where it was made, and not in the parent's own engine.
+	if text, isErr := p.do("check_output", `{"run":1,"step":"run","command":0,"place":"p1"}`); isErr || !strings.Contains(text, "run 0 ok") {
+		t.Errorf("check_output in p1: %q, %v", text, isErr)
+	}
+	if text, _ := p.do("check_output", `{"run":1,"step":"run","command":0}`); strings.Contains(text, "run 0 ok") {
+		t.Errorf("check_output found p1's run in the parent: %q", text)
+	}
+	// The claim names the place by handle and never by id.
+	f, err := p.r.Facts(bounded(t), call("check", `{"name":"go-vet","place":"p1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, c := range f.Calls {
+		texts = append(texts, c.Text)
+	}
+	if !slicesHas(texts, "place:p1") {
+		t.Errorf("claim: %v", texts)
+	}
+	for _, id := range pk.m.ids() {
+		for _, x := range texts {
+			if strings.Contains(x, id) {
+				t.Errorf("claim names a place id: %v", texts)
+			}
+		}
+	}
+	_ = d
+}
+
+func TestReturnWithAPlaceHandsThePlacesWorkOver(t *testing.T) {
+	pk := newPlaceKitWith(t, true, goModule())
+	p := pk.parent()
+	d := pk.derive(p)
+	p.must("write", `{"path":"c.txt","content":"x","place":"p1"}`)
+	text := p.must("return", `{"place":"p1"}`)
+	for _, id := range pk.m.ids() {
+		if strings.Contains(text, id) {
+			t.Errorf("the return names a place id: %s", text)
+		}
+	}
+	eventually(t, "the place to be held", func() bool { return pk.views(p)["p1"].State == "held" })
+	if text, isErr := refused(p, "ls", `{"place":"p1"}`); !isErr || !strings.Contains(text, "held or brought") {
+		t.Errorf("a call in a held place: %q, %v", text, isErr)
+	}
+	if text, isErr := p.do("bring", `{"handle":"p1"}`); isErr {
+		t.Errorf("bring: %q", text)
+	}
+	if v := pk.views(p)["p1"]; v.State != "brought" {
+		t.Errorf("after bring: %+v", v)
+	}
+	// The parent's own return is not the child's.
+	_ = d
+}
+
+func TestTheOtherBoxToolsRefuseAPlaceKeyAndTheServiceToolsSayWhy(t *testing.T) {
+	pk := newPlaceKitWith(t, true, goModule())
+	p := pk.parent()
+	pk.derive(p)
+	for _, tool := range []string{"abandon", "status", "discards", "derived"} {
+		if text, isErr := refused(p, tool, `{"place":"p1"}`); !isErr || !strings.Contains(text, `"place"`) {
+			t.Errorf("%s with a place: %q, %v", tool, text, isErr)
+		}
+	}
+	if text, isErr := refused(p, "check", `{"name":"go-vet","Place":"p1"}`); !isErr || !strings.Contains(text, `"Place"`) {
+		t.Errorf("check with a Place key: %q, %v", text, isErr)
+	}
+	s := pk.sess()
+	svc := s.routed(s.servicesTool(), kindService)
+	_, err := svc.Execute(bounded(t), agenttool.Call{Args: json.RawMessage(`{"place":"p1"}`)})
+	if err == nil || !strings.Contains(err.Error(), `"place"`) || !strings.Contains(err.Error(), "the service tools act on this session's own place") {
+		t.Errorf("a service tool with a place: %v", err)
+	}
+}
+
+func TestTheStatementSaysTheToolsTakeAPlaceOnlyWhenTheOptionIsOn(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		pk := newPlaceKit(t, on)
+		p := pk.parent()
+		got := strings.Contains(statementText(t, p.cli), "take an optional `place` naming a derived place's handle; without it they act here")
+		if got != on {
+			t.Errorf("on=%v: the statement has the note: %v", on, got)
+		}
+	}
+}
+
+// refused is the text with which a call is refused at its claim or its run, and whether it was.
+func refused(p *psession, tool, args string) (string, bool) {
+	p.t.Helper()
+	if _, err := p.r.Facts(bounded(p.t), call(tool, args)); err != nil {
+		return err.Error(), true
+	}
+	res, err := p.r.Call(bounded(p.t), call(tool, args))
+	if err != nil {
+		return err.Error(), true
+	}
+	return tools.Text(res), false
+}
