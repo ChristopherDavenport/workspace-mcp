@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ChristopherDavenport/agenttool"
 
@@ -92,25 +93,27 @@ func withPlaceSubject(f agenttool.Facts, handle string, args json.RawMessage) ag
 // session's own place: no place argument, the option off, or a child's session (which
 // refuses the argument as an unknown field, as it always did). With routed true, err is the
 // refusal, or tl is the routed session's executor and c the call with the argument taken out.
-func (l *lazy) route(ctx context.Context, c bind.Call) (tl *lazy, handle string, out bind.Call, routed bool, err error) {
+//
+// done must be called once the routed call is over: until then the embedded session is in use.
+func (l *lazy) route(ctx context.Context, c bind.Call) (tl *lazy, handle string, out bind.Call, routed bool, done func(), err error) {
 	s := l.router
 	if s == nil || s.isChild() {
-		return nil, "", c, false, nil
+		return nil, "", c, false, func() {}, nil
 	}
 	handle, args, has, err := splitPlaceArgs(c.Args)
 	if err != nil {
-		return nil, "", c, true, err
+		return nil, "", c, true, func() {}, err
 	}
 	if !has {
-		return nil, "", c, false, nil
+		return nil, "", c, false, func() {}, nil
 	}
 	out = c
 	out.Args = args
-	es, err := s.embedFor(ctx, handle)
+	es, done, err := s.embedFor(ctx, handle)
 	if err != nil {
-		return nil, handle, c, true, s.cleanErr(err)
+		return nil, handle, c, true, func() {}, s.cleanErr(err)
 	}
-	return es.l, handle, out, true, nil
+	return es.l, handle, out, true, done, nil
 }
 
 // resumeAcross finds a task again where it was started: this session's own place first,
@@ -134,6 +137,11 @@ type embedded struct {
 	ready chan struct{}
 	sess  *session
 	err   error
+	// inflight is the calls using the session now, last when the latest one began or ended, and
+	// ending is closed once an idle release has finished: all under the parent's mu.
+	inflight int
+	last     time.Time
+	ending   chan struct{}
 }
 
 // isChild says whether this session was opened for a derived place.
@@ -209,41 +217,132 @@ func (s *session) handleState(handle string) (err error, drop bool) {
 	return nil, false
 }
 
-// embedFor is the embedded session of the handle, opened on first use. Two first calls
-// open it once.
-func (s *session) embedFor(ctx context.Context, handle string) (*session, error) {
-	if err := s.checkHandle(handle); err != nil {
-		return nil, err
+// embedFor is the embedded session of the handle, opened on first use (which is when a routed
+// call's claim is computed: the claim comes from the place's own program, so it cannot be
+// computed without the place). Two first calls open it once. done ends this use of it: a session
+// with no use, no task and no process for Options.EmbeddedIdle is released (sweepEmbedded).
+func (s *session) embedFor(ctx context.Context, handle string) (*session, func(), error) {
+	for {
+		if err := s.checkHandle(handle); err != nil {
+			return nil, nil, err
+		}
+		s.mu.Lock()
+		if s.closing {
+			s.mu.Unlock()
+			return nil, nil, errEnding
+		}
+		e := s.table[handle]
+		if e != nil && e.ending != nil {
+			// An idle release is in progress: the place is let go first, then opened again.
+			ending := e.ending
+			s.mu.Unlock()
+			select {
+			case <-ending:
+				continue
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+		}
+		if e != nil {
+			e.inflight++
+			s.mu.Unlock()
+			select {
+			case <-e.ready:
+			case <-ctx.Done():
+				s.useEnded(e)
+				return nil, nil, ctx.Err()
+			}
+			if e.err != nil {
+				s.useEnded(e)
+				return nil, nil, e.err
+			}
+			return e.sess, func() { s.useEnded(e) }, nil
+		}
+		if s.table == nil {
+			s.table = map[string]*embedded{}
+		}
+		e = &embedded{ready: make(chan struct{}), inflight: 1, last: s.srv.clock()}
+		s.table[handle] = e
+		s.mu.Unlock()
+		s.srv.watchEmbedded(s)
+		es, err := s.openEmbedded(ctx, handle)
+		s.mu.Lock()
+		e.sess, e.err = es, err
+		if err != nil {
+			e.inflight--
+			if s.table[handle] == e {
+				delete(s.table, handle)
+			}
+		}
+		s.mu.Unlock()
+		close(e.ready)
+		if err != nil {
+			return nil, nil, err
+		}
+		return es, func() { s.useEnded(e) }, nil
 	}
+}
+
+// useEnded is the end of one use of an embedded session.
+func (s *session) useEnded(e *embedded) {
 	s.mu.Lock()
-	if s.closing {
-		s.mu.Unlock()
-		return nil, errEnding
-	}
-	if e := s.table[handle]; e != nil {
-		s.mu.Unlock()
+	e.inflight--
+	e.last = s.srv.clock()
+	s.mu.Unlock()
+}
+
+// sweepEmbedded releases the embedded sessions that have been idle for the server's bound: no
+// call in use, and no task or process in the place (the notion of activity an HTTP session's idle
+// tracking has). A released session ends as a peer's connection ends: its place rests, its
+// secret opens it again, and the table's entry goes; the next routed call opens it again.
+func (s *session) sweepEmbedded() {
+	now := s.srv.clock()
+	idle := s.srv.embeddedIdle()
+	s.mu.Lock()
+	var due []string
+	for h, e := range s.table {
 		select {
 		case <-e.ready:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		default:
+			continue
 		}
-		return e.sess, e.err
-	}
-	if s.table == nil {
-		s.table = map[string]*embedded{}
-	}
-	e := &embedded{ready: make(chan struct{})}
-	s.table[handle] = e
-	s.mu.Unlock()
-	es, err := s.openEmbedded(ctx, handle)
-	s.mu.Lock()
-	e.sess, e.err = es, err
-	if err != nil && s.table[handle] == e {
-		delete(s.table, handle)
+		if e.sess == nil || e.ending != nil || e.inflight > 0 || now.Sub(e.last) < idle {
+			continue
+		}
+		due = append(due, h)
 	}
 	s.mu.Unlock()
-	close(e.ready)
-	return es, err
+	for _, h := range due {
+		s.mu.Lock()
+		e := s.table[h]
+		if e == nil || e.sess == nil || e.ending != nil || e.inflight > 0 || now.Sub(e.last) < idle || s.table == nil {
+			s.mu.Unlock()
+			continue
+		}
+		es := e.sess
+		s.mu.Unlock()
+		// A task or process counts as work, apart from the parent's lock: it may take its own.
+		if es.active() > 0 {
+			s.mu.Lock()
+			e.last = now
+			s.mu.Unlock()
+			continue
+		}
+		s.mu.Lock()
+		if s.table[h] != e || e.ending != nil || e.inflight > 0 {
+			s.mu.Unlock()
+			continue
+		}
+		e.ending = make(chan struct{})
+		s.mu.Unlock()
+		s.srv.record(es.end())
+		s.mu.Lock()
+		if s.table[h] == e {
+			delete(s.table, h)
+		}
+		s.mu.Unlock()
+		close(e.ending)
+	}
 }
 
 // openEmbedded makes the session and opens the child in it, by handle.
@@ -315,6 +414,7 @@ func (s *session) dropAllEmbedded() {
 // endEmbedded ends every embedded session as a peer's connection ends: each place rests.
 // The table is closed first, so no call opens another.
 func (s *session) endEmbedded() {
+	s.srv.unwatchEmbedded(s)
 	s.mu.Lock()
 	t := s.table
 	s.table = nil

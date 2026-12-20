@@ -136,7 +136,8 @@ func (l *lazy) Tools(context.Context) ([]bind.Tool, error) {
 
 // Facts is the place's claim for the call, or errNoPlace.
 func (l *lazy) Facts(ctx context.Context, c bind.Call) (agenttool.Facts, error) {
-	if tl, h, c2, routed, err := l.route(ctx, c); routed {
+	if tl, h, c2, routed, done, err := l.route(ctx, c); routed {
+		defer done()
 		if err != nil {
 			return agenttool.Facts{}, err
 		}
@@ -165,7 +166,8 @@ func (l *lazy) Facts(ctx context.Context, c bind.Call) (agenttool.Facts, error) 
 
 // Replay is the place's replay claim for the call, or ReplayUnknown.
 func (l *lazy) Replay(ctx context.Context, c bind.Call) agenttool.Replay {
-	if tl, _, c2, routed, err := l.route(ctx, c); routed {
+	if tl, _, c2, routed, done, err := l.route(ctx, c); routed {
+		defer done()
 		if err != nil {
 			return agenttool.ReplayUnknown
 		}
@@ -180,7 +182,8 @@ func (l *lazy) Replay(ctx context.Context, c bind.Call) agenttool.Replay {
 
 // Call runs the call in the place, or fails with errNoPlace.
 func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) {
-	if tl, _, c2, routed, err := l.route(ctx, c); routed {
+	if tl, _, c2, routed, done, err := l.route(ctx, c); routed {
+		defer done()
 		if err != nil {
 			return failed(err, nil)
 		}

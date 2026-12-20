@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ChristopherDavenport/agentecosystem/checks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -175,6 +176,10 @@ type boxConfig struct {
 	// session, a handle from derive: for a host whose sub-agents share the parent's one
 	// connection. Experimental; false (the default) leaves every schema as it was.
 	PlaceArgument bool `json:"place_argument,omitempty"`
+	// PlaceIdleSeconds is how long a place a routed call opened may have no call, task or
+	// process before the box lets it go (its place rests; the next call opens it again).
+	// Absent is 300; when given it must be above zero.
+	PlaceIdleSeconds *int `json:"place_idle_seconds,omitempty"`
 	// LanguageServers are the ecosystems whose language servers a session may
 	// start in its place, as language.Resolve takes them (names, or "all"); none
 	// offers no language tools. The file is the server's own, which the model
@@ -260,6 +265,9 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	}
 	if err := cfg.EcosystemChecks.check(); err != nil {
 		return boxConfig{}, err
+	}
+	if cfg.PlaceIdleSeconds != nil && *cfg.PlaceIdleSeconds <= 0 {
+		return boxConfig{}, fmt.Errorf("place_idle_seconds %d is not above zero", *cfg.PlaceIdleSeconds)
 	}
 	if cfg.PeersMax < 0 {
 		return boxConfig{}, fmt.Errorf("peers_max %d is negative", cfg.PeersMax)
@@ -428,6 +436,7 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		Language:        box.Language{Servers: cfg.LanguageServers, Max: cfg.LanguageServersMax},
 		Peers:           box.Peers{Max: cfg.PeersMax},
 		PlaceArgument:   cfg.PlaceArgument,
+		EmbeddedIdle:    placeIdle(cfg.PlaceIdleSeconds),
 		EcosystemChecks: box.EcosystemChecks{Enabled: cfg.EcosystemChecks.enabled()},
 		StateDir:        cfg.StateDir,
 		PlaceExists:     placeDirExists(cfg.StateDir),
@@ -669,4 +678,12 @@ func placeDirExists(state string) func(string) bool {
 		_, err := os.Stat(filepath.Join(state, id))
 		return err == nil || !errors.Is(err, fs.ErrNotExist)
 	}
+}
+
+// placeIdle is place_idle_seconds as a duration; zero (absent) is the box's default.
+func placeIdle(sec *int) time.Duration {
+	if sec == nil {
+		return 0
+	}
+	return time.Duration(*sec) * time.Second
 }

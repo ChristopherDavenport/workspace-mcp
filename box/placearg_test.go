@@ -101,7 +101,13 @@ func newPlaceKitWith(t *testing.T, on bool, files map[string]string, edits ...fu
 			pk.dials[id]++
 			dir, ws := localDir(t)
 			if old, ok := pk.dirs[id]; ok {
-				dir = old
+				// A place that is opened again is the same directory.
+				nws, err := workspace.NewLocal(old, tools.DefaultEnv(nil))
+				if err != nil {
+					return nil, err
+				}
+				t.Cleanup(func() { nws.Close() })
+				dir, ws = old, nws
 			} else {
 				pk.dirs[id] = dir
 			}
@@ -1058,4 +1064,92 @@ func (s *session) routedTools(t *testing.T) []agenttool.Tool {
 		out = append(out, got.Tools...)
 	}
 	return out
+}
+
+func TestAnIdleEmbeddedSessionRestsItsPlaceAndTheNextCallOpensItAgain(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	pk.srv.now = pk.clock.now
+	s := pk.sess()
+	d := pk.deriveIn(s)
+	if _, err := pk.call(s, "write", `{"path":"a.txt","content":"x","place":"p1"}`); err != nil {
+		t.Fatal(err)
+	}
+	// Not idle long enough: nothing is released.
+	pk.clock.advance(4 * time.Minute)
+	pk.srv.sweepEmbedded()
+	if len(pk.m.rested) != 0 || len(s.embeddedSessions()) != 1 {
+		t.Fatalf("released early: rested %v", pk.m.rested)
+	}
+	pk.clock.advance(2 * time.Minute)
+	pk.srv.sweepEmbedded()
+	if len(pk.m.rested) != 1 || len(s.embeddedSessions()) != 0 {
+		t.Fatalf("not released: rested %v, open %d", pk.m.rested, len(s.embeddedSessions()))
+	}
+	s.mu.Lock()
+	n := len(s.table)
+	s.mu.Unlock()
+	if n != 0 {
+		t.Errorf("the table holds %d entries", n)
+	}
+	// Its secret opens it from another session, which then ends.
+	other := pk.open(d.Secret)
+	if b, err := os.ReadFile(filepath.Join(pk.childDir(t), "a.txt")); err != nil || string(b) != "x" {
+		t.Errorf("the work: %q, %v", b, err)
+	}
+	_ = other.r.Close()
+	eventually(t, "the second session to rest the place", func() bool {
+		pk.m.pmu.Lock()
+		defer pk.m.pmu.Unlock()
+		return len(pk.m.rested) == 2
+	})
+	// The next routed call reopens it.
+	if text, err := pk.call(s, "read", `{"path":"a.txt","place":"p1"}`); err != nil || !strings.Contains(text, "x") {
+		t.Errorf("the call after the release: %q, %v", text, err)
+	}
+	if len(s.embeddedSessions()) != 1 {
+		t.Error("the place was not opened again")
+	}
+}
+
+func TestAnEmbeddedSessionWithATaskOrACallInFlightIsNotReleased(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	pk.srv.now = pk.clock.now
+	s := pk.sess()
+	pk.deriveIn(s)
+	if _, err := pk.call(s, "ls", `{"place":"p1"}`); err != nil {
+		t.Fatal(err)
+	}
+	es := s.embeddedSessions()[0]
+	release := es.hold()
+	pk.clock.advance(time.Hour)
+	pk.srv.sweepEmbedded()
+	if len(s.embeddedSessions()) != 1 || len(pk.m.rested) != 0 {
+		t.Fatal("a place with a task running was released")
+	}
+	release()
+	// The task's time does not count as idle: a full bound must pass after it.
+	pk.clock.advance(time.Minute)
+	pk.srv.sweepEmbedded()
+	if len(s.embeddedSessions()) != 1 {
+		t.Error("released a minute after a task ended")
+	}
+	pk.clock.advance(5 * time.Minute)
+	pk.srv.sweepEmbedded()
+	if len(s.embeddedSessions()) != 0 {
+		t.Error("an idle place was not released")
+	}
+	// A call in use holds it.
+	if _, err := pk.call(s, "ls", `{"place":"p1"}`); err != nil {
+		t.Fatal(err)
+	}
+	_, done, err := s.embedFor(bounded(t), "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk.clock.advance(time.Hour)
+	pk.srv.sweepEmbedded()
+	if len(s.embeddedSessions()) != 1 {
+		t.Error("a place in use was released")
+	}
+	done()
 }

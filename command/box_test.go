@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
@@ -633,6 +634,28 @@ func TestBoxConfigPlaceArgument(t *testing.T) {
 	for _, bad := range []string{`"yes"`, `1`, `null1`} {
 		if _, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","place_argument":`+bad+`}`)); err == nil {
 			t.Errorf("place_argument %s was accepted", bad)
+		}
+	}
+}
+
+func TestPlaceIdleSecondsIsAboveZeroWhenGiven(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		ok   bool
+		want time.Duration
+	}{
+		{`{"image":"i"}`, true, 0},
+		{`{"image":"i","place_idle_seconds":90}`, true, 90 * time.Second},
+		{`{"image":"i","place_idle_seconds":0}`, false, 0},
+		{`{"image":"i","place_idle_seconds":-5}`, false, 0},
+	} {
+		cfg, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", tc.body))
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: %v", tc.body, err)
+			continue
+		}
+		if tc.ok && placeIdle(cfg.PlaceIdleSeconds) != tc.want {
+			t.Errorf("%s: %v", tc.body, placeIdle(cfg.PlaceIdleSeconds))
 		}
 	}
 }

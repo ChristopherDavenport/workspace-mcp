@@ -607,8 +607,21 @@ session of its own that holds it as a peer's connection would, and a call withou
   place. A task that was started with `place` is found again by trying this session's place and then each
   open place, so two places that use the same task id may be confused. Each open place is one more
   connection to a place's program, and counts for the parent's idle tracking (`--session-idle`) while a task
-  or process runs in it. The schemas of a peer's own connection list `place` when the option is on, and a
-  call that names it there is not routed (a peer's session acts in its own place only).
+  or process runs in it. A peer's own connection over `--listen` lists the plain schemas (the redeem
+  secret is read at initialize, before any tool list); over stdio `make {secret}` is decided after the list,
+  so such a connection lists `place` when the option is on. Either way a call that names `place` there is
+  not routed (a peer's session acts in its own place only), and a key spelt `Place` or `PLACE` is refused.
+- Computing a routed call's claim opens the place: the claim comes from the place's own program, so it
+  cannot be had without the place. Naming a handle in a call that is only claimed (a policy asking
+  first) therefore opens it too.
+- An open place is released when nothing uses it: no call in flight, and no task or process in it (the
+  same activity an HTTP session's idle tracking counts), for `place_idle_seconds` (default 300; when given
+  it must be above zero). It ends as a peer's connection ends: the place rests, its secret can be redeemed
+  by another connection, and the next routed call opens it again. One sweeper serves every parent, over
+  stdio as over `--listen`. A parent's `return` or `abandon` ends them at once.
+- A derived place has the parent's checks that were fixed from the person's tree at the parent's make (the
+  ecosystem-derived ones, and the project's own, which carry an origin saying where they come from);
+  a check added to the parent's engine later is the parent's alone.
 
 ### Services
 

@@ -137,10 +137,11 @@ func (s *session) routed(t agenttool.Tool, kind routeKind) agenttool.Tool {
 				f, _, err := agenttool.FactsOf(ctx, t, args)
 				return f, err
 			}
-			es, err := s.embedFor(ctx, h)
+			es, done, err := s.embedFor(ctx, h)
 			if err != nil {
 				return agenttool.Facts{}, s.cleanErr(err)
 			}
+			defer done()
 			tt, err := s.target(es, t, kind)
 			if err != nil {
 				return agenttool.Facts{}, s.cleanErr(err)
@@ -170,10 +171,11 @@ func (s *session) routed(t agenttool.Tool, kind routeKind) agenttool.Tool {
 		if !has {
 			return t.Execute(ctx, c)
 		}
-		es, err := s.embedFor(ctx, h)
+		es, done, err := s.embedFor(ctx, h)
 		if err != nil {
 			return failed(s.cleanErr(err), nil)
 		}
+		defer done()
 		tt, err := s.target(es, t, kind)
 		if err != nil {
 			return failed(s.cleanErr(err), nil)

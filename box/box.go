@@ -132,6 +132,12 @@ type Options struct {
 	// from the person's file, offered as the set workspace-mcp/service when the maker is a
 	// workspace.ServiceRunner. The zero value offers none.
 	Services Services
+	// EmbeddedIdle is how long an embedded session of the place argument (a derived place a
+	// routed call opened) may have no call, task or process before it is released: its place
+	// rests, so its secret can be redeemed, and the next routed call opens it again. Zero is
+	// five minutes. A routed call's claim opens the place, since the claim comes from the
+	// place's own program.
+	EmbeddedIdle time.Duration
 	// ReturnTimeout bounds the return of a session's place at the session's
 	// end. Zero is ten minutes.
 	ReturnTimeout time.Duration
@@ -189,6 +195,13 @@ type Server struct {
 	// whileOpening, set by a test, runs in an embedded open after the child is read and
 	// before it is opened, to change the child's state in that window.
 	whileOpening func(handle string)
+	// now is the clock of the embedded sessions' idle tracking; nil is time.Now. A test sets it.
+	now func() time.Time
+	// embedMu guards the parents whose sessions the sweeper looks at, and the sweeper's start.
+	embedMu      sync.Mutex
+	embedParents map[*session]struct{}
+	embedStop    chan struct{}
+	embedTick    time.Duration // the sweeper's interval; zero is a quarter of the bound
 
 	mu      sync.Mutex
 	connect *ConnectInfo // where the server listens, told by derive; nil when it does not
@@ -367,6 +380,12 @@ func (s *Server) serve(ss *sdk.ServerSession, sess *session, srv *offer.Server) 
 // returns the errors of those settlements, and so names each place left. A
 // client need not be closed first.
 func (s *Server) Close() error {
+	s.embedMu.Lock()
+	if s.embedStop != nil {
+		close(s.embedStop)
+		s.embedStop = nil
+	}
+	s.embedMu.Unlock()
 	s.mu.Lock()
 	s.closed = true
 	open := make([]*sdk.ServerSession, 0, len(s.served))
@@ -514,4 +533,77 @@ func dialCommand(_ context.Context, argv []string) (sdk.Transport, error) {
 		return nil, errors.New("box: no command line for the place's offering")
 	}
 	return &sdk.CommandTransport{Command: exec.Command(argv[0], argv[1:]...)}, nil
+}
+
+const defaultEmbeddedIdle = 5 * time.Minute
+
+// embeddedIdle is the bound of an embedded session's idle release.
+func (s *Server) embeddedIdle() time.Duration {
+	if s.o.EmbeddedIdle > 0 {
+		return s.o.EmbeddedIdle
+	}
+	return defaultEmbeddedIdle
+}
+
+// clock is the time of the idle tracking.
+func (s *Server) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// watchEmbedded puts a parent in the sweeper's list, and starts the one sweeper of the server
+// when there is none: it serves a stdio-only server as a listening one, and ends with Close.
+func (s *Server) watchEmbedded(p *session) {
+	s.embedMu.Lock()
+	defer s.embedMu.Unlock()
+	if s.embedParents == nil {
+		s.embedParents = map[*session]struct{}{}
+	}
+	s.embedParents[p] = struct{}{}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if s.embedStop != nil || closed {
+		return
+	}
+	stop := make(chan struct{})
+	s.embedStop = stop
+	tick := s.embedTick
+	if tick <= 0 {
+		tick = max(s.embeddedIdle()/4, time.Second)
+	}
+	go func() {
+		t := time.NewTicker(tick)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				s.sweepEmbedded()
+			}
+		}
+	}()
+}
+
+// unwatchEmbedded takes a parent out of the sweeper's list.
+func (s *Server) unwatchEmbedded(p *session) {
+	s.embedMu.Lock()
+	delete(s.embedParents, p)
+	s.embedMu.Unlock()
+}
+
+// sweepEmbedded releases the idle embedded sessions of every parent.
+func (s *Server) sweepEmbedded() {
+	s.embedMu.Lock()
+	ps := make([]*session, 0, len(s.embedParents))
+	for p := range s.embedParents {
+		ps = append(ps, p)
+	}
+	s.embedMu.Unlock()
+	for _, p := range ps {
+		p.sweepEmbedded()
+	}
 }
