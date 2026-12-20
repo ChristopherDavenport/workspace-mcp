@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.17 - 2026-12-20
 
 - Added: `connect.SSHOptions.EcosystemChecks` and `Checks` pass `--ecosystem-checks` (one comma list; names checked as `[a-z0-9-]+` or `all`, none starting with `-`) and `--checks` (a path on the remote, which serve reads there and refuses inside the served directory) to the remote's `serve`; a remote program whose `serve -h` lacks the flag is found before it runs, only when the field is set. `--project-file` and `--servers` are not passed.
 
