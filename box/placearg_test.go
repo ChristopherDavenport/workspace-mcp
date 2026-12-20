@@ -1227,3 +1227,91 @@ func TestARoutedTasksTextHasTheChildsPlaceIDTakenOutAlsoWhenResumed(t *testing.T
 	}
 	look("a resumed task", back)
 }
+
+// plainTask has none of the optional task interfaces; the types below add them.
+type plainTask struct{ idTask }
+type answerTaskFake struct {
+	idTask
+	got []string
+}
+
+func (a *answerTaskFake) Answer(_ context.Context, key string, _ agenttool.Answer) error {
+	a.got = append(a.got, key)
+	return nil
+}
+
+type outputTaskFake struct{ idTask }
+
+func (outputTaskFake) Output(context.Context, int64) ([]byte, int64, error) {
+	return []byte("out"), 3, nil
+}
+
+type bothTaskFake struct{ answerTaskFake }
+
+func (bothTaskFake) Output(context.Context, int64) ([]byte, int64, error) { return nil, 0, nil }
+
+func TestAWrappedTaskHasExactlyTheOptionalInterfacesOfTheTaskItWraps(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	pk.deriveIn(s)
+	id := "abcdef012301"
+	base := idTask{id: id, done: make(chan struct{})}
+	ans := &answerTaskFake{idTask: base}
+	both := &bothTaskFake{answerTaskFake: *ans}
+	for _, tc := range []struct {
+		name            string
+		task            agenttool.Task
+		answers, output bool
+	}{
+		{"plain", &plainTask{base}, false, false},
+		{"answers", ans, true, false},
+		{"output", &outputTaskFake{base}, false, true},
+		{"both", both, true, true},
+	} {
+		w := s.cleanTask(tc.task)
+		_, a := w.(agenttool.TaskAnswerer)
+		_, o := w.(agenttool.TaskOutput)
+		if a != tc.answers || o != tc.output {
+			t.Errorf("%s: answerer %v output %v, want %v %v", tc.name, a, o, tc.answers, tc.output)
+		}
+		if again := s.cleanTask(w); again != w {
+			t.Errorf("%s: wrapped twice", tc.name)
+		}
+	}
+	w := s.cleanTask(ans).(agenttool.TaskAnswerer)
+	if err := w.Answer(context.Background(), "k1", agenttool.Answer{}); err != nil || len(ans.got) != 1 || ans.got[0] != "k1" {
+		t.Errorf("Answer did not reach the task: %v %v", err, ans.got)
+	}
+	if text, n, err := s.cleanTask(&outputTaskFake{base}).(agenttool.TaskOutput).Output(context.Background(), 0); err != nil || string(text) != "out" || n != 3 {
+		t.Errorf("Output: %q %d %v", text, n, err)
+	}
+}
+
+type questionTask struct {
+	idTask
+	id string
+}
+
+func (q *questionTask) State(context.Context) (agenttool.TaskState, error) {
+	return agenttool.TaskState{ID: "t1", Status: agenttool.TaskInputRequired, Questions: map[string]agenttool.Elicitation{
+		"q": {Message: "allow " + q.id + "?", URL: "https://x/" + q.id, Schema: json.RawMessage(`{"title":"` + q.id + `"}`)},
+	}}, nil
+}
+
+func TestATasksQuestionsHaveTheChildsPlaceIDTakenOut(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	d := pk.deriveIn(s)
+	if _, err := pk.call(s, "ls", `{"place":"`+d.Handle+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	id := pk.m.ids()[0]
+	st, err := s.cleanTask(&questionTask{id: id}).State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := st.Questions["q"]
+	if strings.Contains(q.Message+q.URL+string(q.Schema), id) || !strings.Contains(q.Message, d.Handle) {
+		t.Errorf("the question: %+v", q)
+	}
+}
