@@ -558,11 +558,11 @@ process holds them all, so a peer's place can be opened by a connection of anoth
   idle from then. Note that an SDK client keeps a GET stream open while it is connected, which is
   activity: a client that stays connected is not idle. At the bound a **peer's** session (opened
   with a redeem secret) ends as any end of it does: its place rests, and the secret opens it again.
-  Any **other** session ends *without settling its place*: no return, no abandon, as a harness that
-  crashed leaves it. A persistent place is found again by the next make; a throwaway place stays
-  until the next sweep, which settles it from a process that does not hold it. Nothing of the
-  person's is returned by a timer; its derived places are left as they are. Either way the
-  `--max-sessions` slot is freed. Past `--max-sessions` a connection is answered 503. At SIGINT or
+  Any **other** session: a **persistent** place is *left* (no return, no abandon, as a harness that
+  crashed leaves it) and found again by the next make; a **throwaway** place ends as a hang-up of a
+  stdio client ends it, since an idle session has nothing running in it: its work is returned to the
+  person as at any end (a parent that still holds derived places with work not brought is left, as
+  at any end). Either way the `--max-sessions` slot is freed. Past `--max-sessions` a connection is answered 503. At SIGINT or
   SIGTERM (or the stdio client's end, below) the listener stops and every session ends as a
   stdio session's end does: its place is returned, or, for a peer's, rests, or is left for the
   sweep if it holds derived places or a return failed.

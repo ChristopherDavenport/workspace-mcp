@@ -19,9 +19,11 @@ type idleKit struct {
 	*httpKit
 }
 
-func newIdleKit(t *testing.T, max int) *idleKit {
+func newIdleKit(t *testing.T, max int) *idleKit { return newIdleKitWith(t, max, nil) }
+
+func newIdleKitWith(t *testing.T, max int, edit func(*Options)) *idleKit {
 	t.Helper()
-	k := newHTTPKit(t, HTTPOptions{Idle: testIdle, Max: max}, nil)
+	k := newHTTPKit(t, HTTPOptions{Idle: testIdle, Max: max}, edit)
 	// The SDK's client opens a GET stream of its own and holds it, which keeps a
 	// session active; these tests open one only where they mean to.
 	k.noStream = true
@@ -188,7 +190,7 @@ func TestAnOpenEventStreamKeepsTheSession(t *testing.T) {
 	k.wantEnded(a, "idle for the bound after the stream closed")
 }
 
-func TestAnIdleParentIsLeftNotSettledAndItsSlotIsFree(t *testing.T) {
+func TestAnIdleThrowawayParentEndsAsAHangUpEndsIt(t *testing.T) {
 	k := newIdleKit(t, 1)
 	s := k.mustDial("")
 	s.must("make", `{}`)
@@ -198,8 +200,8 @@ func TestAnIdleParentIsLeftNotSettledAndItsSlotIsFree(t *testing.T) {
 	k.after(testIdle)
 	k.wantEnded(a, "an idle parent")
 	made, returned, abandoned := k.m.recorded()
-	if len(made) != 1 || len(returned) != 0 || len(abandoned) != 0 {
-		t.Errorf("made %v, returned %v, abandoned %v: want one place, left as it is", made, returned, abandoned)
+	if len(made) != 1 || len(returned) != 1 || len(abandoned) != 0 {
+		t.Errorf("made %v, returned %v, abandoned %v: want one place, returned as a hang-up returns it", made, returned, abandoned)
 	}
 	// The session is gone: its id is not found.
 	req, _ := http.NewRequest(http.MethodPost, k.ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
@@ -221,7 +223,31 @@ func TestAnIdleParentIsLeftNotSettledAndItsSlotIsFree(t *testing.T) {
 		defer k.h.mu.Unlock()
 		return k.h.live == 0
 	})
-	k.mustDial("")
+	k.mustDial("").must("make", `{}`)
+}
+
+func TestAnIdlePersistentParentIsLeftAndFoundAgain(t *testing.T) {
+	k := newIdleKitWith(t, 1, func(o *Options) {
+		o.Allow.Persistent = true
+		o.Persistent = func(context.Context, string) (workspace.Made, bool, error) { return workspace.Made{}, false, nil }
+	})
+	s := k.mustDial("")
+	s.must("make", `{"persistent":true}`)
+	_, a := k.act(nil)
+	k.still(a)
+	k.after(0)
+	k.after(testIdle)
+	k.wantEnded(a, "an idle persistent parent")
+	if made, returned, abandoned := k.m.recorded(); len(made) != 1 || len(returned) != 0 || len(abandoned) != 0 {
+		t.Errorf("made %v, returned %v, abandoned %v: want one place, left as it is", made, returned, abandoned)
+	}
+	eventually(t, "the slot to be free", func() bool {
+		k.h.mu.Lock()
+		defer k.h.mu.Unlock()
+		return k.h.live == 0
+	})
+	// Its hold is released: a new make of the persistent place is not refused.
+	k.mustDial("").must("make", `{"persistent":true}`)
 }
 
 func TestAnIdleChildRestsAndTheParentKeepsItsPlace(t *testing.T) {

@@ -46,9 +46,9 @@ type HTTPOptions struct {
 	// is in flight (a POST, a DELETE, or its open GET event stream), a task it
 	// started still runs, or a process it started is alive. The clock starts when
 	// none holds and starts again at any new activity. A session opened for a
-	// derived place (a peer's) ends as any end of it does, its place at rest; any
-	// other ends WITHOUT settling its place (no return, no abandon), as a harness
-	// that crashed leaves it.
+	// derived place (a peer's) ends as any end of it does, its place at rest; a
+	// persistent place is left (no return, no abandon) for the next make to find;
+	// a throwaway place ends as a hang-up of a stdio client ends it.
 	Idle time.Duration
 	// Max is the most sessions held at once; zero is 16.
 	Max int

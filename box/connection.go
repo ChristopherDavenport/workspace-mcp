@@ -182,10 +182,9 @@ func (c *Conn) Active() int { return c.sess.active() }
 
 // Reap ends the session because it has been idle for the server's bound, and
 // does not wait for the end. A session that was opened for a derived place (a
-// peer's) ends as any end of it does: its place rests. Any other session ends
-// without settling its place: no return, no abandon, as a harness that crashed
-// leaves it (a persistent place is found again by the next make; a throwaway one
-// is left for the next sweep). A session not attached yet is not reaped.
+// peer's) ends as any end of it does: its place rests. A persistent place
+// is left, not settled (found again by the next make); a throwaway place ends as
+// a hang-up ends it, its work returned. A session not attached yet is not reaped.
 func (c *Conn) Reap() {
 	c.mu.Lock()
 	ss := c.ss

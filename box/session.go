@@ -630,14 +630,17 @@ func (s *session) settle(m workspace.Made, persist bool) error {
 }
 
 // endLeaving is the end of a parent's session that nobody ended: an idle timer's.
-// It settles nothing: no return, no abandon, no derived place told its parent is
-// over, as a harness that crashed leaves the place. The place's offering is
-// closed (what ran in it ends) and the hold on a persistent place is released, so
-// a persistent place is found again by the next make; a throwaway place is left
-// for the next sweep. A child's session is ended by end, not this. It holds endMu,
-// as end does.
+// A throwaway place ends as a hang-up of a stdio client ends it (end): idle means
+// no request, no stream, no task and no process, so nothing runs in it, and its
+// work is returned to the person as at any end. A persistent place is left: no
+// return, no abandon, no derived place told its parent is over; its offering is
+// closed and the hold released, so the next make finds it. A child's session is
+// ended by end too. It holds endMu, as end does.
 func (s *session) endLeaving() error {
-	if s.child != nil {
+	s.mu.Lock()
+	persist := s.persist
+	s.mu.Unlock()
+	if s.child != nil || !persist {
 		return s.end()
 	}
 	s.endMu.Lock()
