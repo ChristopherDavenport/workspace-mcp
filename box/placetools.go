@@ -143,11 +143,11 @@ func (s *session) routed(t agenttool.Tool, kind routeKind) agenttool.Tool {
 			}
 			tt, err := s.target(es, t, kind)
 			if err != nil {
-				return agenttool.Facts{}, err
+				return agenttool.Facts{}, s.cleanErr(err)
 			}
 			f, _, err := agenttool.FactsOf(ctx, tt, rest)
 			if err != nil {
-				return f, err
+				return f, s.cleanErr(err)
 			}
 			// The claim names the place by its handle, never its id.
 			if m, merr := es.madePlace(); merr == nil && f.Calls != nil {
@@ -176,14 +176,16 @@ func (s *session) routed(t agenttool.Tool, kind routeKind) agenttool.Tool {
 		}
 		tt, err := s.target(es, t, kind)
 		if err != nil {
-			return failed(err, nil)
+			return failed(s.cleanErr(err), nil)
 		}
 		c.Args = rest
 		res, err := tt.Execute(ctx, c)
+		// Every routed result goes out as the parent's own: the child's place id is the
+		// parent's handle in its text, its notes and the partial result beside an error.
+		res, err = s.cleanEnd(res, err)
 		if kind != kindReturn {
 			return res, err
 		}
-		res, err = s.cleanResult(res, err)
 		if res.Task != nil {
 			// The work is handed over when the task ends: the entry goes then.
 			go func() {

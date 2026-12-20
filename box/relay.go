@@ -142,7 +142,7 @@ func (l *lazy) Facts(ctx context.Context, c bind.Call) (agenttool.Facts, error) 
 		}
 		f, err := tl.Facts(ctx, c2)
 		if err != nil {
-			return f, err
+			return f, l.router.cleanErr(err)
 		}
 		f = withPlaceSubject(f, h)
 		if f.Rewrite != nil {
@@ -184,8 +184,9 @@ func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) 
 		if err != nil {
 			return failed(err, nil)
 		}
-		// The routed session's guard and place, not this one's.
-		return tl.Call(ctx, c2)
+		// The routed session's guard and place, not this one's; what it says of the child's
+		// place id is said with the parent's handle.
+		return l.router.cleanEnd(tl.Call(ctx, c2))
 	}
 	// A refusal is told before the lack of a place: a session whose place is over has
 	// none, and says why.

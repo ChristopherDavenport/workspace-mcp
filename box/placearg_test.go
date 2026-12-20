@@ -914,3 +914,40 @@ func TestTheParentsReturnToolLeavesNoEmbeddedSessionsAndNoRestError(t *testing.T
 		}
 	}
 }
+
+func TestEveryRoutedResultHasTheChildsPlaceIDTakenOut(t *testing.T) {
+	pk := newPlaceKitWith(t, true, goModule())
+	p := pk.parent()
+	pk.derive(p)
+	pc := pk.srv.o.Maker.(*peerCheck)
+	id := pk.m.ids()[0]
+	pc.cm.cmu.Lock()
+	pc.cm.runFn = func(context.Context, workspace.Plan) (workspace.RunResult, error) {
+		return workspace.RunResult{}, errors.New("checkout: the run in place " + id + " failed")
+	}
+	pc.cm.cmu.Unlock()
+	p.tasks = true
+	text, _ := p.do("check", `{"name":"go-vet","place":"p1"}`)
+	if strings.Contains(text, id) {
+		t.Errorf("the check's result names the place id: %s", text)
+	}
+	if !strings.Contains(text, "p1") {
+		t.Logf("the result does not name the handle (fine if the error is fixed words): %s", text)
+	}
+	for _, c := range []struct{ tool, args string }{{"check_status", `{"place":"p1"}`}, {"check_output", `{"run":1,"step":"run","command":0,"place":"p1"}`}} {
+		text, _ := p.do(c.tool, c.args)
+		if strings.Contains(text, id) {
+			t.Errorf("%s names the place id: %s", c.tool, text)
+		}
+	}
+	// A unit test of the seam: a routed relayed call's error naming the id.
+	s := pk.sess()
+	pk.deriveIn(s)
+	s.mu.Lock()
+	s.issued = map[string]string{"abc123": "p1"}
+	s.mu.Unlock()
+	res, err := s.cleanEnd(agenttool.Result{}, errors.New("failed in abc123"))
+	if err == nil || strings.Contains(err.Error(), "abc123") || strings.Contains(tools.Text(res), "abc123") {
+		t.Errorf("cleanEnd: %v", err)
+	}
+}
