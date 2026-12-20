@@ -140,7 +140,9 @@ until it is switched to this one.
   A peer's place (`peers.go`, machine 2): `derive` and `drop` in the place set and
   `bring` and `derived` in the peer set, over the maker's `Deriver`, `PeerPlaces` and
   `Bringer`. The server holds the redeem secrets (as hashes) and the children of every
-  session (`peerRegistry`), because one process holds a parent and its children.
+  session (`peerRegistry`), because one process holds a parent and its children; a persistent
+  parent's children are also recorded on the host (`peerkeep.go`: handle, secret hash, id, state, never the
+  secret), so that a new process finding the place rebuilds the ones the maker still holds.
   `http.go` serves the server over HTTP (`Server.HTTPHandler`): one box session for each MCP
   session (`connection.go`'s `Conn`, ended with it), the redeem header at initialize
   (`Conn.Redeem`), the bearer token, loopback Host and no Origin; `command`'s `listen.go` holds

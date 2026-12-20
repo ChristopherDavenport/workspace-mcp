@@ -171,6 +171,8 @@ type Server struct {
 	lastEngine *check.Engine         // the check engine of the session that made last
 	// peerReg holds the redeem secrets and the derived places of every session.
 	peerReg *peerRegistry
+	// peersFileMu orders the writes of a persistent parent's record of its children.
+	peersFileMu sync.Mutex
 	// checks are the validated checks; nil when none is offered.
 	checks *checks
 

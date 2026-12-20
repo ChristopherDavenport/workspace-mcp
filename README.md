@@ -471,7 +471,7 @@ simply ends drops them as before.) When a session takes over a persistent parent
 (their secrets alive, or held or brought) are adopted: they move into its book with their handles,
 handles go on after the highest adopted, an old secret still redeems, and a working peer's session
 goes on untouched. A derived place no entry of this server knows was left by a server that ended (its
-handle and secret died with it); it is dropped. The statement says how many of each. A persistent
+handle and secret died with it, unless the record of a persistent parent names it: see below); it is dropped. The statement says how many of each. A persistent
 parent's end keeps its children. A non-persistent parent whose session ends without a call
 (the transport closed) while it holds a peer's work is not returned: the place is left for the sweep
 as a failed end is, and closing the server reports the handles and states left. That place keeps its peers' slots on a timer: after `Peers.LeftMaxAge` (an hour) the server ends it with the peers dropped and records what was dropped (handles, states, held heads, no ids), so a session closed with live peers puts their work on that clock. A persistent place is unaffected. If an adopted handle is already taken in the adopting session, the child is renumbered and the statement says so.
@@ -487,6 +487,17 @@ within the bound (`box.Options.Peers.OfferedMaxAge`, ten minutes) is dropped. Th
 maker's list of place ids, and every other result of the parent's session has the children's
 ids taken out of its text. A child's tools are refused with "the parent place ended
 (returned)" once its parent has.
+
+What survives a new process: only a **persistent** parent's peers, and only when the box has a
+`state_dir`. Beside the place's kept record the box writes `box-kept/<place id>.peers.json` (0600,
+on the host, never in a place): for each live child its handle, the SHA-256 of its secret (never the
+secret), its place id, the state last known and when it was derived, rewritten at every change. A
+process that finds the parent again (`make` with `persistent`) rebuilds the children the maker still
+holds: a resting one (a place nobody holds) opens with the old secret and has its work; a held one is
+brought with `bring <handle>`; an offered one that nobody opened stays offered. A child the record
+names and the maker lost is listed `gone` ("no longer held"); a child the maker holds and the record
+does not name is dropped; a brought one is not kept. A throwaway parent writes no record, and its
+children end with the process. The record is never in a result, and the secret is not in it.
 
 One server process holds a parent and its children, because a place has one holder. A secret
 is redeemed at the server that made it, in a session of that server: `box.Server.Connect` once

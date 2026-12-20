@@ -438,6 +438,7 @@ func (s *session) derive(ctx context.Context) (agenttool.Result, error) {
 		c.timer = time.AfterFunc(s.srv.o.Peers.age(), func() { s.srv.expireChild(c) })
 	}
 	reg.mu.Unlock()
+	s.srv.persistPeers(s)
 	return done(DeriveResult{Handle: handle, Secret: secret, Tree: tree, OfferedFor: s.srv.o.Peers.age().String(), Connect: s.srv.connectInfo()}, nil)
 }
 
@@ -534,6 +535,11 @@ func (s *session) childOf(handle string) (*child, error) {
 // endChild records that the child is gone, forgets its secret and leaves its
 // handle among the ended ones, which are bounded.
 func (s *session) endChild(c *child, reason string) {
+	s.endChildMem(c, reason)
+	s.srv.persistPeers(s)
+}
+
+func (s *session) endChildMem(c *child, reason string) {
 	reg := s.srv.peerReg
 	b := s.book()
 	reg.mu.Lock()
@@ -691,6 +697,9 @@ func (s *session) openDerived(ctx context.Context, secret string) (agenttool.Res
 	}
 	why := c.reason
 	reg.mu.Unlock()
+	if moved {
+		s.srv.persistPeers(c.reg.parentOf(c))
+	}
 	if gone := s.gone(); !moved || gone != nil {
 		if r := s.detach(); r != nil {
 			r.Close()
@@ -768,11 +777,15 @@ func (s *session) childFinished(name string, err error) {
 	}
 	// Held only from working: a place that was dropped or ended while it returned stays gone.
 	reg.mu.Lock()
-	if reg.move(c, peerHeld, peerWorking) {
+	moved := reg.move(c, peerHeld, peerWorking)
+	if moved {
 		c.holder = nil
 		reg.forget(c)
 	}
 	reg.mu.Unlock()
+	if moved {
+		s.srv.persistPeers(reg.parentOf(c))
+	}
 }
 
 // settleChild is the end of a child's session whose place is not returned: the place
@@ -811,6 +824,7 @@ func (s *session) settleChild(m workspace.Made) error {
 	reg.move(c, peerResting, peerWorking)
 	c.holder = nil
 	reg.mu.Unlock()
+	s.srv.persistPeers(reg.parentOf(c))
 	s.mu.Lock()
 	s.ended = true
 	s.mu.Unlock()
@@ -897,6 +911,10 @@ func (s *session) reclaimOrphans(ctx context.Context, m workspace.Made) {
 	}
 	reg := s.srv.peerReg
 	adopted, dropped := 0, 0
+	// What an earlier process recorded of this place's children: those the maker still
+	// holds are rebuilt, with their secrets, and not dropped.
+	kept := s.srv.loadPeers(m.ID)
+	restored := map[string]bool{}
 	for _, d := range list {
 		if d.State == workspace.StateGone {
 			continue
@@ -920,11 +938,24 @@ func (s *session) reclaimOrphans(ctx context.Context, m workspace.Made) {
 			adopted++
 			continue
 		}
+		if e, ok := kept.entry(d.ID); ok && s.restoreChild(e, d, kept.Next) {
+			restored[d.ID] = true
+			adopted++
+			continue
+		}
 		if _, err := pm.places.Drop(ctx, d.ID); err != nil && !errors.Is(err, workspace.ErrPlaceGone) {
 			continue
 		}
 		dropped++
 	}
+	// A child the record names and the maker no longer has is listed as gone.
+	for _, e := range kept.Peers {
+		if restored[e.ID] || s.srv.peerHas(e.ID) {
+			continue
+		}
+		s.restoreGone(e, kept.Next)
+	}
+	s.srv.persistPeers(s)
 	s.mu.Lock()
 	s.adopted, s.orphans = adopted, dropped
 	s.mu.Unlock()
@@ -1172,6 +1203,7 @@ func (s *session) peerViews(ctx context.Context, pm peerMaker, m workspace.Made)
 	handles := slices.Clone(b.order)
 	reg.mu.Unlock()
 	var out []PeerView
+	defer s.srv.persistPeers(s)
 	for _, h := range handles {
 		reg.mu.Lock()
 		c := b.children[h]
@@ -1291,6 +1323,7 @@ func (s *session) bring(ctx context.Context, handle string) (agenttool.Result, e
 		return failed(s.cleanErr(err), nil)
 	}
 	s.srv.peerReg.transition(c, peerBrought, peerHeld, peerBrought)
+	s.srv.persistPeers(s)
 	res := BringResult{Handle: handle}
 	for _, r := range brought.Repos {
 		hr := HeadRepo{Repo: r.Path}

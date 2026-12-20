@@ -205,6 +205,7 @@ func (r *Server) forgetChecks(id string) {
 	r.mu.Lock()
 	delete(r.kept, id)
 	r.mu.Unlock()
+	r.forgetPeers(id)
 	if r.o.StateDir != "" && placeIDRE.MatchString(id) {
 		_ = os.Remove(r.keptPath(id))
 	}
