@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.15 - 2026-12-19
 
 - Added: `command.ServicesConfig.ProjectReader(dir)`, the reader for `box.Services.Project` that the box command uses, for a program that builds `box.Options` itself.
 - Added: a project's own file, `workspace.md` (agentecosystem's `project` and `workspacemd`). A box reads the root file and those lower in the tree from the place's pin at `make`: its checks are added after the configured and shipped ones (the person's configuration wins by name, a project may not take a shipped name), a check that restores nothing reports `definitive: false`, a command the image lacks is named, and the body is the statement's `project_text` member (agentworkspace's `Place.ProjectText`), rendered by `place.Render` as `  | `-prefixed lines under a header that says the project wrote it. Not in force in mode `rw`, for resumed work or below the location; a place found again uses what was recorded at its first make. `check_status` entries have an `origin`.
