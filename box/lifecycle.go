@@ -114,7 +114,7 @@ func (s *session) returnTool() agenttool.Tool {
 			if err := s.peersBlockEnd(ctx, toolReturn, a.DropPeers); err != nil {
 				return failed(err, nil)
 			}
-			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+			return s.asTask(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				return s.endWith(tctx, toolReturn, s.srv.o.Maker.Return)
 			}, runningAs(toolReturn))
 		},
@@ -168,6 +168,9 @@ func (s *session) sweepTool() agenttool.Tool {
 	return tool(toolSweep,
 		"Find the places left behind and recover or remove them, and report what was done with each. It works before a make.",
 		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
+			if s.connPlace {
+				return failed(errConnPlace, nil)
+			}
 			sw, err := s.srv.o.Maker.Sweep(ctx)
 			if err != nil {
 				return failed(err, partialOf(sw))
@@ -181,6 +184,7 @@ func (s *session) sweepTool() agenttool.Tool {
 					s.srv.forgetChecks(w.ID)
 				}
 			}
+			s.srv.pruneKept()
 			return done(sw, nil)
 		},
 		nil)

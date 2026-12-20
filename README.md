@@ -418,6 +418,7 @@ and the parent cannot read the copy. It needs a maker that keeps peers' places
 (`workspace.Deriver`, `PeerPlaces` and `Bringer`; the docker maker does, on agentworkspace's
 `peer-place` work, not yet released: this branch requires an unreleased commit of it).
 Without them `derive` says the maker keeps none and the peer set is not offered.
+A peer can run the checks over its own place, with the person's tests restored from the pin.
 
 A `derive` gives two names. The **handle** (`p1`, `p2`, never reused in the session) is
 public and means something only in the parent's session. The **redeem secret** (32 random
@@ -471,7 +472,7 @@ simply ends drops them as before.) When a session takes over a persistent parent
 (their secrets alive, or held or brought) are adopted: they move into its book with their handles,
 handles go on after the highest adopted, an old secret still redeems, and a working peer's session
 goes on untouched. A derived place no entry of this server knows was left by a server that ended (its
-handle and secret died with it); it is dropped. The statement says how many of each. A persistent
+handle and secret died with it, unless the record of a persistent parent names it: see below); it is dropped. The statement says how many of each. A persistent
 parent's end keeps its children. A non-persistent parent whose session ends without a call
 (the transport closed) while it holds a peer's work is not returned: the place is left for the sweep
 as a failed end is, and closing the server reports the handles and states left. That place keeps its peers' slots on a timer: after `Peers.LeftMaxAge` (an hour) the server ends it with the peers dropped and records what was dropped (handles, states, held heads, no ids), so a session closed with live peers puts their work on that clock. A persistent place is unaffected. If an adopted handle is already taken in the adopting session, the child is renumbered and the statement says so.
@@ -488,12 +489,21 @@ maker's list of place ids, and every other result of the parent's session has th
 ids taken out of its text. A child's tools are refused with "the parent place ended
 (returned)" once its parent has.
 
+What survives a new process: only a **persistent** parent's peers, and only when the box has a
+`state_dir`. Beside the place's kept record the box writes `box-kept/<place id>.peers.json` (0600,
+on the host, never in a place): for each live child its handle, the SHA-256 of its secret (never the
+secret), its place id, the state last known and when it was derived, rewritten at every change. A
+process that finds the parent again (`make` with `persistent`) rebuilds the children the maker still
+holds: a resting one (a place nobody holds) opens with the old secret and has its work; a held one is
+brought with `bring <handle>`; an offered one that nobody opened stays offered. A child the record
+names and the maker lost is listed `gone` ("no longer held"); a child the maker holds and the record
+does not name is dropped; a brought one is not kept. A throwaway parent writes no record, and its
+children end with the process. The record is never in a result, and the secret is not in it.
+
 One server process holds a parent and its children, because a place has one holder. A secret
 is redeemed at the server that made it, in a session of that server: `box.Server.Connect` once
 for each session, in process (`command.Options.NewBoxServer` makes the server a Go program serves
-itself, as dax does). The `box` command serves standard input and output, one session, so a
-client in another process that wants a second session needs a listener on the same server (an
-HTTP handler calling `Server.Connect` for each session), which is not built.
+itself, as dax does), or over HTTP: see [Serving many connections](#serving-many-connections).
 
 `serve --ecosystem-checks=<list|all>` (and `command.Options.EcosystemChecks`; `check.InPlaceOptions.Derived`
 for a harness building the set in process) derives the checks of [Checks from the ecosystem](#checks-from-the-ecosystem)
@@ -504,6 +514,114 @@ as they are now; nothing is restored, so a pass is not definitive". A `--checks`
 derived one. A derived check's run also claims `check:derived:<ecosystem>`, so a harness can ask before the first
 run; the status and output claims are unchanged. A directory with no project offers no check set, and the
 statement says so.
+
+### Serving many connections
+
+```
+workspace-mcp box --config F --listen ADDR [--token-file FILE] [--session-idle 30m] [--max-sessions 16] [--no-stdio] [--exit-with-stdio=false]
+```
+
+`--listen` makes the one box server reachable by many connections at once, over MCP's
+streamable HTTP, on this machine: `127.0.0.1:PORT`, `[::1]:PORT`, `localhost:PORT` (port 0 picks
+one) or `unix:/absolute/path.sock`. Any other host is refused at start. Each connection that
+initializes is a session of its own, with a place of its own, as a stdio session is; the server
+process holds them all, so a peer's place can be opened by a connection of another process.
+
+- **Two ways a peer's place is opened.** A connection that calls `make {secret}` opens it as
+  before. A connection that sends the header `X-Workspace-Redeem: <secret>` on the request that
+  initializes its MCP session is opened as that derived place at once, before any tool call; in
+  that connection `make`, `derive`, `drop` and `sweep` are refused ("this connection was opened
+  for a place"), and `status` and the place's tools work. A wrong, spent or expired secret is
+  answered 403 and "this secret opens nothing"; a wrong secret waits one second for its 403 (and
+  nothing else is limited). The header is read only at initialize, never logged or echoed, and kept as the hash
+  the secret is always kept as.
+- **Where it listens.** The address bound and the token file are written to stderr, one line each
+  (`box: listening on http://127.0.0.1:41873/`, `box: token file /path`), and the harness-only
+  `derive` result gains `connect: {url | socket, token_file}` so a harness can tell a peer where to
+  connect. Never the token.
+- **The token.** `--token-file` is required with a TCP address and optional with a unix socket (its
+  mode, 0600, is then the gate). If the file does not exist it is made, 0600, holding 32 random
+  bytes in base64url; if it exists it must be a regular file of your own, not readable or writable
+  by group or others, and not empty. It must lie outside `--dir`. Every request must carry
+  `Authorization: Bearer <token>` (compared in constant time) or is answered 401 with no body.
+  Give the token to a peer's harness by the file, never in a place, a command line or a result.
+- **Only this machine, and not a browser.** A request with an `Origin` header or a `Sec-Fetch-Site`
+  other than `same-origin` or `none` is refused, and over TCP the `Host` must be `localhost` or a
+  loopback address. A unix socket is created 0600 in a directory that exists, is yours and is not
+  writable by group or others; not an abstract name, not a path over 100 bytes, not inside `--dir`;
+  a stale socket file (one that refuses connections) is replaced, anything else at the path is
+  refused; it is removed at the end.
+- **When a connection ends.** A session ends when its client deletes it, or is idle for
+  `--session-idle`. A session is active, and its idle clock stops, while any holds: a request of it
+  is in flight (a POST, a DELETE, or its open GET event stream), a task it started still runs (a
+  `check`, a `background` process, a return), or a process started through it is alive. The clock
+  starts when none holds and again at any new activity; a session that only sent `initialize` is
+  idle from then. Note that an SDK client keeps a GET stream open while it is connected, which is
+  activity: a client that stays connected is not idle. At the bound a **peer's** session (opened
+  with a redeem secret) ends as any end of it does: its place rests, and the secret opens it again.
+  Any **other** session: a **persistent** place is *left* (no return, no abandon, as a harness that
+  crashed leaves it) and found again by the next make; a **throwaway** place ends as a hang-up of a
+  stdio client ends it, since an idle session has nothing running in it: its work is returned to the
+  person as at any end (a parent that still holds derived places with work not brought is left, as
+  at any end). Either way the `--max-sessions` slot is freed. Past `--max-sessions` a connection is answered 503. At SIGINT or
+  SIGTERM (or the stdio client's end, below) the listener stops and every session ends as a
+  stdio session's end does: its place is returned, or, for a peer's, rests, or is left for the
+  sweep if it holds derived places or a return failed.
+- **Standard input.** With `--listen`, a terminal or `/dev/null` as input is not served: the process
+  serves the listener until SIGINT or SIGTERM. A piped input is served as one more session
+  (the parent), and with `--exit-with-stdio` (the default) everything ends when that client does,
+  and the process exits: a peer's place that was not brought is lost with it (its redeem secret
+  lives in memory, so a resting place cannot be reopened after the exit). The box says so in one
+  stderr line at exit, the count of such places and no id. `--exit-with-stdio=false` keeps the
+  listener. `--no-stdio` never serves input.
+
+A Go program serves the same over its own listener with `box.Server.HTTPHandler`.
+
+### One connection, several places (`place_argument`)
+
+For a host whose sub-agents share the parent's one MCP connection and cannot open a connection each.
+With `"place_argument": true` in the box config (`box.Options.PlaceArgument`; off by default, with every
+schema as it was) a parent's session gives its relayed tools (`read`, `write`, `edit`, `glob`, `grep`,
+`ls`, `bash`, `background` and the language tools) and `check`, `check_status`, `check_output` and
+`return` an optional `place`: a handle from `derive` (such as `p1`). The call then acts in that derived
+place instead of the session's own. The box opens the place on first use, inside the same process, as a
+session of its own that holds it as a peer's connection would, and a call without `place` is unchanged.
+
+- It is focus, not isolation: any handle this session derived may be named by any call on the
+  connection. A harness that wants isolation gives each sub-agent its own connection (`--listen`) and
+  a redeem secret.
+- A call's claim is the place's own with the subject `place:<handle>` (the handle, never the place id), so
+  a policy can allow or ask by place.
+- `return` with `place` hands that place's work over as the peer's own `return` does: the place is held,
+  `derived` shows it, and `bring <handle>` brings it. A place open in this session shows as `working (open in
+  this session)` in `derived`, and its secret opens nothing while the parent holds it (and the other way:
+  a place a peer opened is refused, saying it is open through another connection). When the parent's
+  session ends, each such place rests, and its secret opens it again.
+- A derived place has its parent's ecosystem-derived checks, as fixed when the parent was made, however it
+  is opened (by a secret, or through `place`); its runs are over its own place, and a `check` with `place`
+  runs over that peer's place, with the person's tests restored from the pin.
+- The other tools do not take `place` (a `place` key is refused, naming it): `make`, `abandon`, `status`,
+  `discards`, `fetch`, `sweep`, `derive`, `drop`, `bring`, `derived`; the service tools say they act on the
+  session's own place.
+- Limits: the file and process methods of the offering that are not tools stay on the session's own
+  place. A task that was started with `place` is found again by trying this session's place and then each
+  open place, so two places that use the same task id may be confused. Each open place is one more
+  connection to a place's program, and counts for the parent's idle tracking (`--session-idle`) while a task
+  or process runs in it. A peer's own connection over `--listen` lists the plain schemas (the redeem
+  secret is read at initialize, before any tool list); over stdio `make {secret}` is decided after the list,
+  so such a connection lists `place` when the option is on. Either way a call that names `place` there is
+  not routed (a peer's session acts in its own place only), and a key spelt `Place` or `PLACE` is refused.
+- Computing a routed call's claim opens the place: the claim comes from the place's own program, so it
+  cannot be had without the place. Naming a handle in a call that is only claimed (a policy asking
+  first) therefore opens it too.
+- An open place is released when nothing uses it: no call in flight, and no task or process in it (the
+  same activity an HTTP session's idle tracking counts), for `place_idle_seconds` (default 300; when given
+  it must be above zero). It ends as a peer's connection ends: the place rests, its secret can be redeemed
+  by another connection, and the next routed call opens it again. One sweeper serves every parent, over
+  stdio as over `--listen`. A parent's `return` or `abandon` ends them at once.
+- A derived place has the parent's checks that were fixed from the person's tree at the parent's make (the
+  ecosystem-derived ones, and the project's own, which carry an origin saying where they come from);
+  a check added to the parent's engine later is the parent's alone.
 
 ### Services
 

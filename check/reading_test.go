@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -176,4 +177,33 @@ func (c *changedSource) Run(ctx context.Context, p workspace.Plan) (workspace.Ru
 	r, err := c.recorded.Run(ctx, p)
 	r.Changed = []string{"go.mod", "go.sum", "main.go"}
 	return r, err
+}
+
+// A reason is shown only beside definitive: false, whatever text the source's func returns.
+func TestNotDefinitiveIsSaidOnlyWhenNotDefinitive(t *testing.T) {
+	for _, definitive := range []bool{true, false} {
+		e, err := New(Options{
+			Checks:   map[string]Check{"t": {Plan: workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"go", "test"}}}}, Reader: "exit"}},
+			Source:   &recorded{t: t, out: "gotest-pass.jsonl", exit: 0},
+			KeptRuns: 4, Intro: "i", Covers: "c",
+			Definitive: func(workspace.RunResult) (bool, string) { return definitive, "a reason that is always given" },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := e.run(context.Background(), "t")
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := e.checkStatus(context.Background())
+		stb, _ := json.Marshal(st)
+		for what, text := range map[string]string{"the result": res.Output.Text, "the status": string(stb)} {
+			if got := strings.Contains(text, "not_definitive"); got == definitive {
+				t.Errorf("definitive %v: %s has not_definitive = %v: %s", definitive, what, got, text)
+			}
+			if !strings.Contains(text, `"definitive":`+strconv.FormatBool(definitive)) {
+				t.Errorf("definitive %v: %s: %s", definitive, what, text)
+			}
+		}
+	}
 }

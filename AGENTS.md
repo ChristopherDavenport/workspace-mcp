@@ -140,8 +140,17 @@ until it is switched to this one.
   A peer's place (`peers.go`, machine 2): `derive` and `drop` in the place set and
   `bring` and `derived` in the peer set, over the maker's `Deriver`, `PeerPlaces` and
   `Bringer`. The server holds the redeem secrets (as hashes) and the children of every
-  session (`peerRegistry`), because one process holds a parent and its children. The
-  parent's session knows a child by its handle alone: every result of the parent's session
+  session (`peerRegistry`), because one process holds a parent and its children; a persistent
+  parent's children are also recorded on the host (`peerkeep.go`: handle, secret hash, id, state, never the
+  secret), so that a new process finding the place rebuilds the ones the maker still holds.
+  `http.go` serves the server over HTTP (`Server.HTTPHandler`): one box session for each MCP
+  session (`connection.go`'s `Conn`, ended with it), the redeem header at initialize
+  (`Conn.Redeem`), the bearer token, loopback Host and no Origin; `command`'s `listen.go` holds
+  `--listen`'s flags, the token file, the unix socket and the serving loop.
+  With `Options.PlaceArgument` (`placearg.go`, `placetools.go`) a parent's relayed tools, check tools and `return`
+  take an optional `place` (a handle): the call goes to an embedded session of that derived place, opened by handle
+  through `openDerivedWith` (no secret), kept in the parent's `table`, released when idle (`Options.EmbeddedIdle`, one sweeper per server) and ended with the parent.
+  The parent's session knows a child by its handle alone: every result of the parent's session
   has the children's place ids taken out (`clean`), and no secret is in any result.
   Services (`services.go`, machine 4): `Options.Services` has a `ServiceReader` (the host program reads the
   person's compose file; box imports no docker code) and the caps; a make reads and checks them, a make that

@@ -23,6 +23,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ChristopherDavenport/agentecosystem/checks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -170,6 +172,14 @@ type boxConfig struct {
 	// PeersMax is how many derived places a parent's session holds at once (offered,
 	// working or resting); zero is 4.
 	PeersMax int `json:"peers_max,omitempty"`
+	// PlaceArgument adds an optional "place" argument to every relayed tool of a parent's
+	// session, a handle from derive: for a host whose sub-agents share the parent's one
+	// connection. Experimental; false (the default) leaves every schema as it was.
+	PlaceArgument bool `json:"place_argument,omitempty"`
+	// PlaceIdleSeconds is how long a place a routed call opened may have no call, task or
+	// process before the box lets it go (its place rests; the next call opens it again).
+	// Absent is 300; when given it must be above zero.
+	PlaceIdleSeconds *int `json:"place_idle_seconds,omitempty"`
 	// LanguageServers are the ecosystems whose language servers a session may
 	// start in its place, as language.Resolve takes them (names, or "all"); none
 	// offers no language tools. The file is the server's own, which the model
@@ -255,6 +265,9 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	}
 	if err := cfg.EcosystemChecks.check(); err != nil {
 		return boxConfig{}, err
+	}
+	if cfg.PlaceIdleSeconds != nil && *cfg.PlaceIdleSeconds <= 0 {
+		return boxConfig{}, fmt.Errorf("place_idle_seconds %d is not above zero", *cfg.PlaceIdleSeconds)
 	}
 	if cfg.PeersMax < 0 {
 		return boxConfig{}, fmt.Errorf("peers_max %d is negative", cfg.PeersMax)
@@ -422,8 +435,11 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		MaxReadBytes:    maxRead,
 		Language:        box.Language{Servers: cfg.LanguageServers, Max: cfg.LanguageServersMax},
 		Peers:           box.Peers{Max: cfg.PeersMax},
+		PlaceArgument:   cfg.PlaceArgument,
+		EmbeddedIdle:    placeIdle(cfg.PlaceIdleSeconds),
 		EcosystemChecks: box.EcosystemChecks{Enabled: cfg.EcosystemChecks.enabled()},
 		StateDir:        cfg.StateDir,
+		PlaceExists:     placeDirExists(cfg.StateDir),
 		Checks:          cfg.Checks,
 		KeptRuns:        m.KeptRuns(),
 		ClipBytes:       cfg.CheckClipBytes,
@@ -490,6 +506,8 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	maxRead := fs.Int64("max-read", 0, "the most bytes of a file that read scans, edit rewrites and bash's analyzer reads in a place (0 is the tools' default)")
 	allowRW := fs.Bool("allow-rw", false, "let a session's make choose mode rw, which the maker may refuse")
 	allowPersistent := fs.Bool("allow-persistent", false, "let a session's make choose a persistent place")
+	var lf listenFlags
+	lf.register(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -511,6 +529,10 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	}
 	if *config == "" {
 		fmt.Fprintf(stderr, "%s: --config is required: the place's image is named there\n", name)
+		return 2
+	}
+	if err := lf.check(abs); err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 2
 	}
 	bs, err := o.NewBoxServer(ctx, BoxServerOptions{
@@ -539,6 +561,14 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		stopSweep()
 		<-swept
 	}()
+	if lf.addr != "" {
+		ln, err := startListener(bs, lf, abs, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
+			return 1
+		}
+		return serveListening(ctx, bs, ln, lf, std, name)
+	}
 	// The same framing as sdk.StdioTransport, over the streams given, as serve
 	// uses. Its writer is not closed with the connection.
 	input := &endingReader{r: std.In, ended: make(chan struct{})}
@@ -635,4 +665,25 @@ func (e ecoChecks) check() error {
 		}
 	}
 	return nil
+}
+
+// placeDirExists says whether the maker's state directory still holds the place's
+// directory (checkout's placeDir: <state dir>/<id>). An error other than absence counts
+// as present, so a record is never removed on a doubt. With no state directory it is nil.
+func placeDirExists(state string) func(string) bool {
+	if state == "" {
+		return nil
+	}
+	return func(id string) bool {
+		_, err := os.Stat(filepath.Join(state, id))
+		return err == nil || !errors.Is(err, fs.ErrNotExist)
+	}
+}
+
+// placeIdle is place_idle_seconds as a duration; zero (absent) is the box's default.
+func placeIdle(sec *int) time.Duration {
+	if sec == nil {
+		return 0
+	}
+	return time.Duration(*sec) * time.Second
 }

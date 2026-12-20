@@ -41,7 +41,11 @@ func (v unitsView) Servers(ctx context.Context) ([]workspace.Server, error) {
 }
 
 func (v unitsView) StartServer(ctx context.Context, name string, stderr io.Writer) (workspace.Process, error) {
-	return v.units.StartServer(ctx, name, stderr)
+	p, err := v.units.StartServer(ctx, name, stderr)
+	if err != nil {
+		return nil, err
+	}
+	return v.view.track(p), nil
 }
 
 // unitStatements are the statements of the servers u lists, by name, which each
