@@ -204,7 +204,7 @@ func addProjectText(add func(string), items []workspace.ProjectText) {
 		}
 		text, clipped := projectLines(t.Text, workspace.MaxProjectTextBytes)
 		if rest := workspace.MaxProjectTextTotal - total; len(text) > rest {
-			text, clipped = projectLines(text, rest)
+			text, _ = projectLines(text, rest)
 			clipped = true
 		}
 		total += len(text)
