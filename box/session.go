@@ -566,6 +566,9 @@ func (s *session) cleanEnd(res agenttool.Result, err error) (agenttool.Result, e
 		f.Partial = json.RawMessage(s.clean(string(f.Partial)))
 		res.Details = f
 	}
+	if res.Task != nil {
+		res.Task = s.cleanTask(res.Task)
+	}
 	return res, err
 }
 

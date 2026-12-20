@@ -126,7 +126,8 @@ func (l *lazy) resumeAcross(ctx context.Context, tool string, started agenttool.
 	}
 	for _, es := range l.router.embeddedSessions() {
 		if t2, err2 := es.l.resumeHere(ctx, tool, started); err2 == nil {
-			return t2, nil
+			// What it reads for the parent's client is cleaned as a routed call's is.
+			return l.router.cleanTask(t2), nil
 		}
 	}
 	return nil, err
@@ -471,4 +472,43 @@ func splitPlaceArgs(raw json.RawMessage) (handle string, rest json.RawMessage, h
 		return "", raw, true, merr
 	}
 	return handle, rest, true, nil
+}
+
+// cleanTask is t as the parent's client reads it: every text its state carries, as it changes
+// (progress, the final result, an error), has the children's place ids taken out. Only the text
+// the BOX adds can name a place id (its own sentences, the maker's errors); the place's own
+// program never knows the id of its place, so what a relayed tool's task prints is as it was.
+// A task the box already wraps is not wrapped again.
+func (s *session) cleanTask(t agenttool.Task) agenttool.Task {
+	if t == nil {
+		return nil
+	}
+	if c, ok := t.(*cleanedTask); ok && c.s == s {
+		return t
+	}
+	return &cleanedTask{Task: t, s: s}
+}
+
+type cleanedTask struct {
+	agenttool.Task
+	s *session
+}
+
+func (c *cleanedTask) State(ctx context.Context) (agenttool.TaskState, error) {
+	st, err := c.Task.State(ctx)
+	st.Message = c.s.clean(st.Message)
+	if st.Result != nil {
+		r, _ := c.s.cleanEnd(*st.Result, nil)
+		st.Result = &r
+	}
+	st.Err = c.s.cleanErr(st.Err)
+	return st, c.s.cleanErr(err)
+}
+
+// Answer forwards to the task when it takes answers.
+func (c *cleanedTask) Answer(ctx context.Context, key string, a agenttool.Answer) error {
+	if x, ok := c.Task.(agenttool.TaskAnswerer); ok {
+		return x.Answer(ctx, key, a)
+	}
+	return errors.New("this task takes no answers")
 }

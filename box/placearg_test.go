@@ -1153,3 +1153,77 @@ func TestAnEmbeddedSessionWithATaskOrACallInFlightIsNotReleased(t *testing.T) {
 	}
 	done()
 }
+
+// idTask is a task whose every text names a place id.
+type idTask struct {
+	id   string
+	done chan struct{}
+}
+
+func (k *idTask) ID() string                   { return "t1" }
+func (k *idTask) Done() <-chan struct{}        { return k.done }
+func (k *idTask) Cancel(context.Context) error { return nil }
+func (k *idTask) State(context.Context) (agenttool.TaskState, error) {
+	return agenttool.TaskState{
+		ID: "t1", Status: agenttool.TaskCompleted, Message: "ran in " + k.id,
+		Result: &agenttool.Result{Output: agenttool.Text("result of " + k.id).Output, Details: failure{Partial: json.RawMessage(`"` + k.id + `"`)}},
+		Err:    errors.New("failed in " + k.id),
+	}, nil
+}
+
+// taskExec is a place's executor whose call becomes a task and whose resume finds one.
+type taskExec struct {
+	bind.Executor
+	task agenttool.Task
+}
+
+func (x *taskExec) Call(context.Context, bind.Call) (agenttool.Result, error) {
+	return agenttool.Result{Output: agenttool.Text("started").Output, Task: x.task}, nil
+}
+func (x *taskExec) ResumeTask(context.Context, string, agenttool.Background) (agenttool.Task, error) {
+	return x.task, nil
+}
+
+func TestARoutedTasksTextHasTheChildsPlaceIDTakenOutAlsoWhenResumed(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	d := pk.deriveIn(s)
+	if _, err := pk.call(s, "ls", `{"place":"`+d.Handle+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	id := pk.m.ids()[0]
+	es := s.embeddedSessions()[0]
+	es.l.mu.Lock()
+	es.l.x = &taskExec{Executor: es.l.x, task: &idTask{id: id, done: make(chan struct{})}}
+	es.l.mu.Unlock()
+	look := func(what string, task agenttool.Task) {
+		st, err := task.State(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all []string
+		all = append(all, st.Message, st.Err.Error(), tools.Text(*st.Result))
+		if f, ok := st.Result.Details.(failure); ok {
+			all = append(all, string(f.Partial))
+		}
+		for _, x := range all {
+			if strings.Contains(x, id) {
+				t.Errorf("%s: the parent's client reads the place id: %q", what, x)
+			}
+		}
+		if !strings.Contains(st.Message, d.Handle) {
+			t.Errorf("%s: the handle is not there: %q", what, st.Message)
+		}
+	}
+	res, err := s.l.Call(bounded(t), bind.Call{Tool: "bash", Call: agenttool.Call{ID: "b", Args: json.RawMessage(`{"command":"x","place":"` + d.Handle + `"}`)}})
+	if err != nil || res.Task == nil {
+		t.Fatalf("the routed call: %+v, %v", res, err)
+	}
+	look("a routed call's task", res.Task)
+	// Found again after a restart of the harness: the path through the table.
+	back, err := s.l.ResumeTask(bounded(t), "bash", agenttool.Background{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	look("a resumed task", back)
+}
