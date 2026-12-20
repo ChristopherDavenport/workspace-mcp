@@ -144,7 +144,12 @@ func (l *lazy) Facts(ctx context.Context, c bind.Call) (agenttool.Facts, error) 
 		if err != nil {
 			return f, err
 		}
-		return withPlaceSubject(f, h), nil
+		f = withPlaceSubject(f, h)
+		if f.Rewrite != nil {
+			// The rewritten arguments are what the call is made with: they name the place.
+			f.Rewrite = withPlaceKey(f.Rewrite, h)
+		}
+		return f, nil
 	}
 	if l.unavailable != nil {
 		if err := l.unavailable(c.Tool); err != nil {

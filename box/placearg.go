@@ -314,3 +314,18 @@ func (s *session) endEmbedded() {
 		}
 	}
 }
+
+// withPlaceKey is the arguments with the place argument put back.
+func withPlaceKey(args json.RawMessage, handle string) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(args, &m) != nil || m == nil {
+		return args
+	}
+	h, _ := json.Marshal(handle)
+	m[placeKey] = h
+	out, err := json.Marshal(m)
+	if err != nil {
+		return args
+	}
+	return out
+}

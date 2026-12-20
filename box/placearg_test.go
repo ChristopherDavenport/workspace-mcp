@@ -1,0 +1,513 @@
+package box
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/ChristopherDavenport/agenttool"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
+	"github.com/ChristopherDavenport/workspace-mcp/tools"
+	"github.com/ChristopherDavenport/workspace-mcp/toolset"
+)
+
+// placeKit is a peer kit whose derived places each have a directory of their own, so that a
+// write can be told to land in one place and not another.
+type placeKit struct {
+	*peerKit
+	mu    sync.Mutex
+	dirs  map[string]string // the directory of each derived place, by id
+	dials map[string]int    // how many times each derived place's offering was dialed
+}
+
+func newPlaceKit(t *testing.T, on bool) *placeKit {
+	t.Helper()
+	pk := &placeKit{dirs: map[string]string{}, dials: map[string]int{}}
+	pk.peerKit = newPeerKit(t, func(o *Options) {
+		o.PlaceArgument = on
+		base := o.Dial
+		o.Dial = func(ctx context.Context, argv []string) (sdk.Transport, error) {
+			id := argv[len(argv)-1]
+			if !strings.HasPrefix(id, "abcdef") {
+				return base(ctx, argv)
+			}
+			pk.mu.Lock()
+			defer pk.mu.Unlock()
+			pk.dials[id]++
+			dir, ws := localDir(t)
+			if old, ok := pk.dirs[id]; ok {
+				dir = old
+			} else {
+				pk.dirs[id] = dir
+			}
+			inner, err := offer.NewServer(offer.ServeOptions{Name: "place", Version: "test", Processes: true},
+				toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
+			if err != nil {
+				return nil, err
+			}
+			t.Cleanup(func() { inner.Close() })
+			st, ct := sdk.NewInMemoryTransports()
+			if _, err := inner.Connect(context.Background(), st, nil); err != nil {
+				return nil, err
+			}
+			return ct, nil
+		}
+	})
+	return pk
+}
+
+// sess is a parent session that made its place, driven without a transport.
+func (pk *placeKit) sess() *session {
+	pk.t.Helper()
+	s, err := pk.srv.newSession()
+	if err != nil {
+		pk.t.Fatal(err)
+	}
+	if _, err := s.makePlace(bounded(pk.t), makeArgs{}); err != nil {
+		pk.t.Fatal(err)
+	}
+	pk.t.Cleanup(func() { _ = s.end() })
+	return s
+}
+
+func (pk *placeKit) deriveIn(s *session) DeriveResult {
+	pk.t.Helper()
+	res, err := s.derive(bounded(pk.t))
+	if err != nil {
+		pk.t.Fatal(err)
+	}
+	var d DeriveResult
+	if err := json.Unmarshal([]byte(res.Output.Text), &d); err != nil {
+		pk.t.Fatal(err)
+	}
+	return d
+}
+
+// call is a call of the session's relayed tools as a client makes it: its claim first, which
+// may rewrite the arguments, then the call.
+func (pk *placeKit) call(s *session, tool, args string) (string, error) {
+	pk.t.Helper()
+	ctx := agenttool.ContextWithTasks(bounded(pk.t), nil)
+	c := bind.Call{Tool: tool, Call: agenttool.Call{ID: tool + "-call", Args: json.RawMessage(args)}}
+	f, err := s.l.Facts(ctx, c)
+	if err != nil {
+		return err.Error(), err
+	}
+	if f.Rewrite != nil {
+		c.Args = f.Rewrite
+	}
+	res, err := s.l.Call(ctx, c)
+	if err != nil {
+		return err.Error(), err
+	}
+	return tools.Text(res), nil
+}
+
+func (pk *placeKit) childDir(t *testing.T) string {
+	t.Helper()
+	pk.mu.Lock()
+	defer pk.mu.Unlock()
+	if len(pk.dirs) != 1 {
+		t.Fatalf("derived places dialed: %v", pk.dirs)
+	}
+	for _, d := range pk.dirs {
+		return d
+	}
+	return ""
+}
+
+func exists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func TestThePlaceArgumentIsInEveryRelayedSchemaOnlyWhenOn(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		pk := newPlaceKit(t, on)
+		p := pk.session()
+		got, err := p.r.Tools(bounded(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		relayed := map[string]bool{}
+		for _, w := range pk.srv.rel.tools {
+			relayed[w.Name()] = true
+		}
+		n := 0
+		for _, g := range got {
+			b, _ := json.Marshal(g)
+			has := strings.Contains(string(b), placeDescription)
+			switch {
+			case relayed[g.Name()]:
+				n++
+				if has != on {
+					t.Errorf("on=%v: the schema of %s has the place argument: %v", on, g.Name(), has)
+				}
+				if !on {
+					w := pk.srv.rel.tools[0]
+					for _, x := range pk.srv.rel.tools {
+						if x.Name() == g.Name() {
+							w = x
+						}
+					}
+					a, _ := readOf(g)
+					b, _ := readOf(w)
+					if !reflect.DeepEqual(a, b) {
+						t.Errorf("off: %s is not the relay's record", g.Name())
+					}
+				}
+			case has:
+				t.Errorf("on=%v: %s is not relayed and takes the place argument", on, g.Name())
+			}
+		}
+		if n == 0 {
+			t.Fatal("no relayed tool listed")
+		}
+		// The relay's own records never change: sameListing compares them.
+		for _, w := range pk.srv.rel.tools {
+			if strings.Contains(string(w.Definition.Parameters), placeDescription) {
+				t.Errorf("the relay's record of %s was changed", w.Name())
+			}
+		}
+	}
+}
+
+func TestAWriteWithPlaceLandsInTheDerivedPlaceAndTheReverse(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	d := pk.deriveIn(s)
+	if text, err := pk.call(s, "write", `{"path":"a.txt","content":"child","place":"`+d.Handle+`"}`); err != nil {
+		t.Fatalf("write in p1: %v: %s", err, text)
+	}
+	cd := pk.childDir(t)
+	if b, err := os.ReadFile(filepath.Join(cd, "a.txt")); err != nil || string(b) != "child" {
+		t.Errorf("the child's file: %q, %v", b, err)
+	}
+	if exists(filepath.Join(pk.m.dir, "a.txt")) {
+		t.Error("the write reached the parent's place")
+	}
+	if _, err := pk.call(s, "write", `{"path":"b.txt","content":"parent"}`); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(pk.m.dir, "b.txt")) || exists(filepath.Join(cd, "b.txt")) {
+		t.Error("a write with no place did not stay in the parent's place")
+	}
+	// A read with place sees the child's file, not the parent's.
+	if text, err := pk.call(s, "read", `{"path":"a.txt","place":"p1"}`); err != nil || !strings.Contains(text, "child") {
+		t.Errorf("read in p1: %q, %v", text, err)
+	}
+	if _, err := pk.call(s, "read", `{"path":"a.txt"}`); err == nil {
+		t.Error("the parent has the child's file")
+	}
+}
+
+func TestARoutedCallsFactsAreThePlacesWithThePlaceSubject(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	d := pk.deriveIn(s)
+	ctx := bounded(t)
+	subjects := func(args string) []string {
+		f, err := s.l.Facts(ctx, bind.Call{Tool: "write", Call: agenttool.Call{ID: "w", Args: json.RawMessage(args)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range f.Calls {
+			out = append(out, c.Text)
+		}
+		return out
+	}
+	with := subjects(`{"path":"a.txt","content":"x","place":"` + d.Handle + `"}`)
+	if !slicesHas(with, "place:p1") {
+		t.Errorf("facts of a routed call: %v", with)
+	}
+	for _, x := range with {
+		for _, id := range pk.m.ids() {
+			if strings.Contains(x, id) {
+				t.Errorf("a claim names a place id: %v", with)
+			}
+		}
+	}
+	if without := subjects(`{"path":"a.txt","content":"x"}`); slicesHas(without, "place:p1") {
+		t.Errorf("facts of a call with no place: %v", without)
+	}
+	// An empty claim stays empty and non-nil; a claim of the call itself is left alone.
+	if f := withPlaceSubject(noSubjects(), "p1"); f.Calls == nil || len(f.Calls) != 1 {
+		t.Errorf("an empty claim with the subject: %+v", f)
+	}
+	if f := withPlaceSubject(agenttool.Facts{}, "p1"); f.Calls != nil {
+		t.Errorf("a claim of the call itself: %+v", f)
+	}
+}
+
+func slicesHas(s []string, x string) bool {
+	for _, y := range s {
+		if y == x {
+			return true
+		}
+	}
+	return false
+}
+
+func TestARoutedCallUsesTheRoutedSessionsGuard(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	d := pk.deriveIn(s)
+	// The first call opens the place.
+	if _, err := pk.call(s, "ls", `{"place":"`+d.Handle+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	es := s.embeddedSessions()
+	if len(es) != 1 {
+		t.Fatalf("embedded sessions: %d", len(es))
+	}
+	var parentGuard, childGuard atomic.Int32
+	s.l.guard = func(context.Context, string, []byte) error { parentGuard.Add(1); return errors.New("parent guard") }
+	es[0].l.guard = func(context.Context, string, []byte) error { childGuard.Add(1); return errors.New("child guard") }
+	text, err := pk.call(s, "write", `{"path":"g.txt","content":"x","place":"p1"}`)
+	if err == nil || !strings.Contains(text, "child guard") || parentGuard.Load() != 0 || childGuard.Load() == 0 {
+		t.Errorf("routed write: %q, %v (parent guard %d, child guard %d)", text, err, parentGuard.Load(), childGuard.Load())
+	}
+	if _, err := pk.call(s, "write", `{"path":"g.txt","content":"x"}`); err == nil || !strings.Contains(err.Error(), "parent guard") {
+		t.Errorf("an unrouted write: %v", err)
+	}
+}
+
+func TestAPlaceArgumentThatNamesNoOpenPlaceIsRefusedInFixedWords(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	d1, d2, d3 := pk.deriveIn(s), pk.deriveIn(s), pk.deriveIn(s)
+	call := func(h string) string {
+		text, err := pk.call(s, "ls", `{"place":"`+h+`"}`)
+		if err == nil {
+			t.Fatalf("a call in %s was not refused: %s", h, text)
+		}
+		return text
+	}
+	if text := call("p9"); !strings.Contains(text, `no derived place with the handle "p9" is open`) {
+		t.Errorf("unknown: %q", text)
+	}
+	// dropped: the table forgets it, and the handle is unknown to calls.
+	if _, err := pk.call(s, "ls", `{"place":"`+d1.Handle+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.drop(bounded(t), d1.Handle); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	n := len(s.table)
+	s.mu.Unlock()
+	if n != 0 {
+		t.Errorf("the table holds %d entries after a drop", n)
+	}
+	if text := call(d1.Handle); !strings.Contains(text, "is open to this session") || !strings.Contains(text, "no derived place") {
+		t.Errorf("dropped: %q", text)
+	}
+	// held: a peer opened p2 and returned it.
+	c2 := pk.open(d2.Secret)
+	c2.must("return", `{}`)
+	if text := call(d2.Handle); !strings.Contains(text, "held or brought") {
+		t.Errorf("held: %q", text)
+	}
+	// open through another connection.
+	c3 := pk.open(d3.Secret)
+	if text := call(d3.Handle); !strings.Contains(text, "open through another connection") {
+		t.Errorf("another connection: %q", text)
+	}
+	_ = c3
+	// A key in another case is refused, naming it; the place argument must be a string.
+	if text, err := pk.call(s, "ls", `{"Place":"p1"}`); err == nil || !strings.Contains(text, `"Place"`) {
+		t.Errorf("a Place key: %q, %v", text, err)
+	}
+	if _, err := pk.call(s, "ls", `{"place":3}`); err == nil {
+		t.Error("a place that is not a string was taken")
+	}
+	if _, err := pk.call(s, "ls", `{"place":""}`); err == nil {
+		t.Error("an empty place was taken")
+	}
+	for _, id := range pk.m.ids() {
+		for _, x := range []string{call("p9"), call(d1.Handle), call(d2.Handle), call(d3.Handle)} {
+			if strings.Contains(x, id) {
+				t.Errorf("a refusal names a place id: %s", x)
+			}
+		}
+	}
+}
+
+func TestTwoFirstCallsInAPlaceOpenItOnce(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	d := pk.deriveIn(s)
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := pk.call(s, "ls", `{"place":"`+d.Handle+`"}`)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	pk.mu.Lock()
+	defer pk.mu.Unlock()
+	for id, n := range pk.dials {
+		if n != 1 {
+			t.Errorf("the place %s was dialed %d times", id, n)
+		}
+	}
+	if len(pk.dials) != 1 {
+		t.Errorf("dials: %v", pk.dials)
+	}
+}
+
+func TestAPlaceOpenedForACallCannotBeRedeemedAndTheReverse(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	d := pk.deriveIn(s)
+	if _, err := pk.call(s, "ls", `{"place":"p1"}`); err != nil {
+		t.Fatal(err)
+	}
+	if text, isErr := pk.session().do("make", `{"secret":"`+d.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+		t.Errorf("redeeming a place a call holds: %q, %v", text, isErr)
+	}
+	// The reverse is in the refusal test (another connection); here the place comes back to
+	// the secret once the parent's embedded session lets go.
+}
+
+func TestTheParentsEndRestsTheEmbeddedPlaceAndTheSecretOpensItAgain(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	d := pk.deriveIn(s)
+	if _, err := pk.call(s, "write", `{"path":"a.txt","content":"x","place":"p1"}`); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.end() // the parent is left with a live peer: that is an error of the end, not of this test
+	if len(pk.m.rested) != 1 {
+		t.Fatalf("the maker was asked to rest %v", pk.m.rested)
+	}
+	s.mu.Lock()
+	n := len(s.table)
+	s.mu.Unlock()
+	if n != 0 {
+		t.Errorf("the table holds %d entries after the end", n)
+	}
+	again := pk.open(d.Secret)
+	if len(pk.m.reopened) != 1 {
+		t.Errorf("reopened %v", pk.m.reopened)
+	}
+	// The work done through the argument is in the place.
+	if b, err := os.ReadFile(filepath.Join(pk.childDir(t), "a.txt")); err != nil || string(b) != "x" {
+		t.Errorf("the file: %q, %v", b, err)
+	}
+	again.must("return", `{}`)
+}
+
+func TestATaskInAnEmbeddedPlaceKeepsTheParentActive(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	pk.deriveIn(s)
+	if _, err := pk.call(s, "ls", `{"place":"p1"}`); err != nil {
+		t.Fatal(err)
+	}
+	before := s.active()
+	es := s.embeddedSessions()
+	if len(es) != 1 {
+		t.Fatalf("embedded: %d", len(es))
+	}
+	release := es[0].hold()
+	if got := s.active(); got != before+1 {
+		t.Errorf("active with a task in the embedded place: %d, want %d", got, before+1)
+	}
+	release()
+	if got := s.active(); got != before {
+		t.Errorf("active after the task: %d, want %d", got, before)
+	}
+}
+
+// resumer is an executor that finds tasks again, or says they are lost.
+type resumer struct {
+	bind.Executor
+	task agenttool.Task
+	seen atomic.Int32
+}
+
+func (r *resumer) ResumeTask(context.Context, string, agenttool.Background) (agenttool.Task, error) {
+	r.seen.Add(1)
+	if r.task == nil {
+		return nil, agenttool.ErrTaskLost
+	}
+	return r.task, nil
+}
+
+func TestATaskStartedWithAPlaceResumesInThatPlace(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	pk.deriveIn(s)
+	if _, err := pk.call(s, "ls", `{"place":"p1"}`); err != nil {
+		t.Fatal(err)
+	}
+	es := s.embeddedSessions()[0]
+	own, there := &resumer{}, &resumer{task: fakeTask{}}
+	s.l.mu.Lock()
+	s.l.x = own
+	s.l.mu.Unlock()
+	es.l.mu.Lock()
+	es.l.x = there
+	es.l.mu.Unlock()
+	got, err := s.l.ResumeTask(bounded(t), "background", agenttool.Background{ID: "7"})
+	if err != nil || got == nil || there.seen.Load() != 1 {
+		t.Errorf("resume: %v, %v (embedded asked %d times)", got, err, there.seen.Load())
+	}
+	// A task nobody has is lost.
+	there.task = nil
+	if _, err := s.l.ResumeTask(bounded(t), "background", agenttool.Background{ID: "8"}); !errors.Is(err, agenttool.ErrTaskLost) {
+		t.Errorf("a lost task: %v", err)
+	}
+}
+
+type fakeTask struct{ agenttool.Task }
+
+// The place's own tools ignore a field they do not know, so "refused as today" is: not
+// routed. A child's session and a server with the option off send the call to their own place.
+func TestAChildSessionAndAServerWithTheOptionOffDoNotRouteThePlaceArgument(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		pk := newPlaceKit(t, on)
+		parent := pk.parent()
+		pk.derive(parent)
+		d2 := pk.derive(parent)
+		child := pk.open(d2.Secret) // p2
+		child.must("write", `{"path":"c.txt","content":"child","place":"p1"}`)
+		pk.mu.Lock()
+		dirs := len(pk.dirs)
+		pk.mu.Unlock()
+		if dirs != 1 {
+			t.Errorf("on=%v: a child's call with a place opened another place: %d dialed", on, dirs)
+		}
+		if b, err := os.ReadFile(filepath.Join(pk.childDir(t), "c.txt")); err != nil || string(b) != "child" {
+			t.Errorf("on=%v: the child's own place: %q, %v", on, b, err)
+		}
+		if !on {
+			parent.must("write", `{"path":"p.txt","content":"parent","place":"p1"}`)
+			if !exists(filepath.Join(pk.m.dir, "p.txt")) {
+				t.Error("off: a write with a place did not stay in the parent's place")
+			}
+		}
+	}
+}
