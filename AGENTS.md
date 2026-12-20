@@ -147,6 +147,9 @@ until it is switched to this one.
   session (`connection.go`'s `Conn`, ended with it), the redeem header at initialize
   (`Conn.Redeem`), the bearer token, loopback Host and no Origin; `command`'s `listen.go` holds
   `--listen`'s flags, the token file, the unix socket and the serving loop.
+  With `Options.PlaceArgument` (`placearg.go`, `placetools.go`) a parent's relayed tools, check tools and `return`
+  take an optional `place` (a handle): the call goes to an embedded session of that derived place, opened by handle
+  through `openDerivedWith` (no secret), kept in the parent's `table`, ended with the parent.
   The parent's session knows a child by its handle alone: every result of the parent's session
   has the children's place ids taken out (`clean`), and no secret is in any result.
   Services (`services.go`, machine 4): `Options.Services` has a `ServiceReader` (the host program reads the

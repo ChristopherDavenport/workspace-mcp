@@ -576,6 +576,38 @@ process holds them all, so a peer's place can be opened by a connection of anoth
 
 A Go program serves the same over its own listener with `box.Server.HTTPHandler`.
 
+### One connection, several places (`place_argument`)
+
+For a host whose sub-agents share the parent's one MCP connection and cannot open a connection each.
+With `"place_argument": true` in the box config (`box.Options.PlaceArgument`; off by default, with every
+schema as it was) a parent's session gives its relayed tools (`read`, `write`, `edit`, `glob`, `grep`,
+`ls`, `bash`, `background` and the language tools) and `check`, `check_status`, `check_output` and
+`return` an optional `place`: a handle from `derive` (such as `p1`). The call then acts in that derived
+place instead of the session's own. The box opens the place on first use, inside the same process, as a
+session of its own that holds it as a peer's connection would, and a call without `place` is unchanged.
+
+- It is focus, not isolation: any handle this session derived may be named by any call on the
+  connection. A harness that wants isolation gives each sub-agent its own connection (`--listen`) and
+  a redeem secret.
+- A call's claim is the place's own with the subject `place:<handle>` (the handle, never the place id), so
+  a policy can allow or ask by place.
+- `return` with `place` hands that place's work over as the peer's own `return` does: the place is held,
+  `derived` shows it, and `bring <handle>` brings it. A place open in this session shows as `working (open in
+  this session)` in `derived`, and its secret opens nothing while the parent holds it (and the other way:
+  a place a peer opened is refused, saying it is open through another connection). When the parent's
+  session ends, each such place rests, and its secret opens it again.
+- A derived place has its parent's ecosystem-derived checks, as fixed when the parent was made, however it
+  is opened (by a secret, or through `place`); its runs are over its own place.
+- The other tools do not take `place` (a `place` key is refused, naming it): `make`, `abandon`, `status`,
+  `discards`, `fetch`, `sweep`, `derive`, `drop`, `bring`, `derived`; the service tools say they act on the
+  session's own place.
+- Limits: the file and process methods of the offering that are not tools stay on the session's own
+  place. A task that was started with `place` is found again by trying this session's place and then each
+  open place, so two places that use the same task id may be confused. Each open place is one more
+  connection to a place's program, and counts for the parent's idle tracking (`--session-idle`) while a task
+  or process runs in it. The schemas of a peer's own connection list `place` when the option is on, and a
+  call that names it there is not routed (a peer's session acts in its own place only).
+
 ### Services
 
 `services` in the config starts containers beside each place: a database a test needs, with
