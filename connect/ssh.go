@@ -82,6 +82,19 @@ func (d *sshDialer) check() error {
 	if d.o.LanguageServersMax > 0 && len(d.o.LanguageServers) == 0 {
 		return errors.New("language servers max is set but no language server is")
 	}
+	for _, name := range d.o.EcosystemChecks {
+		if !languageName(name) || strings.HasPrefix(name, "-") {
+			return fmt.Errorf("ecosystem %q for checks is not an ecosystem name ([a-z0-9-]+ or all)", name)
+		}
+	}
+	if c := d.o.Checks; c != "" {
+		if strings.TrimSpace(c) == "" || strings.HasPrefix(c, "-") {
+			return fmt.Errorf("the remote checks file %q is empty or begins with -", c)
+		}
+		if err := checkShellValue("checks file", c); err != nil {
+			return err
+		}
+	}
 	for _, e := range d.o.Env {
 		if name, _, ok := strings.Cut(e, "="); !ok || name == "" {
 			// The entry's value is not repeated: it may be a secret.
@@ -132,6 +145,10 @@ func languageName(name string) bool {
 // whose serve has no --language-servers flag.
 const languageUnsupported = 67
 
+// checksUnsupported is the serve script's exit status for a remote program
+// whose serve lacks --ecosystem-checks or --checks, when one is asked for.
+const checksUnsupported = 68
+
 // readyLine is what the serve script says just before it becomes the server.
 const readyLine = "ws-ready"
 
@@ -159,6 +176,12 @@ func (d *sshDialer) serveScript(c *sshChosen) (string, error) {
 			words += " " + q.quote("language servers max", "--language-servers-max="+strconv.Itoa(d.o.LanguageServersMax))
 		}
 	}
+	if len(d.o.EcosystemChecks) > 0 {
+		words += " " + q.quote("ecosystem checks", "--ecosystem-checks="+strings.Join(d.o.EcosystemChecks, ","))
+	}
+	if d.o.Checks != "" {
+		words += " " + q.quote("checks file", "--checks="+d.o.Checks)
+	}
 	s := []string{
 		"set -f",
 		"p=" + q.quote("program", c.program),
@@ -172,14 +195,23 @@ func (d *sshDialer) serveScript(c *sshChosen) (string, error) {
 		s = append(s, "s=$("+c.hasher+` < "$p")`,
 			`[ "${s%% *}" = `+q.quote("checksum", c.sum)+` ] || { echo "$p: the cached copy has changed" >&2; exit 127; }`)
 	}
-	if len(d.o.LanguageServers) > 0 {
-		// A program too old to know the flag is found out before anything runs: its
+	if len(d.o.LanguageServers) > 0 || len(d.o.EcosystemChecks) > 0 || d.o.Checks != "" {
+		// A program too old to know a flag is found out before anything runs: its
 		// serve -h, which prints the flags and serves nothing, does not name it.
 		probe := `"$p"`
 		for _, w := range d.p.Prefix {
 			probe += " " + q.quote("prefix word", w)
 		}
-		s = append(s, `case "$(`+probe+` serve -h 2>&1 </dev/null)" in *language-servers*) ;; *) echo "$p: this program does not serve language tools (its serve has no --language-servers flag)" >&2; exit `+strconv.Itoa(languageUnsupported)+`;; esac`)
+		s = append(s, `h=$(`+probe+` serve -h 2>&1 </dev/null)`)
+		if len(d.o.LanguageServers) > 0 {
+			s = append(s, `case "$h" in *language-servers*) ;; *) echo "$p: this program does not serve language tools (its serve has no --language-servers flag)" >&2; exit `+strconv.Itoa(languageUnsupported)+`;; esac`)
+		}
+		if len(d.o.EcosystemChecks) > 0 {
+			s = append(s, `case "$h" in *ecosystem-checks*) ;; *) echo "$p: this program does not derive checks (its serve has no --ecosystem-checks flag)" >&2; exit `+strconv.Itoa(checksUnsupported)+`;; esac`)
+		}
+		if d.o.Checks != "" {
+			s = append(s, `case "$h" in *" -checks"*) ;; *) echo "$p: this program does not serve a checks file (its serve has no --checks flag)" >&2; exit `+strconv.Itoa(checksUnsupported)+`;; esac`)
+		}
 	}
 	s = append(s,
 		"set --",
@@ -398,6 +430,8 @@ func (s *sshStream) ended() error {
 		return s.d.errorf(stderr, "there is no directory to serve: %w", exit)
 	case languageUnsupported:
 		return s.d.errorf(stderr, "the remote program does not serve language tools: %w", exit)
+	case checksUnsupported:
+		return s.d.errorf(stderr, "the remote program does not serve the checks flags asked for: %w", exit)
 	}
 	return s.d.failure("the server ended before it answered", exit, stderr)
 }

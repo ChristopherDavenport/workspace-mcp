@@ -567,3 +567,122 @@ func TestSSHServesLanguageTools(t *testing.T) {
 		t.Errorf("the remote offers no language set: %v", r.Sets())
 	}
 }
+
+func TestSSHRefusesBadChecksOptions(t *testing.T) {
+	ok := SSHTarget{Host: "box", Path: "/srv"}
+	p := Provision{Name: "workspace-mcp"}
+	for _, tc := range []struct {
+		o    SSHOptions
+		want string
+	}{
+		{SSHOptions{EcosystemChecks: []string{"a b"}}, "not an ecosystem name"},
+		{SSHOptions{EcosystemChecks: []string{"$(x)"}}, "not an ecosystem name"},
+		{SSHOptions{EcosystemChecks: []string{"'"}}, "not an ecosystem name"},
+		{SSHOptions{EcosystemChecks: []string{"go;rm"}}, "not an ecosystem name"},
+		{SSHOptions{EcosystemChecks: []string{"go\nrust"}}, "not an ecosystem name"},
+		{SSHOptions{EcosystemChecks: []string{"-go"}, Checks: ""}, "not an ecosystem name"},
+		{SSHOptions{EcosystemChecks: []string{"go,rust"}}, "not an ecosystem name"},
+		{SSHOptions{EcosystemChecks: []string{""}}, "not an ecosystem name"},
+		{SSHOptions{Checks: "  "}, "empty or begins with -"},
+		{SSHOptions{Checks: "-x"}, "empty or begins with -"},
+		{SSHOptions{Checks: "/etc/a\nb"}, "control character"},
+		{SSHOptions{Checks: "/etc/a'b"}, "single quote"},
+		{SSHOptions{Checks: "/etc/a\\b"}, "backslash"},
+	} {
+		tc.o.Program = "/nonexistent/ssh"
+		_, err := SSH(ok, p, tc.o)(context.Background())
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%+v: %v, want %q", tc.o, err, tc.want)
+		}
+	}
+}
+
+// The serve script passes the checks flags exactly when they are set, quoted,
+// and finds out a program without them only when they are asked for.
+func TestSSHServeScriptChecks(t *testing.T) {
+	dir := t.TempDir()
+	prog := func(name, help string) string {
+		path := filepath.Join(dir, name)
+		must(t, os.WriteFile(path, []byte("#!/bin/sh\ncase \"$*\" in\n*\"serve -h\") echo '"+help+"' >&2;;\n*) echo ran \"$@\";;\nesac\n"), 0o755))
+		return path
+	}
+	both := prog("both", "Usage of serve:\n  -checks string\n  -ecosystem-checks string\n  -dir string")
+	onlyEco := prog("eco", "Usage of serve:\n  -ecosystem-checks string\n  -dir string")
+	old := prog("old", "Usage of serve:\n  -dir string")
+	script := func(program string, o SSHOptions) (string, error) {
+		d := &sshDialer{t: SSHTarget{Host: "box", Path: "/srv"}, p: Provision{Name: "workspace-mcp", Prefix: []string{"workspace-mcp"}}, o: o}
+		return d.serveScript(&sshChosen{program: program, dir: dir})
+	}
+	run := func(s string) (string, int) {
+		cmd := exec.Command("sh", "-c", s)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir}
+		out, err := cmd.CombinedOutput()
+		code := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		}
+		return string(out), code
+	}
+	for _, tc := range []struct {
+		name     string
+		program  string
+		o        SSHOptions
+		code     int
+		contains []string
+		absent   []string
+	}{
+		{"none, old program", old, SSHOptions{}, 0, []string{"ws-ready"}, []string{"checks"}},
+		{"ecosystems", both, SSHOptions{EcosystemChecks: []string{"go", "rust"}}, 0, []string{"ws-ready", "--ecosystem-checks=go,rust"}, []string{"--checks"}},
+		{"file with a space", both, SSHOptions{Checks: "/etc/my checks.json"}, 0, []string{"ws-ready", "--checks=/etc/my checks.json"}, []string{"--ecosystem-checks"}},
+		{"file with shell syntax stays literal", both, SSHOptions{Checks: "/etc/$(x);y.json"}, 0, []string{"--checks=/etc/$(x);y.json"}, nil},
+		{"both", both, SSHOptions{EcosystemChecks: []string{"all"}, Checks: "/etc/c.json"}, 0, []string{"--ecosystem-checks=all", "--checks=/etc/c.json"}, nil},
+		{"ecosystems, old program", old, SSHOptions{EcosystemChecks: []string{"go"}}, checksUnsupported, []string{"no --ecosystem-checks flag"}, []string{"ws-ready", "ran "}},
+		{"file, old program", old, SSHOptions{Checks: "/etc/c.json"}, checksUnsupported, []string{"no --checks flag"}, []string{"ws-ready", "ran "}},
+		{"file, program with only ecosystem checks", onlyEco, SSHOptions{Checks: "/etc/c.json"}, checksUnsupported, []string{"no --checks flag"}, []string{"ws-ready"}},
+		{"ecosystems, program with only ecosystem checks", onlyEco, SSHOptions{EcosystemChecks: []string{"go"}}, 0, []string{"ws-ready"}, nil},
+	} {
+		s, err := script(tc.program, tc.o)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if strings.ContainsAny(s, "!\\") || strings.Contains(s, "\n") {
+			t.Errorf("%s: the script has a !, a backslash or a newline: %s", tc.name, s)
+		}
+		out, code := run(s)
+		if code != tc.code {
+			t.Errorf("%s: exit %d, want %d: %q", tc.name, code, tc.code, out)
+		}
+		for _, w := range tc.contains {
+			if !strings.Contains(out, w) {
+				t.Errorf("%s: output lacks %q: %q", tc.name, w, out)
+			}
+		}
+		for _, w := range tc.absent {
+			if strings.Contains(out, w) {
+				t.Errorf("%s: output has %q: %q", tc.name, w, out)
+			}
+		}
+	}
+}
+
+// A dial with ecosystem checks over a directory holding a go.mod reaches the
+// remote's check set.
+func TestSSHServesEcosystemChecks(t *testing.T) {
+	f := newFakeRemote(t)
+	proj := filepath.Join(f.home, "project")
+	must(t, os.Mkdir(proj, 0o755))
+	must(t, os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module example.test/x\n\ngo 1.22\n"), 0o644))
+	o := f.options()
+	o.EcosystemChecks = []string{"go"}
+	r, err := dialSSH(t, f, "ssh://box/~/project", selfProvision(t), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range r.Sets() {
+		if s.ID == "workspace-mcp/check" {
+			return
+		}
+	}
+	t.Errorf("the remote offers no check set: %v", r.Sets())
+}

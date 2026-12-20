@@ -991,8 +991,13 @@ name is checked as an ecosystem name (`[a-z0-9-]+`, or `all`), and naming one is
 consent to start its server on the remote. The serve script first runs the remote
 program's `serve -h`, which serves nothing, and a program whose flags do not name
 `language-servers` is not run: the dial's error says the remote program does not
-serve language tools. A checks file is not passed this way: it is the remote
-machine's own (`serve --checks`, which it reads there).
+serve language tools. `SSHOptions.EcosystemChecks` adds `--ecosystem-checks=<comma list>`
+(each name `[a-z0-9-]+`, not starting with `-`, or `all`), and `SSHOptions.Checks` adds
+`--checks=<path>`: a path on the remote to a checks file, never copied from this
+machine, which the remote's serve refuses inside the served directory. The probe
+looks for `ecosystem-checks` and `-checks` in `serve -h` only when the field is set;
+the checks run on the remote in place and are never definitive. `--project-file`
+and `--servers` are not passed (a project's file needs an ask the remote cannot make).
 
 **How it ends.** Closing the connection closes the server's standard input,
 which ends it and the processes it started; an ssh that does not then exit is
