@@ -112,6 +112,11 @@ type Options struct {
 	// names of the checks derived when a persistent place was first made, so that a later
 	// session can say one is gone. Empty keeps it in memory, for as long as the server lives.
 	StateDir string
+	// PlaceExists says whether the maker still has a place's directory in StateDir. When
+	// set, the box removes from its kept records (box-kept/<id>.json and
+	// <id>.peers.json) those of a place that is gone, at its start and at each sweep. nil
+	// keeps them until they age out. A place whose record is being written exists.
+	PlaceExists func(id string) bool
 	// Peers bound the derived places a parent's session holds, when the maker keeps
 	// them (workspace.Deriver, PeerPlaces and Bringer): how many at once, and how long
 	// one waits to be opened. Without those interfaces the peer tools are not offered

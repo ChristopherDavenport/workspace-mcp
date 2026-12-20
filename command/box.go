@@ -23,6 +23,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -424,6 +425,7 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		Peers:           box.Peers{Max: cfg.PeersMax},
 		EcosystemChecks: box.EcosystemChecks{Enabled: cfg.EcosystemChecks.enabled()},
 		StateDir:        cfg.StateDir,
+		PlaceExists:     placeDirExists(cfg.StateDir),
 		Checks:          cfg.Checks,
 		KeptRuns:        m.KeptRuns(),
 		ClipBytes:       cfg.CheckClipBytes,
@@ -649,4 +651,17 @@ func (e ecoChecks) check() error {
 		}
 	}
 	return nil
+}
+
+// placeDirExists says whether the maker's state directory still holds the place's
+// directory (checkout's placeDir: <state dir>/<id>). An error other than absence counts
+// as present, so a record is never removed on a doubt. With no state directory it is nil.
+func placeDirExists(state string) func(string) bool {
+	if state == "" {
+		return nil
+	}
+	return func(id string) bool {
+		_, err := os.Stat(filepath.Join(state, id))
+		return err == nil || !errors.Is(err, fs.ErrNotExist)
+	}
 }

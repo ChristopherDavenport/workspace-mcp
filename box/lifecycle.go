@@ -184,6 +184,7 @@ func (s *session) sweepTool() agenttool.Tool {
 					s.srv.forgetChecks(w.ID)
 				}
 			}
+			s.srv.pruneKept()
 			return done(sw, nil)
 		},
 		nil)

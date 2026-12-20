@@ -8,6 +8,12 @@ package box
 // per child: its handle, the SHA-256 of its secret (never the secret), its place id, the
 // state last known and when it was derived. A process that finds the parent again rebuilds
 // the entries of the children the maker still holds.
+//
+// A crash between the maker's derive and the record write leaves a child the record does
+// not name. The next find drops it (reclaimOrphans): no work can be lost, since nobody ever
+// opened it and no secret for it was ever given out. A child the record names is never
+// dropped, only kept (keepChild). A record whose place directory is gone is removed at
+// start and at each sweep (pruneKept, Options.PlaceExists).
 
 import (
 	"context"

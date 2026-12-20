@@ -326,3 +326,47 @@ func TestARecordNamingAnotherParentsChildDropsNothing(t *testing.T) {
 		t.Error("the other parent's child was ended")
 	}
 }
+
+// A record whose place directory is gone is removed, at the server's start and at a
+// sweep; the records of a place that still has its directory stay.
+func TestStaleKeptRecordsAreRemovedWithTheirPlace(t *testing.T) {
+	state := t.TempDir()
+	kd := filepath.Join(state, "box-kept")
+	if err := os.MkdirAll(kd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const live, dead = "0123456789ab", "ba9876543210"
+	if err := os.Mkdir(filepath.Join(state, live), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func() {
+		for _, id := range []string{live, dead} {
+			for _, suffix := range []string{".json", ".peers.json"} {
+				if err := os.WriteFile(filepath.Join(kd, id+suffix), []byte(`{}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	exists := func(id string) bool { _, err := os.Stat(filepath.Join(state, id)); return err == nil }
+	check := func(when string) {
+		t.Helper()
+		for _, suffix := range []string{".json", ".peers.json"} {
+			if _, err := os.Stat(filepath.Join(kd, dead+suffix)); err == nil {
+				t.Errorf("%s: the record %s of a gone place is still there", when, dead+suffix)
+			}
+			if _, err := os.Stat(filepath.Join(kd, live+suffix)); err != nil {
+				t.Errorf("%s: the record %s of a live place was removed", when, live+suffix)
+			}
+		}
+	}
+	// At start.
+	write()
+	k := newPeerKit(t, func(o *Options) { o.StateDir = state; o.PlaceExists = exists })
+	check("at start")
+	// At a sweep.
+	write()
+	s := k.session()
+	s.must("sweep", `{}`)
+	check("at a sweep")
+}
