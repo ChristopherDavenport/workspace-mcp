@@ -45,7 +45,6 @@ const (
 type makeArgs struct {
 	Mode       workspace.MakeMode `json:"mode,omitempty" desc:"clone (the default): the place holds clones of the repositories, isolated from them. rw: the person's own repositories, written in place; the place is not isolated, and the server must allow it"`
 	Persistent bool               `json:"persistent,omitempty" desc:"Keep the place across sessions: a later make over the same location finds it again. The server must allow it"`
-	Secret     string             `json:"secret,omitempty" desc:"The redeem secret of a derived place, from derive: this session opens that place instead of making one. It takes no mode or persistence, and is the harness's alone"`
 	Stamp      string             `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
@@ -89,11 +88,6 @@ func (s *session) makeTool() agenttool.Tool {
 // makeFacts claims the location the server makes over, and the mode and
 // persistence the call asks for beyond the default.
 func (s *session) makeFacts(a makeArgs) agenttool.Facts {
-	if a.Secret != "" {
-		// What the secret opens is the server's to say; the claim names that a derived
-		// place is opened, never the secret.
-		return agenttool.Facts{Calls: []agenttool.FactCall{subject("peer:open")}}
-	}
 	calls := []agenttool.FactCall{subject("location:" + s.srv.o.Request.Location)}
 	if a.Mode == workspace.ModeRW {
 		calls = append(calls, subject("mode:rw"))

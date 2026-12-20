@@ -44,18 +44,21 @@ func newHTTPKit(t *testing.T, o HTTPOptions, edit func(*Options)) *httpKit {
 	k := newPeerKit(t, edit)
 	o.Token = testToken
 	h := k.srv.HTTPHandler(o).(*connHandler)
+	h.wrongDelay = time.Millisecond // tests do not wait whole seconds
 	ts := httptest.NewServer(h)
 	t.Cleanup(ts.Close)
 	return &httpKit{peerKit: k, ts: ts, h: h}
 }
 
-// dial connects a client over HTTP, with the token and, when not empty, a redeem secret.
-func (k *httpKit) dial(secret string) (*psession, error) {
+// dial connects a client over HTTP, with the listener's token or, when token is not
+// empty, with that token of a derived place as its bearer.
+func (k *httpKit) dial(token string) (*psession, error) {
 	k.t.Helper()
-	hdr := http.Header{"Authorization": {"Bearer " + testToken}}
-	if secret != "" {
-		hdr.Set(RedeemHeader, secret)
+	bearer := testToken
+	if token != "" {
+		bearer = token
 	}
+	hdr := http.Header{"Authorization": {"Bearer " + bearer}}
 	r, err := connect.Connect(context.Background(), &sdk.StreamableClientTransport{
 		Endpoint:             k.ts.URL,
 		HTTPClient:           &http.Client{Transport: headerTransport{hdr}},
@@ -70,9 +73,9 @@ func (k *httpKit) dial(secret string) (*psession, error) {
 	return s, nil
 }
 
-func (k *httpKit) mustDial(secret string) *psession {
+func (k *httpKit) mustDial(token string) *psession {
 	k.t.Helper()
-	s, err := k.dial(secret)
+	s, err := k.dial(token)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -197,7 +200,7 @@ func TestAnHTTPConnectionWithASecretIsTheDerivedPlace(t *testing.T) {
 	}
 	// make, derive, drop and sweep are refused; the place's own tools work.
 	for tool, args := range map[string]string{
-		"make": `{}`, "derive": `{}`, "drop": `{"handle":"p1"}`, "sweep": `{}`, "make2": `{"secret":"x"}`,
+		"make": `{}`, "derive": `{}`, "drop": `{"handle":"p1"}`, "sweep": `{}`,
 	} {
 		name := strings.TrimSuffix(tool, "2")
 		text, isErr := child.do(name, args)
@@ -232,8 +235,7 @@ func TestAProbeBeforeInitializeDoesNotSpendTheSecret(t *testing.T) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+testToken)
-	req.Header.Set(RedeemHeader, d.Secret)
+	req.Header.Set("Authorization", "Bearer "+d.Secret)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +264,7 @@ func TestAProbeBeforeInitializeDoesNotSpendTheSecret(t *testing.T) {
 	}
 }
 
-func (k *httpKit) postBody(body, secret string) int {
+func (k *httpKit) postBody(body, token string) int {
 	k.t.Helper()
 	req, err := http.NewRequest(http.MethodPost, k.ts.URL, strings.NewReader(body))
 	if err != nil {
@@ -270,8 +272,7 @@ func (k *httpKit) postBody(body, secret string) int {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+testToken)
-	req.Header.Set(RedeemHeader, secret)
+	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		k.t.Fatal(err)
@@ -333,8 +334,9 @@ func TestOnlyASingleInitializeRedeemsAndTwoRacingOneSecretGiveOnePlace(t *testin
 	}
 }
 
-func TestAWrongSecretWaitsASecondAndNothingElseIsLimited(t *testing.T) {
+func TestAnUnknownBearerWaitsASecondAndAKnownOneIsNotLimited(t *testing.T) {
 	k := newHTTPKit(t, HTTPOptions{}, nil)
+	k.h.wrongDelay = wrongSecretDelay
 	parent := k.parent()
 	d := k.derive(parent)
 	var mu sync.Mutex
@@ -345,30 +347,32 @@ func TestAWrongSecretWaitsASecondAndNothingElseIsLimited(t *testing.T) {
 		mu.Unlock()
 	}
 	for i := 0; i < 20; i++ {
-		code, body := k.post(authed(map[string]string{RedeemHeader: "wrong"}))
-		if code != http.StatusForbidden || body != secretOpens+"\n" {
-			t.Fatalf("attempt %d: %d %q", i, code, body)
+		if code, _ := k.post(map[string]string{"Authorization": "Bearer wrong"}); code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: %d", i, code)
 		}
 	}
 	mu.Lock()
 	n := len(slept)
 	for _, d := range slept {
 		if d != time.Second {
-			t.Errorf("a wrong secret waited %v, want 1s", d)
+			t.Errorf("an unknown bearer waited %v, want 1s", d)
 		}
 	}
 	mu.Unlock()
 	if n != 20 {
-		t.Errorf("%d waits for 20 wrong secrets", n)
+		t.Errorf("%d waits for 20 unknown bearers", n)
 	}
-	// The right one opens its place at once: no wait, no block.
-	if code, _ := k.post(authed(map[string]string{RedeemHeader: d.Secret})); code != http.StatusOK {
-		t.Errorf("the right secret after 20 wrong: %d, want 200", code)
+	// The right ones open at once: no wait, no block.
+	if code, _ := k.post(authed(nil)); code != http.StatusOK {
+		t.Errorf("the listener's token after 20 wrong: %d, want 200", code)
+	}
+	if code, _ := k.post(map[string]string{"Authorization": "Bearer " + d.Secret}); code != http.StatusOK {
+		t.Errorf("the place's token after 20 wrong: %d, want 200", code)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(slept) != 20 {
-		t.Errorf("the right secret waited (%d waits)", len(slept))
+		t.Errorf("a right token waited (%d waits)", len(slept))
 	}
 }
 
@@ -442,10 +446,10 @@ func TestClosingTheServerSettlesEveryLiveSessionKind(t *testing.T) {
 
 func TestDeriveTellsWhereTheServerListensAndNeverTheToken(t *testing.T) {
 	k := newHTTPKit(t, HTTPOptions{}, nil)
-	k.srv.SetConnect(&ConnectInfo{URL: "http://127.0.0.1:1/", TokenFile: "/tmp/tok"})
+	k.srv.SetConnect(&ConnectInfo{URL: "http://127.0.0.1:1/", Socket: "/tmp/x.sock"})
 	parent := k.parent()
 	d := k.derive(parent)
-	if d.Connect == nil || d.Connect.URL != "http://127.0.0.1:1/" || d.Connect.TokenFile != "/tmp/tok" {
+	if d.Connect == nil || d.Connect.URL != "http://127.0.0.1:1/" || d.Connect.Socket != "/tmp/x.sock" {
 		t.Errorf("connect: %+v", d.Connect)
 	}
 	for _, text := range parent.told {

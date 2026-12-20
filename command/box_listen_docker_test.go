@@ -179,12 +179,15 @@ func TestDockerBoxListen(t *testing.T) {
 	if strings.Contains(stderr.String(), token) {
 		t.Error("the token is on stderr")
 	}
-	dial := func(secret string) *connect.Remote {
+	// dial connects with the listener's token, or, given a derived place's token, with
+	// that as the bearer.
+	dial := func(placeToken string) *connect.Remote {
 		t.Helper()
-		hdr := http.Header{"Authorization": {"Bearer " + token}}
-		if secret != "" {
-			hdr.Set(box.RedeemHeader, secret)
+		bearer := token
+		if placeToken != "" {
+			bearer = placeToken
 		}
+		hdr := http.Header{"Authorization": {"Bearer " + bearer}}
 		r, err := connect.Connect(ctx, &sdk.StreamableClientTransport{
 			Endpoint:   url,
 			HTTPClient: &http.Client{Transport: headerRoundTripper{hdr}},
@@ -203,15 +206,20 @@ func TestDockerBoxListen(t *testing.T) {
 	call(parent, "make", map[string]any{})
 	call(parent, "write", map[string]string{"path": "parent.txt", "content": "from the parent\n"})
 	var d box.DeriveResult
-	if err := json.Unmarshal([]byte(call(parent, "derive", map[string]any{})), &d); err != nil || d.Handle == "" || d.Secret == "" {
+	placeToken, verifier := dockerMintToken(t)
+	deriveOut := call(parent, "derive", map[string]any{"verifier": verifier})
+	if err := json.Unmarshal([]byte(deriveOut), &d); err != nil || d.Handle == "" {
 		t.Fatalf("derive: %+v, %v", d, err)
 	}
-	if d.Connect == nil || d.Connect.URL != url || d.Connect.TokenFile != tokenFile {
-		t.Errorf("derive says it connects at %+v, want %s and %s", d.Connect, url, tokenFile)
+	if strings.Contains(deriveOut, tokenFile) || strings.Contains(deriveOut, token) || strings.Contains(deriveOut, placeToken) || strings.Contains(deriveOut, verifier) {
+		t.Errorf("derive's result holds a credential, its hash or a path: %s", deriveOut)
+	}
+	if d.Connect == nil || d.Connect.URL != url {
+		t.Errorf("derive says it connects at %+v, want %s", d.Connect, url)
 	}
 
 	// The peer: another client of the process, opened in the derived place at once.
-	child := dial(d.Secret)
+	child := dial(placeToken)
 	defer child.Close()
 	if out, err := bash(child, "cat parent.txt"); err != nil || !strings.Contains(out, "from the parent") {
 		t.Errorf("the child does not see the parent's file as it stood: %v, %q", err, out)

@@ -141,13 +141,14 @@ until it is switched to this one.
   language tools refused by name (`guardLanguage`).
   A peer's place (`peers.go`, machine 2): `derive` and `drop` in the place set and
   `bring` and `derived` in the peer set, over the maker's `Deriver`, `PeerPlaces` and
-  `Bringer`. The server holds the redeem secrets (as hashes) and the children of every
-  session (`peerRegistry`), because one process holds a parent and its children; a persistent
+  `Bringer`. The harness makes a place's token and `derive` is given only its verifier (the SHA-256, never a token); the server holds the verifiers
+  (as hashes) and the children of every session (`peerRegistry`), because one process holds a parent and its children; a persistent
   parent's children are also recorded on the host (`peerkeep.go`: handle, secret hash, id, state, never the
   secret), so that a new process finding the place rebuilds the ones the maker still holds.
   `http.go` serves the server over HTTP (`Server.HTTPHandler`): one box session for each MCP
-  session (`connection.go`'s `Conn`, ended with it), the redeem header at initialize
-  (`Conn.Redeem`), the bearer token, loopback Host and no Origin; `command`'s `listen.go` holds
+  session (`connection.go`'s `Conn`, ended with it), the bearer naming the principal (the listener's token, or a derived place's token
+  whose hash is a verifier; the session is bound to it, any other bearer is 403 and an unknown one waits a second, at most eight
+  at once, then 429; in process `Server.ConnectDerived` takes the token as a Go argument), loopback Host and no Origin; `command`'s `listen.go` holds
   `--listen`'s flags, the token file, the unix socket and the serving loop.
   With `Options.PlaceArgument` (`placearg.go`, `placetools.go`) a parent's relayed tools, check tools and `return`
   take an optional `place` (a handle): the call goes to an embedded session of that derived place, opened by handle

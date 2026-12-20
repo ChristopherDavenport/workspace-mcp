@@ -159,12 +159,6 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 		return failed(err, nil)
 	}
 	defer s.srv.ends.Done()
-	if a.Secret != "" {
-		if a.Mode != "" || a.Persistent {
-			return failed(errors.New("a secret opens a derived place, which takes no mode or persistence"), nil)
-		}
-		return s.openDerived(ctx, a.Secret)
-	}
 	o := s.srv.o
 	mode := a.Mode
 	if mode == "" {

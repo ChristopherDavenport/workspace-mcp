@@ -38,8 +38,8 @@ type listenFlags struct {
 }
 
 func (l *listenFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&l.addr, "listen", "", "also serve over HTTP on this machine: 127.0.0.1:PORT, [::1]:PORT, localhost:PORT (port 0 picks one) or unix:/absolute/path.sock; each connection is a session with a place of its own, and one that presents X-Workspace-Redeem opens the derived place that secret names; needs --token-file unless it is a unix socket")
-	fs.StringVar(&l.tokenFile, "token-file", "", "the file holding the bearer token every HTTP request must carry; made (mode 0600, 32 random bytes) when it does not exist, else it must be a file of your own that others cannot read; outside --dir")
+	fs.StringVar(&l.addr, "listen", "", "also serve over HTTP on this machine: 127.0.0.1:PORT, [::1]:PORT, localhost:PORT (port 0 picks one) or unix:/absolute/path.sock; each connection is a session with a place of its own, and one whose bearer is a derived place's token (whose SHA-256 derive was given) opens that place; any other bearer waits a second for its 401; needs --token-file unless it is a unix socket")
+	fs.StringVar(&l.tokenFile, "token-file", "", "the file holding the bearer token of a parent's HTTP sessions (a derived place's own token opens that place alone); made (mode 0600, 32 random bytes) when it does not exist, else it must be a file of your own that others cannot read; outside --dir")
 	fs.DurationVar(&l.idle, "session-idle", 30*time.Minute, "how long an HTTP session may be idle before it ends: none of its requests (or its event stream) open, no task or process of it running; a peer's place then rests, a persistent place is left for the next make, a throwaway place ends as a hang-up ends it (returned)")
 	fs.IntVar(&l.maxSessions, "max-sessions", 16, "the most HTTP sessions held at once; more are refused with 503")
 	fs.BoolVar(&l.noStdio, "no-stdio", false, "with --listen, do not serve standard input and output (a terminal or /dev/null as input is never served)")
@@ -172,9 +172,6 @@ func startListener(bs *BoxServer, lf listenFlags, dir string, stderr io.Writer) 
 		}
 		l.info.URL = "http://" + l.ln.Addr().String() + "/"
 	}
-	if lf.tokenFile != "" {
-		l.info.TokenFile = lf.tokenFile
-	}
 	l.srv = &http.Server{Handler: bs.Server.HTTPHandler(box.HTTPOptions{Token: token, Unix: a.unix, Idle: lf.idle, Max: lf.maxSessions}), ReadHeaderTimeout: 30 * time.Second}
 	go func() {
 		defer close(l.served)
@@ -185,8 +182,8 @@ func startListener(bs *BoxServer, lf listenFlags, dir string, stderr io.Writer) 
 		where = "unix:" + l.info.Socket
 	}
 	fmt.Fprintf(stderr, "box: listening on %s\n", where)
-	if l.info.TokenFile != "" {
-		fmt.Fprintf(stderr, "box: token file %s\n", l.info.TokenFile)
+	if lf.tokenFile != "" {
+		fmt.Fprintf(stderr, "box: token file %s\n", lf.tokenFile)
 	}
 	info := l.info
 	bs.Server.SetConnect(&info)

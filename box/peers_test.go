@@ -2,6 +2,10 @@ package box
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,23 +107,87 @@ func (k *peerKit) parent() *psession {
 	return p
 }
 
-func (k *peerKit) derive(p *psession) DeriveResult {
-	k.t.Helper()
-	var d DeriveResult
-	if err := json.Unmarshal([]byte(p.must("derive", `{}`)), &d); err != nil || d.Handle == "" || d.Secret == "" {
-		k.t.Fatalf("derive answered %+v, %v", d, err)
-	}
-	// derive's answer is the harness's: the secret is in it, and in no other.
-	p.told = p.told[:len(p.told)-1]
-	return d
+// derivedPlace is what a test's harness holds of a derived place: derive's answer and
+// the token it minted (Secret), which the server never holds.
+type derivedPlace struct {
+	DeriveResult
+	Secret string
 }
 
-// open is a new session that opened the derived place with the secret.
-func (k *peerKit) open(secret string) *psession {
+// mintToken makes a token as a harness does (32 random bytes, base64url) and its
+// verifier, the lowercase hex SHA-256 of the token as sent.
+func mintToken(t testing.TB) (token, verifier string) {
+	t.Helper()
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+	token = base64.RawURLEncoding.EncodeToString(raw[:])
+	sum := sha256.Sum256([]byte(token))
+	return token, hex.EncodeToString(sum[:])
+}
+
+// freshVerifier is derive's arguments with a verifier of a token no one keeps.
+func freshVerifier(t testing.TB) string {
+	t.Helper()
+	_, v := mintToken(t)
+	return `{"verifier":"` + v + `"}`
+}
+
+// verifierOf is the verifier of a token.
+func verifierOf(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func (k *peerKit) derive(p *psession) derivedPlace {
 	k.t.Helper()
-	c := k.session()
-	c.must("make", `{"secret":"`+secret+`"}`)
+	token, verifier := mintToken(k.t)
+	var d DeriveResult
+	if err := json.Unmarshal([]byte(p.must("derive", `{"verifier":"`+verifier+`"}`)), &d); err != nil || d.Handle == "" {
+		k.t.Fatalf("derive answered %+v, %v", d, err)
+	}
+	return derivedPlace{DeriveResult: d, Secret: token}
+}
+
+// connectDerived connects a client to the derived place the token opens, as a
+// harness in this process does.
+func (k *peerKit) connectDerived(token string) (*connect.Remote, error) {
+	k.t.Helper()
+	st, ct := sdk.NewInMemoryTransports()
+	if _, err := k.srv.ConnectDerived(context.Background(), st, token); err != nil {
+		return nil, err
+	}
+	r, err := connect.Connect(context.Background(), ct, connect.ConnectOptions{Name: "client", Version: "test"})
+	if err != nil {
+		return nil, err
+	}
+	k.t.Cleanup(func() { r.Close() })
+	return r, nil
+}
+
+// open is a new session that opened the derived place the token opens.
+func (k *peerKit) open(token string) *psession {
+	k.t.Helper()
+	r, err := k.connectDerived(token)
+	if err != nil {
+		k.t.Fatalf("opening a derived place: %v", err)
+	}
+	c := &psession{cli: cli{t: k.t, r: r}}
+	k.all = append(k.all, c)
 	return c
+}
+
+// tryOpen is open for a token that may open nothing: it answers the refusal's text
+// and true, or "" and false (the session it opened is closed, and the place rests).
+func (k *peerKit) tryOpen(token string) (string, bool) {
+	k.t.Helper()
+	r, err := k.connectDerived(token)
+	if err != nil {
+		return err.Error(), true
+	}
+	r.Close()
+	return "", false
 }
 
 func (k *peerKit) views(p *psession) map[string]PeerView {
@@ -175,7 +243,7 @@ func TestAPeersPlaceFromDeriveToBring(t *testing.T) {
 	k := newPeerKit(t, nil)
 	parent := k.parent()
 	d := k.derive(parent)
-	if d.Handle != "p1" || len(d.Secret) < 40 || d.OfferedFor != "10m0s" {
+	if d.Handle != "p1" || d.OfferedFor != "10m0s" {
 		t.Errorf("derive: %+v", d)
 	}
 	if v := k.views(parent)["p1"]; v.State != "offered" {
@@ -185,12 +253,9 @@ func TestAPeersPlaceFromDeriveToBring(t *testing.T) {
 	if text, isErr := parent.do("bring", `{"handle":"p1"}`); !isErr || !strings.Contains(text, "p1 is offered") {
 		t.Errorf("bring of an offered place: %q, %v", text, isErr)
 	}
-	// A secret that is not one opens nothing; so does one with a mode.
-	if text, isErr := k.session().do("make", `{"secret":"nope"}`); !isErr || !strings.Contains(text, opensNothing) {
-		t.Errorf("an unknown secret: %q, %v", text, isErr)
-	}
-	if text, isErr := k.session().do("make", `{"secret":"`+d.Secret+`","mode":"rw"}`); !isErr || strings.Contains(text, d.Secret) {
-		t.Errorf("a secret with a mode: %q, %v", text, isErr)
+	// A token that is not one opens nothing.
+	if text, isErr := k.tryOpen("nope"); !isErr || !strings.Contains(text, opensNothing) {
+		t.Errorf("an unknown token: %q, %v", text, isErr)
 	}
 	// The child opens it.
 	child := k.open(d.Secret)
@@ -198,7 +263,7 @@ func TestAPeersPlaceFromDeriveToBring(t *testing.T) {
 		t.Errorf("after the child opened it: %+v", v)
 	}
 	// One session at a time per secret.
-	if text, isErr := k.session().do("make", `{"secret":"`+d.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+	if text, isErr := k.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
 		t.Errorf("a second session with the secret: %q, %v", text, isErr)
 	}
 	// The child's statement says whose its return is, and it derives nothing.
@@ -206,7 +271,7 @@ func TestAPeersPlaceFromDeriveToBring(t *testing.T) {
 	if err != nil || p == nil || !strings.Contains(notesOf(p), "its return gives its work to the parent session, not to the person") {
 		t.Errorf("the child's statement: %v, %v", p, err)
 	}
-	if text, isErr := child.do("derive", `{}`); !isErr || !strings.Contains(text, "derives nothing") {
+	if text, isErr := child.do("derive", freshVerifier(t)); !isErr || !strings.Contains(text, "derives nothing") {
 		t.Errorf("a derived place deriving: %q, %v", text, isErr)
 	}
 	// working: bring is refused, naming the state.
@@ -221,7 +286,7 @@ func TestAPeersPlaceFromDeriveToBring(t *testing.T) {
 	if v.State != "held" || len(v.Heads) != 1 || v.Heads[0].Heads[0].Name != "work" || v.Heads[0].Heads[0].OID != k.m.oid {
 		t.Errorf("held: %+v", v)
 	}
-	if text, isErr := k.session().do("make", `{"secret":"`+d.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+	if text, isErr := k.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
 		t.Errorf("the secret of a returned place: %q, %v", text, isErr)
 	}
 	// Nothing is in the parent's repository before bring.
@@ -342,7 +407,7 @@ func TestAChildThatAbandonsIsGoneAndItsSecretOpensNothing(t *testing.T) {
 	if v := k.views(parent)["p1"]; v.State != "gone" || v.Reason != "abandoned" {
 		t.Errorf("after abandon: %+v", v)
 	}
-	if text, isErr := k.session().do("make", `{"secret":"`+d.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+	if text, isErr := k.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
 		t.Errorf("the secret of an abandoned place: %q, %v", text, isErr)
 	}
 	if text, isErr := parent.do("bring", `{"handle":"p1"}`); !isErr || !strings.Contains(text, "gone") {
@@ -360,7 +425,7 @@ func TestDropEndsAPlaceInAnyStateAndStopsAWorkingChild(t *testing.T) {
 	if err := json.Unmarshal([]byte(parent.must("drop", `{"handle":"p1"}`)), &dr); err != nil || dr.Was != "offered" {
 		t.Errorf("drop of an offered place: %+v, %v", dr, err)
 	}
-	if text, isErr := k.session().do("make", `{"secret":"`+d1.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+	if text, isErr := k.tryOpen(d1.Secret); !isErr || !strings.Contains(text, opensNothing) {
 		t.Errorf("the secret of a dropped place: %q, %v", text, isErr)
 	}
 	if text, isErr := parent.do("drop", `{"handle":"p1"}`); !isErr || !strings.Contains(text, "gone already") {
@@ -416,7 +481,7 @@ func TestAnOfferedPlaceNotOpenedInTimeExpires(t *testing.T) {
 	if len(k.m.dropped) != 1 {
 		t.Errorf("the maker dropped %v; want the expired place dropped", k.m.dropped)
 	}
-	if text, isErr := k.session().do("make", `{"secret":"`+d.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+	if text, isErr := k.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
 		t.Errorf("the secret of an expired place: %q, %v", text, isErr)
 	}
 	// An opened place does not expire.
@@ -467,7 +532,7 @@ func TestTheParentsEndReachesAWorkingChildAndNamesEachHandle(t *testing.T) {
 			t.Errorf("%s after the parent's end: %q, %v", tool, text, isErr)
 		}
 	}
-	if text, isErr := k.session().do("make", `{"secret":"`+d2.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+	if text, isErr := k.tryOpen(d2.Secret); !isErr || !strings.Contains(text, opensNothing) {
 		t.Errorf("a secret after the parent's end: %q, %v", text, isErr)
 	}
 	k.noLeak(parent, []string{d1.Secret, d2.Secret}, true)
@@ -493,24 +558,25 @@ func TestTheCapOnADerivedPlacesAParentHolds(t *testing.T) {
 	parent := k.parent()
 	k.derive(parent)
 	d2 := k.derive(parent)
-	if text, isErr := parent.do("derive", `{}`); !isErr || !strings.Contains(text, "already holds 2 derived places") || !strings.Contains(text, "p1 offered, p2 offered") {
+	if text, isErr := parent.do("derive", freshVerifier(t)); !isErr || !strings.Contains(text, "already holds 2 derived places") || !strings.Contains(text, "p1 offered, p2 offered") {
 		t.Errorf("a third derive: %q, %v", text, isErr)
 	}
 	// A returned place keeps its slot until it is brought or dropped, and the refusal names it.
 	k.open(d2.Secret).must("return", `{}`)
-	if text, isErr := parent.do("derive", `{}`); !isErr || !strings.Contains(text, "p2 held") {
+	if text, isErr := parent.do("derive", freshVerifier(t)); !isErr || !strings.Contains(text, "p2 held") {
 		t.Errorf("a derive while one is held: %q, %v", text, isErr)
 	}
 	parent.must("bring", `{"handle":"p2"}`)
 	var d DeriveResult
-	if err := json.Unmarshal([]byte(parent.must("derive", `{}`)), &d); err != nil || d.Handle != "p3" {
+	if err := json.Unmarshal([]byte(parent.must("derive", freshVerifier(t))), &d); err != nil || d.Handle != "p3" {
 		t.Errorf("a derive after a bring: %+v, %v", d, err)
 	}
 }
 
 func TestAMakerThatKeepsNoPeersPlacesOffersNoPeerTools(t *testing.T) {
 	m := newFakeMaker(t)
-	r := client(t, newBox(t, testOptions(m)))
+	srv := newBox(t, testOptions(m))
+	r := client(t, srv)
 	for _, s := range r.Sets() {
 		if s.ID == PeerSetID {
 			t.Errorf("the peer set is offered: %v", r.Sets())
@@ -518,21 +584,21 @@ func TestAMakerThatKeepsNoPeersPlacesOffersNoPeerTools(t *testing.T) {
 	}
 	c := cli{t: t, r: r}
 	mustOK(t, c, "make", `{}`)
-	if text, isErr := c.do("derive", `{}`); !isErr || !strings.Contains(text, "keeps no peers' places") {
+	if text, isErr := c.do("derive", freshVerifier(t)); !isErr || !strings.Contains(text, "keeps no peers' places") {
 		t.Errorf("derive: %q, %v", text, isErr)
 	}
-	if text, isErr := c.do("make", `{"secret":"x"}`); !isErr || !strings.Contains(text, opensNothing) {
-		t.Errorf("a secret: %q, %v", text, isErr)
+	st, _ := sdk.NewInMemoryTransports()
+	if _, err := srv.ConnectDerived(context.Background(), st, "x"); !errors.Is(err, ErrSecret) {
+		t.Errorf("a token: %v", err)
 	}
 }
 
-func TestThePeerToolsClaimSomethingAndTheSecretIsNeverClaimed(t *testing.T) {
+func TestThePeerToolsClaimSomething(t *testing.T) {
 	k := newPeerKit(t, nil)
 	r := client(t, k.srv)
 	for _, c := range []struct{ tool, args, want string }{
 		{"bring", `{"handle":"p1"}`, "peer:bring:p1"},
 		{"derived", `{}`, "peer:derived"},
-		{"make", `{"secret":"SECRET-VALUE"}`, "peer:open"},
 	} {
 		f, err := r.Facts(bounded(t), connect.Call{Tool: c.tool, Call: call(c.tool, c.args).Call})
 		if err != nil || len(f.Calls) == 0 {
@@ -634,13 +700,12 @@ func TestADropWhileTheChildOpensLeavesItGone(t *testing.T) {
 	parent := k.parent()
 	d := k.derive(parent)
 	armed.Store(true)
-	child := k.session()
 	var text string
 	var isErr bool
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		text, isErr = child.do("make", `{"secret":"`+d.Secret+`"}`)
+		text, isErr = k.tryOpen(d.Secret)
 	}()
 	<-entered
 	parent.must("drop", `{"handle":"p1"}`)
@@ -655,9 +720,6 @@ func TestADropWhileTheChildOpensLeavesItGone(t *testing.T) {
 	}
 	if kid := k.m.kid(k.m.ids()[0]); kid.state != workspace.StateGone || len(k.m.rested) != 0 {
 		t.Errorf("the maker's place: %+v, rested %v", kid, k.m.rested)
-	}
-	if text, isErr := callUnstamped(t, child.r, "read", `{"path":"README"}`); !isErr || !strings.Contains(text, "dropped by its parent") {
-		t.Errorf("the child's session after the race: %q, %v", text, isErr)
 	}
 	// The slot is free: the cap is one.
 	if again := k.derive(parent); again.Handle != "p2" {
@@ -684,7 +746,7 @@ func TestADropWhileTheChildReturnsLeavesItGone(t *testing.T) {
 	if v := k.views(parent)["p1"]; v.State != "gone" || v.Reason != "dropped" {
 		t.Errorf("after the race: %+v", v)
 	}
-	if text, isErr := k.session().do("make", `{"secret":"`+d.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+	if text, isErr := k.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
 		t.Errorf("the secret after the race: %q, %v", text, isErr)
 	}
 	if again := k.derive(parent); again.Handle != "p2" {
@@ -734,7 +796,7 @@ func TestASessionDerivesAtMostSoManyPlaces(t *testing.T) {
 		}
 		parent.must("drop", `{"handle":"`+dr.Handle+`"}`)
 	}
-	if text, isErr := parent.do("derive", `{}`); !isErr || !strings.Contains(text, "the most it may in all") {
+	if text, isErr := parent.do("derive", freshVerifier(t)); !isErr || !strings.Contains(text, "the most it may in all") {
 		t.Errorf("a derive past the bound: %q, %v", text, isErr)
 	}
 }

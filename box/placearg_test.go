@@ -141,9 +141,10 @@ func (pk *placeKit) sess() *session {
 	return s
 }
 
-func (pk *placeKit) deriveIn(s *session) DeriveResult {
+func (pk *placeKit) deriveIn(s *session) derivedPlace {
 	pk.t.Helper()
-	res, err := s.derive(bounded(pk.t))
+	token, verifier := mintToken(pk.t)
+	res, err := s.derive(bounded(pk.t), verifier)
 	if err != nil {
 		pk.t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func (pk *placeKit) deriveIn(s *session) DeriveResult {
 	if err := json.Unmarshal([]byte(res.Output.Text), &d); err != nil {
 		pk.t.Fatal(err)
 	}
-	return d
+	return derivedPlace{DeriveResult: d, Secret: token}
 }
 
 // call is a call of the session's relayed tools as a client makes it: its claim first, which
@@ -450,7 +451,7 @@ func TestAPlaceOpenedForACallCannotBeRedeemedAndTheReverse(t *testing.T) {
 	if _, err := pk.call(s, "ls", `{"place":"p1"}`); err != nil {
 		t.Fatal(err)
 	}
-	if text, isErr := pk.session().do("make", `{"secret":"`+d.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+	if text, isErr := pk.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
 		t.Errorf("redeeming a place a call holds: %q, %v", text, isErr)
 	}
 	// The reverse is in the refusal test (another connection); here the place comes back to

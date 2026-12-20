@@ -20,6 +20,10 @@ package command
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -140,14 +144,14 @@ func TestDockerBoxPeer(t *testing.T) {
 	defer parent.Close()
 	call(parent, "make", map[string]any{})
 	var d box.DeriveResult
-	if err := json.Unmarshal([]byte(call(parent, "derive", map[string]any{})), &d); err != nil || d.Handle == "" || d.Secret == "" {
+	token, verifier := dockerMintToken(t)
+	if err := json.Unmarshal([]byte(call(parent, "derive", map[string]any{"verifier": verifier})), &d); err != nil || d.Handle == "" {
 		t.Fatalf("derive: %+v, %v", d, err)
 	}
 
-	// The peer's own session opens the derived place with the secret, works and returns.
-	child := session()
+	// The peer's own session opens the derived place with the token, works and returns.
+	child := derivedSession(t, ctx, bs, token)
 	defer child.Close()
-	call(child, "make", map[string]any{"secret": d.Secret})
 	call(child, "write", map[string]string{"path": "child.txt", "content": "from the peer\n"})
 	if out, err := bash(child, "git add child.txt && git commit -q -m 'child work'"); err != nil {
 		t.Fatalf("the child's commit: %v\n%s", err, out)
@@ -232,12 +236,12 @@ func TestDockerBoxPeer(t *testing.T) {
 	// A second peer is working: the parent's return is refused, naming it, and goes
 	// through with drop_peers.
 	var d2 box.DeriveResult
-	if err := json.Unmarshal([]byte(call(parent, "derive", map[string]any{})), &d2); err != nil || d2.Handle == "" {
+	token2, verifier2 := dockerMintToken(t)
+	if err := json.Unmarshal([]byte(call(parent, "derive", map[string]any{"verifier": verifier2})), &d2); err != nil || d2.Handle == "" {
 		t.Fatalf("a second derive: %+v, %v", d2, err)
 	}
-	second := session()
+	second := derivedSession(t, ctx, bs, token2)
 	defer second.Close()
-	call(second, "make", map[string]any{"secret": d2.Secret})
 	refusal, err := parent.Call(ctx, connect.Call{Tool: "return", Call: agenttool.Call{ID: "return", Args: json.RawMessage(`{}`)}})
 	if err == nil || !strings.Contains(err.Error()+refusal.Output.String(), d2.Handle+" is working") {
 		t.Errorf("the parent's return with a working peer: %v, %q", err, refusal.Output.String())
@@ -245,4 +249,31 @@ func TestDockerBoxPeer(t *testing.T) {
 	if out := call(parent, "return", map[string]any{"drop_peers": true}); !strings.Contains(out, "repos") || !strings.Contains(out, `"handle":"`+d2.Handle+`"`) {
 		t.Errorf("the parent's return with drop_peers: %s", out)
 	}
+}
+
+// dockerMintToken makes a token as a harness does, and its verifier (the lowercase hex
+// SHA-256 of the token).
+func dockerMintToken(t *testing.T) (token, verifier string) {
+	t.Helper()
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+	token = base64.RawURLEncoding.EncodeToString(raw[:])
+	sum := sha256.Sum256([]byte(token))
+	return token, hex.EncodeToString(sum[:])
+}
+
+// derivedSession connects a client to the derived place the token opens, in memory.
+func derivedSession(t *testing.T, ctx context.Context, bs *BoxServer, token string) *connect.Remote {
+	t.Helper()
+	st, ct := sdk.NewInMemoryTransports()
+	if _, err := bs.Server.ConnectDerived(ctx, st, token); err != nil {
+		t.Fatal(err)
+	}
+	r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "test", Version: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

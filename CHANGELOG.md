@@ -5,6 +5,16 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Changed (breaking): `derive` takes a required `verifier`, the lowercase hex SHA-256 of a token the harness made and keeps (64 characters; refused in a fixed sentence each when malformed, when it is the hash of the empty string, and when any child of the server already has it). The server no longer makes a secret: `DeriveResult` has no `Secret`, and the harness presents its own token as the place's credential.
+- Changed (breaking): `DeriveResult.Connect` (`box.ConnectInfo`) no longer carries `TokenFile`, so `derive` gives no path to the listener's token file. The box still writes `box: token file ...` to stderr for the person.
+- Changed (breaking): `make` no longer takes `secret`; a derived place is opened by a connection, never by a tool argument. `Conn.Redeem` is gone (`ErrSecret` stays, now `Server.ConnectDerived`'s refusal).
+- Changed (breaking): the `X-Workspace-Redeem` header and `box.RedeemHeader` are removed, from `--listen`'s help and the README too. A derived place's token is the bearer of its session instead.
+- Changed: over `--listen` the bearer names the principal and binds the session. A session refuses (403) a request whose bearer is not the one it was opened with, and the listener's token no longer opens a child's place nor a place token a parent's. Every request with an unknown bearer, of any method and the probe path included, now waits a fixed second for its 401 (clients that retry fast will notice), at most eight at once; the ninth is answered 429 at once.
+- Added: `box.Server.ConnectDerived(ctx, transport, token)` serves a session over `transport` for the derived place whose verifier is the SHA-256 of `token` (the token is a Go argument only; `ErrSecret` when it opens nothing).
+- Added: a session is bound to the bearer that opened it (see above); a derived place that is offered or resting opens for its token at initialize, found by one lookup of the bearer's hash.
+
 ## v0.0.17 - 2026-12-20
 
 - Added: `connect.SSHOptions.EcosystemChecks` and `Checks` pass `--ecosystem-checks` (one comma list; names checked as `[a-z0-9-]+` or `all`, none starting with `-`) and `--checks` (a path on the remote, which serve reads there and refuses inside the served directory) to the remote's `serve`; a remote program whose `serve -h` lacks the flag is found before it runs, only when the field is set. `--project-file` and `--servers` are not passed.

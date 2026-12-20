@@ -165,7 +165,8 @@ func TestDockerBoxPlaceArgument(t *testing.T) {
 	call("make", map[string]any{})
 	call("write", map[string]string{"path": "parent.txt", "content": "in the parent\n"})
 	var d box.DeriveResult
-	if err := json.Unmarshal([]byte(call("derive", map[string]any{})), &d); err != nil || d.Handle != "p1" {
+	_, verifier := dockerMintToken(t)
+	if err := json.Unmarshal([]byte(call("derive", map[string]any{"verifier": verifier})), &d); err != nil || d.Handle != "p1" {
 		t.Fatalf("derive: %+v, %v", d, err)
 	}
 
