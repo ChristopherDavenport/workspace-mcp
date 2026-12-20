@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -575,19 +576,23 @@ func TestSSHRefusesBadChecksOptions(t *testing.T) {
 		o    SSHOptions
 		want string
 	}{
-		{SSHOptions{EcosystemChecks: []string{"a b"}}, "not an ecosystem name"},
-		{SSHOptions{EcosystemChecks: []string{"$(x)"}}, "not an ecosystem name"},
-		{SSHOptions{EcosystemChecks: []string{"'"}}, "not an ecosystem name"},
-		{SSHOptions{EcosystemChecks: []string{"go;rm"}}, "not an ecosystem name"},
-		{SSHOptions{EcosystemChecks: []string{"go\nrust"}}, "not an ecosystem name"},
-		{SSHOptions{EcosystemChecks: []string{"-go"}, Checks: ""}, "not an ecosystem name"},
-		{SSHOptions{EcosystemChecks: []string{"go,rust"}}, "not an ecosystem name"},
-		{SSHOptions{EcosystemChecks: []string{""}}, "not an ecosystem name"},
-		{SSHOptions{Checks: "  "}, "empty or begins with -"},
-		{SSHOptions{Checks: "-x"}, "empty or begins with -"},
+		{SSHOptions{EcosystemChecks: []string{"a b"}}, `"a b"`},
+		{SSHOptions{EcosystemChecks: []string{"$(x)"}}, `"$(x)"`},
+		{SSHOptions{EcosystemChecks: []string{"'"}}, `"'"`},
+		{SSHOptions{EcosystemChecks: []string{"go;rm"}}, `"go;rm"`},
+		{SSHOptions{EcosystemChecks: []string{"go\nrust"}}, `"go\nrust"`},
+		{SSHOptions{EcosystemChecks: []string{"-go"}}, `"-go"`},
+		{SSHOptions{EcosystemChecks: []string{"go,rust"}}, `"go,rust"`},
+		{SSHOptions{EcosystemChecks: []string{""}}, `"" for checks`},
+		{SSHOptions{Checks: "  "}, "must be an absolute path"},
+		{SSHOptions{Checks: "-x"}, "must be an absolute path"},
+		{SSHOptions{Checks: "checks.json"}, `"checks.json"`},
+		{SSHOptions{Checks: "~/checks.json"}, `"~/checks.json"`},
+		{SSHOptions{Checks: " /etc/x"}, `" /etc/x"`},
 		{SSHOptions{Checks: "/etc/a\nb"}, "control character"},
-		{SSHOptions{Checks: "/etc/a'b"}, "single quote"},
-		{SSHOptions{Checks: "/etc/a\\b"}, "backslash"},
+		{SSHOptions{Checks: "/etc/a'b"}, `"/etc/a'b"`},
+		{SSHOptions{Checks: "/etc/a\\b"}, `/etc/a\\b`},
+		{SSHOptions{Checks: "/etc/a!b"}, `"/etc/a!b"`},
 	} {
 		tc.o.Program = "/nonexistent/ssh"
 		_, err := SSH(ok, p, tc.o)(context.Background())
@@ -666,23 +671,69 @@ func TestSSHServeScriptChecks(t *testing.T) {
 	}
 }
 
+// checkNames are the checks the remote's check_status lists.
+func checkNames(t *testing.T, r *Remote) []string {
+	t.Helper()
+	var st struct {
+		Checks []struct {
+			Check string `json:"check"`
+		} `json:"checks"`
+	}
+	text := callTool(t, r, "check_status", `{}`)
+	if err := json.Unmarshal([]byte(text), &st); err != nil {
+		t.Fatalf("check_status answered %q: %v", text, err)
+	}
+	var names []string
+	for _, c := range st.Checks {
+		names = append(names, c.Check)
+	}
+	return names
+}
+
 // A dial with ecosystem checks over a directory holding a go.mod reaches the
-// remote's check set.
+// remote's check set, with the Go module's derived checks.
 func TestSSHServesEcosystemChecks(t *testing.T) {
 	f := newFakeRemote(t)
 	proj := filepath.Join(f.home, "project")
 	must(t, os.Mkdir(proj, 0o755))
-	must(t, os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module example.test/x\n\ngo 1.22\n"), 0o644))
+	for n, c := range map[string]string{"go.mod": "module example.test/x\n\ngo 1.22\n", "x.go": "package x\n", "x_test.go": "package x\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n"} {
+		must(t, os.WriteFile(filepath.Join(proj, n), []byte(c), 0o644))
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "i"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = proj
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	// The checks are offered only where go is on the remote's PATH; they are not run here.
+	must(t, os.WriteFile(filepath.Join(f.bin, "go"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	o := f.options()
 	o.EcosystemChecks = []string{"go"}
 	r, err := dialSSH(t, f, "ssh://box/~/project", selfProvision(t), o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range r.Sets() {
-		if s.ID == "workspace-mcp/check" {
-			return
-		}
+	if names := checkNames(t, r); !slices.Contains(names, "go-test") {
+		t.Errorf("the remote's checks are %v, want go-test among them", names)
 	}
-	t.Errorf("the remote offers no check set: %v", r.Sets())
+}
+
+// A dial with a checks file of the remote's own, outside the served directory,
+// reaches its check by name: the real serve -h meets the probe.
+func TestSSHServesChecksFile(t *testing.T) {
+	f := newFakeRemote(t)
+	proj := filepath.Join(f.home, "project")
+	must(t, os.Mkdir(proj, 0o755))
+	file := filepath.Join(f.home, "checks.json")
+	must(t, os.WriteFile(file, []byte(`{"checks":{"mine":{"description":"the remote's own","plan":{"run":[{"argv":["true"]}]}}}}`), 0o600))
+	o := f.options()
+	o.Checks = file
+	r, err := dialSSH(t, f, "ssh://box/~/project", selfProvision(t), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := checkNames(t, r); !slices.Contains(names, "mine") {
+		t.Errorf("the remote's checks are %v, want mine among them", names)
+	}
 }

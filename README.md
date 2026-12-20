@@ -993,9 +993,9 @@ program's `serve -h`, which serves nothing, and a program whose flags do not nam
 `language-servers` is not run: the dial's error says the remote program does not
 serve language tools. `SSHOptions.EcosystemChecks` adds `--ecosystem-checks=<comma list>`
 (each name `[a-z0-9-]+`, not starting with `-`, or `all`), and `SSHOptions.Checks` adds
-`--checks=<path>`: a path on the remote to a checks file, never copied from this
+`--checks=<path>`: an absolute path on the remote (`~` is not expanded) to a checks file, never copied from this
 machine, which the remote's serve refuses inside the served directory. The probe
-looks for `ecosystem-checks` and `-checks` in `serve -h` only when the field is set;
+looks for `ecosystem-checks` and the `-checks` flag line in `serve -h` only when the field is set (the remote's serve decides which ecosystem names it knows);
 the checks run on the remote in place and are never definitive. `--project-file`
 and `--servers` are not passed (a project's file needs an ask the remote cannot make).
 

@@ -88,8 +88,8 @@ func (d *sshDialer) check() error {
 		}
 	}
 	if c := d.o.Checks; c != "" {
-		if strings.TrimSpace(c) == "" || strings.HasPrefix(c, "-") {
-			return fmt.Errorf("the remote checks file %q is empty or begins with -", c)
+		if !strings.HasPrefix(c, "/") {
+			return fmt.Errorf("the remote checks file must be an absolute path, not %q", c)
 		}
 		if err := checkShellValue("checks file", c); err != nil {
 			return err

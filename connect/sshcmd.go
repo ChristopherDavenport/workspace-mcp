@@ -41,9 +41,12 @@ type SSHOptions struct {
 	// "all") whose checks the remote's serve derives from the projects in the
 	// served directory (--ecosystem-checks, passed as one comma list). They run
 	// on the remote, in place, as its user, and are never definitive. Empty
-	// passes no flag. The remote's program must have the flag.
+	// passes no flag. The remote's program must have the flag, and its serve
+	// decides which names it knows: an unknown one ends the dial with serve's own
+	// message.
 	EcosystemChecks []string
-	// Checks is a path ON THE REMOTE to a checks file (--checks). The file is the
+	// Checks is an absolute path ON THE REMOTE to a checks file (--checks); "~" is
+	// not expanded and a relative path is refused. The file is the
 	// remote machine's: it is never copied from this machine, and the remote's
 	// serve refuses one inside the served directory (where the tools could
 	// rewrite it) and exits. Empty passes no flag.
