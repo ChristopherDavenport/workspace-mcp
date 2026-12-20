@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/box"
+	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
 )
 
@@ -71,8 +73,16 @@ func TestDockerBoxPlaceArgument(t *testing.T) {
 	if err := os.Mkdir(repo, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("the location\n"), 0o644); err != nil {
-		t.Fatal(err)
+	const (
+		src    = "package x\n\nfunc Add(a, b int) int { return a + b }\n"
+		broken = "package x\n\nfunc Add(a, b int) int { return a - b }\n"
+		test   = "package x\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal(\"Add(2, 3) is not 5\")\n\t}\n}\n"
+		always = "package x\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n"
+	)
+	for n, c := range map[string]string{"README.md": "the location\n", "go.mod": "module example.com/x\n\ngo 1.21\n", "a.go": src, "a_test.go": test} {
+		if err := os.WriteFile(filepath.Join(repo, n), []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	git(repo, "init", "--quiet")
 	git(repo, "add", ".")
@@ -163,6 +173,36 @@ func TestDockerBoxPlaceArgument(t *testing.T) {
 	call("write", map[string]string{"place": "p1", "path": "child.txt", "content": "in the derived place\n"})
 	if out, err := bash("p1", "git add child.txt && git commit -q -m 'child work' && echo committed"); err != nil || !strings.Contains(out, "committed") {
 		t.Fatalf("the commit in p1: %v\n%s", err, out)
+	}
+	// A check runs over p1's own place, definitive, with the person's tests restored from the pin.
+	runCheck := func(place string) check.Report {
+		t.Helper()
+		m := map[string]string{"name": "go-test"}
+		if place != "" {
+			m["place"] = place
+		}
+		var rep check.Report
+		if err := json.Unmarshal([]byte(call("check", m)), &rep); err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	if rep := runCheck("p1"); rep.State != check.StatePassed || !rep.Definitive {
+		t.Fatalf("go-test in p1: %+v", rep)
+	}
+	// In p1 the test is made trivial and the source broken, and committed: the check runs the
+	// person's test, which fails.
+	call("write", map[string]string{"place": "p1", "path": "a_test.go", "content": always})
+	call("write", map[string]string{"place": "p1", "path": "a.go", "content": broken})
+	if out, err := bash("p1", "git add -A && git commit -q -m 'weaken' && echo committed"); err != nil || !strings.Contains(out, "committed") {
+		t.Fatalf("the second commit in p1: %v\n%s", err, out)
+	}
+	if rep := runCheck("p1"); rep.State != check.StateFailed || !slices.Contains(rep.Restored, "a_test.go") {
+		t.Fatalf("go-test in p1 after the weakened test: %+v", rep)
+	}
+	// Without place the check runs in the parent, which is untouched.
+	if rep := runCheck(""); rep.State != check.StatePassed {
+		t.Errorf("go-test in the parent: %+v", rep)
 	}
 	// Without place the call acts in the parent's own place, which has no child.txt.
 	if out, err := bash("", "test ! -e child.txt && test -e parent.txt && echo absent"); err != nil || !strings.Contains(out, "absent") {
