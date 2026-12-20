@@ -418,6 +418,7 @@ and the parent cannot read the copy. It needs a maker that keeps peers' places
 (`workspace.Deriver`, `PeerPlaces` and `Bringer`; the docker maker does, on agentworkspace's
 `peer-place` work, not yet released: this branch requires an unreleased commit of it).
 Without them `derive` says the maker keeps none and the peer set is not offered.
+A peer can run the checks over its own place, with the person's tests restored from the pin.
 
 A `derive` gives two names. The **handle** (`p1`, `p2`, never reused in the session) is
 public and means something only in the parent's session. The **redeem secret** (32 random
@@ -597,7 +598,8 @@ session of its own that holds it as a peer's connection would, and a call withou
   a place a peer opened is refused, saying it is open through another connection). When the parent's
   session ends, each such place rests, and its secret opens it again.
 - A derived place has its parent's ecosystem-derived checks, as fixed when the parent was made, however it
-  is opened (by a secret, or through `place`); its runs are over its own place.
+  is opened (by a secret, or through `place`); its runs are over its own place, and a `check` with `place`
+  runs over that peer's place, with the person's tests restored from the pin.
 - The other tools do not take `place` (a `place` key is refused, naming it): `make`, `abandon`, `status`,
   `discards`, `fetch`, `sweep`, `derive`, `drop`, `bring`, `derived`; the service tools say they act on the
   session's own place.
