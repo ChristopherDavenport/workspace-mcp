@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.16 - 2026-12-19
 
 - Fixed, through agentworkspace v0.0.26 (with `mcpworkspace`, `tunnel` and `compose`): a derived check's baseline runs with the image's PATH, so an image whose `go` or `cargo` lies outside the system directories no longer reports "the baseline build did not finish cleanly: command 1 exited 127"; and a `return` with nothing new names its tree, so a check that ran on that tree reports `returned_tree_is_run: true` instead of `unknown`.
 
