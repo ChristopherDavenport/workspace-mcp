@@ -186,6 +186,9 @@ type Server struct {
 	peersFileMu sync.Mutex
 	// checks are the validated checks; nil when none is offered.
 	checks *checks
+	// whileOpening, set by a test, runs in an embedded open after the child is read and
+	// before it is opened, to change the child's state in that window.
+	whileOpening func(handle string)
 
 	mu      sync.Mutex
 	connect *ConnectInfo // where the server listens, told by derive; nil when it does not

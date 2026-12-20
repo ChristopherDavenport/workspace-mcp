@@ -164,8 +164,19 @@ func errNoPlaceHandle(h string) error {
 // checkHandle refuses a handle that does not name a derived place this session may act in:
 // unknown or gone, held or brought, or open through another connection.
 func (s *session) checkHandle(handle string) error {
+	err, drop := s.handleState(handle)
+	if drop {
+		s.dropEmbedded(handle)
+	}
+	return err
+}
+
+// handleState reads what checkHandle decides and changes nothing: drop says the table's entry
+// for the handle is to go. The open path uses it alone, since the entry it would drop is the one
+// still opening, and a drop waits for the open to end.
+func (s *session) handleState(handle string) (err error, drop bool) {
 	if _, err := s.livePlace(); err != nil {
-		return err
+		return err, false
 	}
 	b := s.book()
 	reg := s.srv.peerReg
@@ -179,11 +190,9 @@ func (s *session) checkHandle(handle string) error {
 	reg.mu.Unlock()
 	switch {
 	case c == nil || state == peerGone:
-		s.dropEmbedded(handle)
-		return errNoPlaceHandle(handle)
+		return errNoPlaceHandle(handle), true
 	case state == peerHeld || state == peerBrought:
-		s.dropEmbedded(handle)
-		return fmt.Errorf("the derived place %q is held or brought: its work is done and nothing acts in it", oneToken(handle))
+		return fmt.Errorf("the derived place %q is held or brought: its work is done and nothing acts in it", oneToken(handle)), true
 	}
 	if holder != nil {
 		s.mu.Lock()
@@ -191,10 +200,10 @@ func (s *session) checkHandle(handle string) error {
 		own := e != nil && (e.sess == nil || e.sess == holder)
 		s.mu.Unlock()
 		if !own {
-			return fmt.Errorf("the derived place %q is open through another connection", oneToken(handle))
+			return fmt.Errorf("the derived place %q is open through another connection", oneToken(handle)), false
 		}
 	}
-	return nil
+	return nil, false
 }
 
 // embedFor is the embedded session of the handle, opened on first use. Two first calls
@@ -244,6 +253,9 @@ func (s *session) openEmbedded(ctx context.Context, handle string) (*session, er
 	if want == nil {
 		return nil, errNoPlaceHandle(handle)
 	}
+	if h := s.srv.whileOpening; h != nil {
+		h(handle)
+	}
 	if err := s.srv.beginMake(); err != nil {
 		return nil, err
 	}
@@ -257,7 +269,7 @@ func (s *session) openEmbedded(ctx context.Context, handle string) (*session, er
 		_ = es.end()
 		if err.Error() == secretOpens {
 			// Whatever the state is now says why.
-			if cerr := s.checkHandle(handle); cerr != nil {
+			if cerr, _ := s.handleState(handle); cerr != nil {
 				return nil, cerr
 			}
 			return nil, fmt.Errorf("the derived place %q could not be opened", oneToken(handle))

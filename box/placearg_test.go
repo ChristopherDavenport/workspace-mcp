@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -841,4 +842,39 @@ func refused(p *psession, tool, args string) (string, bool) {
 		return err.Error(), true
 	}
 	return tools.Text(res), false
+}
+
+func TestAPlaceDroppedWhileItOpensFailsTheCallAndHangsNothing(t *testing.T) {
+	pk := newPlaceKit(t, true)
+	s := pk.sess()
+	d := pk.deriveIn(s)
+	pk.srv.whileOpening = func(h string) {
+		reg := pk.srv.peerReg
+		reg.mu.Lock()
+		s.book().children[h].state = peerGone
+		reg.mu.Unlock()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if text, err := pk.call(s, "ls", `{"place":"`+d.Handle+`"}`); err == nil || !strings.Contains(text, "no derived place") {
+			t.Errorf("the first call: %q, %v", text, err)
+		}
+		pk.srv.whileOpening = nil
+		if text, err := pk.call(s, "ls", `{"place":"`+d.Handle+`"}`); err == nil || !strings.Contains(text, "no derived place") {
+			t.Errorf("the next call: %q, %v", text, err)
+		}
+		s.mu.Lock()
+		n := len(s.table)
+		s.mu.Unlock()
+		if n != 0 {
+			t.Errorf("the table holds %d entries", n)
+		}
+		_ = s.end()
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("a call or the end hangs")
+	}
 }
