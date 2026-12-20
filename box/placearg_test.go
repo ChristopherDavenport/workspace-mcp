@@ -954,3 +954,23 @@ func TestEveryRoutedResultHasTheChildsPlaceIDTakenOut(t *testing.T) {
 		t.Errorf("cleanEnd: %v", err)
 	}
 }
+
+func TestADerivedPlaceInheritsOnlyChecksFixedFromThePersonsTree(t *testing.T) {
+	pk := newPlaceKitWith(t, true, goModule())
+	s := pk.sess()
+	plan := workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"vet"}}}}
+	if _, err := s.engine.Add(map[string]Check{
+		"late":    {Plan: plan},
+		"project": {Plan: plan, Origin: "from workspace.md"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d := pk.deriveIn(s)
+	if _, err := pk.call(s, "ls", `{"place":"`+d.Handle+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	es := s.embeddedSessions()[0]
+	if got, want := es.engine.Names(), []string{"go-test", "go-vet", "project"}; !slicesEq(got, want) {
+		t.Errorf("the child's checks: %v, want %v", got, want)
+	}
+}

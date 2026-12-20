@@ -2,10 +2,16 @@ package box
 
 import "slices"
 
-// inheritChecks gives a derived place's session the checks its parent's session has in force:
-// the ecosystem-derived ones, with their restore patterns and expected tests, as they were
-// fixed at the parent's make (they are the person's, not read again from the child's tree), and
-// the notes of how they were derived. A check the child's engine has by name (a configured one)
+// inheritChecks gives a derived place's session the checks its parent's session has in force
+// that were fixed from the person's tree at the parent's make: the ecosystem-derived ones and the
+// project's own (workspace.md), with their restore patterns and expected tests, and the notes of
+// how they were derived. They are the person's, not read again from the child's tree.
+//
+// The rule keys on Check.Origin: a check made from the tree carries the words that say where it
+// comes from (derived: "from the <ecosystem> project in ..."; a project's check, "from ..."), and
+// nothing else sets it. A check without an origin (the box's configured ones, which the child's
+// engine has by name already, or anything added to the parent's engine late) is not inherited:
+// what is added to a parent after its make is the parent's. A check the child's engine has by name
 // stays as it is. The child's runs are over the child's place and its own pin: boxSource runs a
 // derived plan of a place with no pin over the tree as it is, and says it is not definitive.
 func (s *session) inheritChecks(parent *session) {
@@ -16,7 +22,7 @@ func (s *session) inheritChecks(parent *session) {
 	theirs, _ := parent.engine.Snapshot()
 	add := map[string]Check{}
 	for n, c := range theirs {
-		if _, ok := have[n]; !ok {
+		if _, ok := have[n]; !ok && c.Origin != "" {
 			add[n] = c
 		}
 	}
