@@ -37,6 +37,23 @@ type SSHOptions struct {
 	// LanguageServersMax is the most language servers the remote runs at once
 	// (--language-servers-max); zero is its default.
 	LanguageServersMax int
+	// EcosystemChecks are the ecosystems (names of the form [a-z0-9-]+, or
+	// "all") whose checks the remote's serve derives from the projects in the
+	// served directory (--ecosystem-checks, passed as one comma list). They run
+	// on the remote, in place, as its user, and are never definitive. Empty
+	// passes no flag. The remote's program must have the flag, and its serve
+	// decides which names it knows: an unknown one ends the dial with serve's own
+	// message.
+	EcosystemChecks []string
+	// Checks is an absolute path ON THE REMOTE to a checks file (--checks); "~" is
+	// not expanded and a relative path is refused. The file is the
+	// remote machine's: it is never copied from this machine, and the remote's
+	// serve refuses one inside the served directory (where the tools could
+	// rewrite it) and exits. Empty passes no flag.
+	//
+	// Not passed, on purpose: --project-file (a project's file needs an ask
+	// that the remote cannot make) and --servers; that is decided later.
+	Checks string
 	// Env is added to the local ssh's environment, each NAME=value, for a
 	// ProxyCommand or a cloud profile. ssh otherwise gets HOME, PATH,
 	// SSH_AUTH_SOCK, USER and the locale, and nothing else of this
