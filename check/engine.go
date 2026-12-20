@@ -79,6 +79,9 @@ type Options struct {
 	Mark func(name string, ck Check, note bool) string
 	// Live is nil when checks may run now, and the error that says why not.
 	Live func() error
+	// Hold, when set, is called as a check starts running as a task and the func it
+	// returns as the run ends: a host counts the work the session still has.
+	Hold func() func()
 	// Open is called for check_output: ended says the source is gone, so the runs
 	// are expired, and an error says the question cannot be answered at all.
 	Open func() (ended bool, err error)
@@ -130,6 +133,15 @@ func New(o Options) (*Engine, error) {
 	}
 	if o.Definitive == nil {
 		o.Definitive = func(workspace.RunResult) (bool, string) { return true, "" }
+	}
+	// A reason is given only with a false: a func that returns its text always is
+	// not allowed to show "definitive": true beside a not_definitive reason.
+	def := o.Definitive
+	o.Definitive = func(r workspace.RunResult) (bool, string) {
+		if ok, why := def(r); !ok {
+			return false, why
+		}
+		return true, ""
 	}
 	e := &Engine{o: o, checks: maps.Clone(o.Checks), st: newCheckState(), told: map[string]bool{}}
 	if e.checks == nil {
@@ -320,6 +332,9 @@ func (e *Engine) checkTool() agenttool.Tool {
 				}
 			}
 			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+				if e.o.Hold != nil {
+					defer e.o.Hold()()
+				}
 				return e.run(tctx, a.Name)
 			}, runningAs(ToolCheck))
 		},
@@ -830,7 +845,7 @@ func (e *Engine) explain(err error) (state, why string) {
 	case errors.Is(err, workspace.ErrNoPin):
 		return StateRefused, "this place has no pin of the person's tree to restore from or build a baseline at, such as a place resumed from a branch; make a place from the person's own tree"
 	case errors.Is(err, workspace.ErrNotDerivable):
-		return StateRefused, "this place cannot be snapshotted (it is in mode rw, derived, not running, or made before pins were kept); make a clone-mode place"
+		return StateRefused, "this place cannot be snapshotted (it is in mode rw, not running, made before pins were kept, or being returned); make a clone-mode place"
 	case errors.Is(err, workspace.ErrNoTreeName):
 		return StateRefused, "this place was made before the maker recorded ignore rules, so its tree has no name and it cannot be checked; make a new place"
 	case errors.Is(err, workspace.ErrTreeTooLarge):

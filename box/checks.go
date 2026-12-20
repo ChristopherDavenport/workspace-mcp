@@ -148,7 +148,10 @@ func (s *session) newEngine() (*check.Engine, error) {
 		Covers:    "tracked files and untracked files not ignored when the place was made; a file outside that was in neither the run nor the tree it names. Not defended: a test process that deliberately forges the test tool's event stream, and a test whose own body can skip being made to skip by source",
 		Definitive: func(r workspace.RunResult) (bool, string) {
 			// A run with no pin restored nothing and had no baseline: not definitive.
-			return !r.NoPin, "this place has no pin of the person's tree, so nothing was restored and there was no baseline"
+			if !r.NoPin {
+				return true, ""
+			}
+			return false, "this place has no pin of the person's tree, so nothing was restored and there was no baseline"
 		},
 		Mark: func(name string, ck Check, note bool) string {
 			var t string
@@ -164,6 +167,7 @@ func (s *session) newEngine() (*check.Engine, error) {
 			return t
 		},
 		Live: func() error { _, err := s.livePlace(); return err },
+		Hold: s.hold,
 		Open: func() (bool, error) {
 			// An ended place's runs are expired, which is answered, not refused.
 			if _, err := s.madePlace(); err != nil {

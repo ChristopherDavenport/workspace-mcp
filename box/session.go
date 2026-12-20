@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -73,16 +74,65 @@ type session struct {
 	adopted       int                     // the derived places this session adopted when it took its place over
 	renamed       []string                // the adopted handles that were renumbered
 	orphans       int                     // the derived places dropped when this session took its place over
+	keptKids      []keptKid               // children the record names that this process could not rebuild; never dropped
 	issued        map[string]string       // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
 	child         *child                  // the derived place this session opened, when it did
 	goneErr       error                   // why every tool is refused: the place is over (dropped, or its parent ended)
+	connPlace     bool                    // the connection was opened for a derived place (Conn.Redeem): make, drop and sweep are refused
+
+	table map[string]*embedded // the embedded sessions of the derived places this one was told to act in (place_argument), by handle; under mu
+
+	tasks atomic.Int64 // the tasks this session's own tools run (return, fetch, check, service_restart) that have not ended
+}
+
+// asTask is agenttool.RunAsTaskFunc, counting the work while it runs, so that
+// Active can say the session still has some.
+func (s *session) asTask(ctx context.Context, fn agenttool.TaskFunc, immediate func(agenttool.Task) agenttool.Result) (agenttool.Result, error) {
+	return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+		defer s.hold()()
+		return fn(tctx)
+	}, immediate)
+}
+
+// hold counts one piece of work of the session until the returned func is called.
+func (s *session) hold() func() {
+	s.tasks.Add(1)
+	var once sync.Once
+	return func() { once.Do(func() { s.tasks.Add(-1) }) }
+}
+
+// active is how much work the session still has running: the tasks its own
+// tools run, the tasks the place's offering runs for it (connect.Remote.Active)
+// and the processes started through its view that have not ended. An HTTP
+// handler keeps a session that has some.
+func (s *session) active() int {
+	n := int(s.tasks.Load()) + int(s.v.procs.Load())
+	s.mu.Lock()
+	r := s.remote
+	s.mu.Unlock()
+	if r != nil {
+		n += r.Active()
+	}
+	// The derived places this session acts in through the place argument count for
+	// it: a task running there keeps this session from idling.
+	for _, es := range s.embeddedSessions() {
+		n += es.active()
+	}
+	return n
 }
 
 // newSession is a session with no place.
-func (s *Server) newSession() (*session, error) {
-	l := s.rel.lazy()
+func (s *Server) newSession() (*session, error) { return s.newSessionFor(s.o.PlaceArgument) }
+
+// newSessionFor is a session with no place; placeArg says its relayed tools take the
+// place argument (a session that is embedded in a parent's never does).
+func (s *Server) newSessionFor(placeArg bool) (*session, error) {
+	l := s.rel.lazyWith(placeArg)
 	v := newView()
 	sess := &session{srv: s, l: l, v: v, pl: newPlace(l, v)}
+	if placeArg {
+		l.router = sess
+	}
 	if s.checks != nil {
 		var err error
 		if sess.engine, err = sess.newEngine(); err != nil {
@@ -102,6 +152,9 @@ func (s *Server) newSession() (*session, error) {
 // the place is made abandons it, except a found persistent place, which is only
 // let go.
 func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, error) {
+	if s.connPlace {
+		return failed(errConnPlace, nil)
+	}
 	if err := s.srv.beginMake(); err != nil {
 		return failed(err, nil)
 	}
@@ -524,6 +577,9 @@ func (s *session) cleanEnd(res agenttool.Result, err error) (agenttool.Result, e
 		f.Partial = json.RawMessage(s.clean(string(f.Partial)))
 		res.Details = f
 	}
+	if res.Task != nil {
+		res.Task = s.cleanTask(res.Task)
+	}
 	return res, err
 }
 
@@ -535,6 +591,8 @@ func (s *session) cleanEnd(res agenttool.Result, err error) (agenttool.Result, e
 // (see makePlace). The hold is released whatever the place's state, which is
 // safe: unhold only takes the hold this session holds.
 func (s *session) end() error {
+	// The embedded places rest first, as the end of a peer's own connection rests its place.
+	s.endEmbedded()
 	s.endMu.Lock()
 	defer s.endMu.Unlock()
 	s.mu.Lock()
@@ -599,6 +657,33 @@ func (s *session) settle(m workspace.Made, persist bool) error {
 	s.srv.forgetChecks(m.ID)
 	// The place's derived places end with it.
 	s.parentEnded("returned", ret)
+	return nil
+}
+
+// endLeaving is the end of a parent's session that nobody ended: an idle timer's.
+// A throwaway place ends as a hang-up of a stdio client ends it (end): idle means
+// no request, no stream, no task and no process, so nothing runs in it, and its
+// work is returned to the person as at any end. A persistent place is left: no
+// return, no abandon, no derived place told its parent is over; its offering is
+// closed and the hold released, so the next make finds it. A child's session is
+// ended by end too. It holds endMu, as end does.
+func (s *session) endLeaving() error {
+	s.mu.Lock()
+	persist := s.persist
+	s.mu.Unlock()
+	if s.child != nil || !persist {
+		return s.end()
+	}
+	s.endEmbedded()
+	s.endMu.Lock()
+	defer s.endMu.Unlock()
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	s.srv.unhold(s.srv.o.Request.Location, s)
+	if r := s.detach(); r != nil {
+		r.Close()
+	}
 	return nil
 }
 

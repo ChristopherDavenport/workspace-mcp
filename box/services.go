@@ -270,7 +270,7 @@ func (s *session) serviceRestartTool() agenttool.Tool {
 				return failed(err, nil)
 			}
 			// As return does: a client that takes tasks gets one, and one that does not waits.
-			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+			return s.asTask(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				return s.serviceCall(tctx, func(r workspace.ServiceRunner, id string) (any, error) {
 					st, err := r.RestartService(tctx, id, a.Name)
 					if err != nil {
