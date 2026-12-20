@@ -1104,6 +1104,9 @@ func (s *session) parentEnded(kind string, ret workspace.Returned) []DerivedEnd 
 		s.dropEmbedded(h)
 		out = append(out, end)
 	}
+	// An embedded session whose child was gone already (so skipped above) goes too: the
+	// tool path leaves none for the session's end to rest in a place the maker removed.
+	s.dropAllEmbedded()
 	return out
 }
 

@@ -878,3 +878,39 @@ func TestAPlaceDroppedWhileItOpensFailsTheCallAndHangsNothing(t *testing.T) {
 		t.Fatal("a call or the end hangs")
 	}
 }
+
+func TestTheParentsReturnToolLeavesNoEmbeddedSessionsAndNoRestError(t *testing.T) {
+	for _, tool := range []string{"return", "abandon"} {
+		pk := newPlaceKit(t, true)
+		s := pk.sess()
+		pk.deriveIn(s)
+		if _, err := pk.call(s, "ls", `{"place":"p1"}`); err != nil {
+			t.Fatal(err)
+		}
+		var res agenttool.Result
+		var err error
+		if tool == "return" {
+			res, err = s.endWith(bounded(t), "return", pk.m.Return)
+		} else {
+			res, err = s.endWith(bounded(t), "abandon", pk.m.Abandon)
+		}
+		if err != nil {
+			t.Fatalf("%s: %v %v", tool, res, err)
+		}
+		s.mu.Lock()
+		n := len(s.table)
+		s.mu.Unlock()
+		if n != 0 {
+			t.Errorf("%s: the table holds %d entries", tool, n)
+		}
+		if err := s.end(); err != nil {
+			t.Errorf("%s: the end: %v", tool, err)
+		}
+		pk.srv.mu.Lock()
+		errs := pk.srv.errs
+		pk.srv.mu.Unlock()
+		if len(errs) != 0 || len(pk.m.rested) != 0 {
+			t.Errorf("%s: errors %v, rested %v", tool, errs, pk.m.rested)
+		}
+	}
+}

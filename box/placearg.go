@@ -296,6 +296,19 @@ func (s *session) dropEmbedded(handle string) {
 	}
 }
 
+// dropAllEmbedded drops every handle of the table, as dropEmbedded does, and leaves the table open.
+func (s *session) dropAllEmbedded() {
+	s.mu.Lock()
+	hs := make([]string, 0, len(s.table))
+	for h := range s.table {
+		hs = append(hs, h)
+	}
+	s.mu.Unlock()
+	for _, h := range hs {
+		s.dropEmbedded(h)
+	}
+}
+
 // endEmbedded ends every embedded session as a peer's connection ends: each place rests.
 // The table is closed first, so no call opens another.
 func (s *session) endEmbedded() {
