@@ -15,7 +15,7 @@ versions may break the API.
 - Added: a connection's `X-Workspace-Redeem` header at initialize opens the derived place that secret names at once; in it `make`, `derive`, `drop` and `sweep` are refused. A wrong secret is 403 after a fixed second; nothing else is limited.
 - Added: `box.Server.HTTPHandler`, `NewConn` (`Conn`, `ConnectInfo`, `SetConnect`) and `offer.Server.MCPServer`.
 - Fixed: a check runs over a peer's place (was refused as not snapshottable); the refusal no longer lists "derived" as a reason.
-- Changed: requires agentworkspace (and its `compose`, `mcpworkspace` and `tunnel`) at ea938b1dd5b1, a pseudo-version past v0.0.24, until it is released.
+- Changed: requires agentworkspace v0.0.25 (and its `compose`, `mcpworkspace` and `tunnel`): a check runs over a derived place, and the place statement's `project_text`.
 
 ## v0.0.14 - 2026-12-19
 
