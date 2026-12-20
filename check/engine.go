@@ -134,6 +134,15 @@ func New(o Options) (*Engine, error) {
 	if o.Definitive == nil {
 		o.Definitive = func(workspace.RunResult) (bool, string) { return true, "" }
 	}
+	// A reason is given only with a false: a func that returns its text always is
+	// not allowed to show "definitive": true beside a not_definitive reason.
+	def := o.Definitive
+	o.Definitive = func(r workspace.RunResult) (bool, string) {
+		if ok, why := def(r); !ok {
+			return false, why
+		}
+		return true, ""
+	}
 	e := &Engine{o: o, checks: maps.Clone(o.Checks), st: newCheckState(), told: map[string]bool{}}
 	if e.checks == nil {
 		e.checks = map[string]Check{}
