@@ -827,7 +827,7 @@ func (e *Engine) explain(err error) (state, why string) {
 	case errors.Is(err, workspace.ErrNoPin):
 		return StateRefused, "this place has no pin of the person's tree to restore from or build a baseline at, such as a place resumed from a branch; make a place from the person's own tree"
 	case errors.Is(err, workspace.ErrNotDerivable):
-		return StateRefused, "this place cannot be snapshotted (it is in mode rw, derived, not running, or made before pins were kept); make a clone-mode place"
+		return StateRefused, "this place cannot be snapshotted (it is in mode rw, not running, made before pins were kept, or being returned); make a clone-mode place"
 	case errors.Is(err, workspace.ErrNoTreeName):
 		return StateRefused, "this place was made before the maker recorded ignore rules, so its tree has no name and it cannot be checked; make a new place"
 	case errors.Is(err, workspace.ErrTreeTooLarge):

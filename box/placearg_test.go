@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,8 @@ func newPlaceKit(t *testing.T, on bool) *placeKit { return newPlaceKitWith(t, on
 type peerCheck struct {
 	*peerFake
 	cm *checkMaker
+	// ranOver is the place id of each plan run, guarded by cm.cmu.
+	ranOver []string
 }
 
 func (m *peerCheck) Make(ctx context.Context, req workspace.MakeRequest) (workspace.Made, error) {
@@ -47,17 +50,30 @@ func (m *peerCheck) Make(ctx context.Context, req workspace.MakeRequest) (worksp
 	return made, err
 }
 
+// childTree is the tree a derived place of the fake has; the parent's is "tree-one".
+var childTree = []workspace.RepoTree{{Path: ".", Tree: "tree-child"}}
+
 func (m *peerCheck) Run(ctx context.Context, from string, plan workspace.Plan) (workspace.RunResult, error) {
-	return m.cm.Run(ctx, from, plan)
+	m.cm.cmu.Lock()
+	m.ranOver = append(m.ranOver, from)
+	m.cm.cmu.Unlock()
+	res, err := m.cm.Run(ctx, from, plan)
+	if m.kid(from) != nil {
+		res.Trees = slices.Clone(childTree)
+	}
+	return res, err
 }
 
 func (m *peerCheck) Tree(ctx context.Context, id string) ([]workspace.RepoTree, error) {
+	if m.kid(id) != nil {
+		return slices.Clone(childTree), nil
+	}
 	return m.cm.Tree(ctx, id)
 }
 
 // newPlaceKitWith is newPlaceKit with the parent's place holding files, over which go-test
 // and go-vet are derived, when files is not nil.
-func newPlaceKitWith(t *testing.T, on bool, files map[string]string) *placeKit {
+func newPlaceKitWith(t *testing.T, on bool, files map[string]string, edits ...func(*Options)) *placeKit {
 	t.Helper()
 	pk := &placeKit{dirs: map[string]string{}, dials: map[string]int{}}
 	pk.peerKit = newPeerKit(t, func(o *Options) {
@@ -69,6 +85,9 @@ func newPlaceKitWith(t *testing.T, on bool, files map[string]string) *placeKit {
 			o.Maker = &peerCheck{peerFake: pf, cm: cm}
 			o.KeptRuns = 8
 			o.EcosystemChecks = EcosystemChecks{Enabled: []string{"go"}}
+		}
+		for _, e := range edits {
+			e(o)
 		}
 		base := o.Dial
 		o.Dial = func(ctx context.Context, argv []string) (sdk.Transport, error) {
@@ -695,6 +714,64 @@ func TestChecksInADerivedPlaceThroughThePlaceArgument(t *testing.T) {
 		}
 	}
 	_ = d
+}
+
+func TestASessionOpenedBySecretRunsTheChecksOverItsOwnPlace(t *testing.T) {
+	pk := newPlaceKitWith(t, true, goModule(), func(o *Options) {
+		o.Checks = map[string]Check{"mine": {Plan: workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"vet"}}}}, Description: "configured"}}
+	})
+	pc := pk.srv.o.Maker.(*peerCheck)
+	p := pk.parent()
+	d := pk.derive(p)
+	child := pk.open(d.Secret)
+	if got := statusNames(t, child.cli); !slicesEq(got, []string{"go-test", "go-vet", "mine"}) && !slicesEq(got, []string{"mine", "go-test", "go-vet"}) {
+		t.Fatalf("the child's checks: %v", got)
+	}
+	var childID string
+	for _, id := range pk.m.ids() {
+		if pk.m.kid(id) != nil {
+			childID = id
+		}
+	}
+	if childID == "" {
+		t.Fatal("no derived place")
+	}
+	for _, name := range []string{"mine", "go-vet"} {
+		res := decodeAs[struct {
+			State string               `json:"state"`
+			Trees []workspace.RepoTree `json:"trees"`
+		}](t, child.must("check", `{"name":"`+name+`"}`))
+		if res.State != "passed" {
+			t.Errorf("%s in the child: %+v", name, res)
+		}
+		if !reflect.DeepEqual(res.Trees, childTree) {
+			t.Errorf("%s: the result's tree is %v, want the child's %v", name, res.Trees, childTree)
+		}
+	}
+	pc.cm.cmu.Lock()
+	ran := slices.Clone(pc.ranOver)
+	pc.cm.cmu.Unlock()
+	if len(ran) != 2 {
+		t.Fatalf("plans run over %v", ran)
+	}
+	for _, id := range ran {
+		if id != childID {
+			t.Errorf("a plan ran over %s, not the child's place %s", id, childID)
+		}
+	}
+	// The parent's own engine ran nothing, and its place is as it was.
+	if got := statusRuns(t, p.cli); got != 0 {
+		t.Errorf("the parent's engine holds %d runs", got)
+	}
+}
+
+func statusRuns(t *testing.T, c cli) int {
+	t.Helper()
+	text, isErr := c.do("check_status", `{}`)
+	if isErr {
+		t.Fatal(text)
+	}
+	return strings.Count(text, `"run":`)
 }
 
 func TestReturnWithAPlaceHandsThePlacesWorkOver(t *testing.T) {
