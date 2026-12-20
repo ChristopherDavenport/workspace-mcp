@@ -1315,3 +1315,77 @@ func TestATasksQuestionsHaveTheChildsPlaceIDTakenOut(t *testing.T) {
 		t.Errorf("the question: %+v", q)
 	}
 }
+
+func TestADerivedPlaceInheritsTheParentsProjectChecksTextAndNotes(t *testing.T) {
+	files := goModule()
+	files["workspace.md"] = projectMD
+	pk := newPlaceKitWith(t, true, files, func(o *Options) {
+		o.EcosystemChecks = EcosystemChecks{Enabled: []string{"all"}}
+	})
+	s := pk.sess()
+	if len(s.projectTexts()) == 0 {
+		t.Fatal("the parent read no project text")
+	}
+	d := pk.deriveIn(s)
+	if _, err := pk.call(s, "ls", `{"place":"`+d.Handle+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	es := s.embeddedSessions()[0]
+	have, _ := es.engine.Snapshot()
+	for _, n := range []string{"unit", "nolock"} {
+		ck, ok := have[n]
+		if !ok {
+			t.Fatalf("the child lacks the project check %q: %v", n, es.engine.Names())
+		}
+		if !strings.HasPrefix(ck.Origin, "from workspace.md") || ck.Project != "workspace.md" {
+			t.Errorf("%s: origin %q, project %q", n, ck.Origin, ck.Project)
+		}
+	}
+	if ck := have["nolock"]; ck.NotDefinitive != "restores nothing: the files it runs against are the working tree's" {
+		t.Errorf("nolock not-definitive reason: %q", ck.NotDefinitive)
+	}
+	if ck := have["unit"]; ck.NotDefinitive != "" && len(ck.Plan.Restore) == 0 {
+		t.Errorf("unit lost its restore: %+v", ck)
+	}
+	// The child's statement shows what the parent's does.
+	ps, err := s.statement(bounded(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := es.statement(bounded(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs.ProjectText) == 0 || !slicesEq(textsOf(cs.ProjectText), textsOf(ps.ProjectText)) {
+		t.Errorf("project text: child %v, parent %v", cs.ProjectText, ps.ProjectText)
+	}
+	for _, n := range es.projNotes {
+		if !strings.Contains(notesOf(cs), n) {
+			t.Errorf("the child's statement lacks the note %q", n)
+		}
+	}
+	if !slicesEq(es.projNotes, s.projNotes) {
+		t.Errorf("project notes: child %v, parent %v", es.projNotes, s.projNotes)
+	}
+	// check_status of the handle lists the project checks.
+	ctx := agenttool.ContextWithTasks(bounded(t), nil)
+	for _, tl := range s.routedTools(t) {
+		if tl.Name() != "check_status" {
+			continue
+		}
+		res, err := tl.Execute(ctx, agenttool.Call{ID: "cs", Args: json.RawMessage(`{"place":"` + d.Handle + `"}`)})
+		text := tools.Text(res)
+		if err != nil || !strings.Contains(text, "unit") || !strings.Contains(text, "nolock") {
+			t.Errorf("check_status with place: %v\n%s", err, text)
+		}
+	}
+}
+
+func textsOf(ts []workspace.ProjectText) []string {
+	var out []string
+	for _, p := range ts {
+		b, _ := json.Marshal(p)
+		out = append(out, string(b))
+	}
+	return out
+}
