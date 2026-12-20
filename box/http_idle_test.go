@@ -326,3 +326,40 @@ type fakeProc struct {
 func (p *fakeProc) Wait() (int, error)     { <-p.done; return 0, nil }
 func (p *fakeProc) Signal(os.Signal) error { return nil }
 func (p *fakeProc) Close() error           { return nil }
+
+// A request that arrives after the idle decision and before the close is answered
+// 404 and is never served, so it is not cut mid-call.
+func TestARequestBetweenTheIdleDecisionAndTheCloseIsRefused(t *testing.T) {
+	k := newIdleKit(t, 1)
+	s := k.mustDial("")
+	s.must("make", `{}`)
+	id, a := k.act(nil)
+	k.still(a)
+	k.after(0)
+	k.clock.advance(testIdle)
+	if !a.expired(k.clock.now()) { // decided and marked; the close not yet made
+		t.Fatal("the session was not found idle")
+	}
+	req, _ := http.NewRequest(http.MethodPost, k.ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set(sessionHeader, id)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("a request after the decision: %d, want 404", resp.StatusCode)
+	}
+	a.mu.Lock()
+	n := a.inflight
+	a.mu.Unlock()
+	if n != 0 {
+		t.Errorf("%d requests in flight, want none served", n)
+	}
+	k.wantAlive(a, "the close was not made yet")
+	a.conn.Reap()
+	k.wantEnded(a, "the close")
+}

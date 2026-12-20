@@ -135,7 +135,10 @@ func (h *connHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.Header.Get(sessionHeader) != "" {
 		r.Header.Del(RedeemHeader)
 		if a := h.lookup(r.Header.Get(sessionHeader)); a != nil {
-			a.begin()
+			if !a.begin() {
+				http.Error(w, "session ended", http.StatusNotFound)
+				return
+			}
 			defer a.end()
 		}
 		h.next.ServeHTTP(w, r)
@@ -210,14 +213,21 @@ type activity struct {
 	mu        sync.Mutex
 	id        string
 	inflight  int       // requests of the session being served, GET streams included
+	reaping   bool      // the idle decision was made: no request is begun any more
 	idleSince time.Time // zero while the session is active, or has not been seen idle
 }
 
-func (a *activity) begin() {
+// begin counts a request of the session, unless the session is being reaped: then
+// it says false and the request must be answered 404 and served nothing.
+func (a *activity) begin() bool {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.reaping {
+		return false
+	}
 	a.inflight++
 	a.idleSince = time.Time{}
-	a.mu.Unlock()
+	return true
 }
 
 func (a *activity) end() {
@@ -230,10 +240,15 @@ func (a *activity) end() {
 }
 
 // expired says whether the session has been idle for the bound at now, and keeps
-// its clock: running while nothing holds it active.
+// its clock: running while nothing holds it active. When it says true it has
+// marked the session reaping in the same step, under the lock begin takes, so no
+// request is let in between the decision and the close.
 func (a *activity) expired(now time.Time) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.reaping {
+		return false
+	}
 	if a.inflight > 0 || a.conn.Active() > 0 {
 		a.idleSince = time.Time{}
 		return false
@@ -242,7 +257,11 @@ func (a *activity) expired(now time.Time) bool {
 		a.idleSince = now
 		return false
 	}
-	return now.Sub(a.idleSince) >= a.h.idle
+	if now.Sub(a.idleSince) < a.h.idle {
+		return false
+	}
+	a.reaping = true
+	return true
 }
 
 func (h *connHandler) lookup(id string) *activity {
