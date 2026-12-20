@@ -29,6 +29,7 @@ type peerFake struct {
 	dropped  []string
 	oid      string
 	rested   []string
+	restErr  error // Rest fails with it, when set
 	reopened []string
 
 	// returnGate and returnEntered hold a child's Return once it has begun, to force an
@@ -125,6 +126,9 @@ func (m *peerFake) Rest(_ context.Context, id string) error {
 	k := m.kids[id]
 	if k == nil {
 		return workspace.ErrPlaceGone
+	}
+	if m.restErr != nil {
+		return m.restErr
 	}
 	if err := m.parentEnded(k); err != nil {
 		return err

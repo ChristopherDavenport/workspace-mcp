@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -201,5 +204,125 @@ func TestAThrowawayParentWritesNoPeerRecord(t *testing.T) {
 	files, _ := filepath.Glob(filepath.Join(state, "box-kept", "*.peers.json"))
 	if len(files) != 0 {
 		t.Errorf("a throwaway parent wrote %v", files)
+	}
+}
+
+// editRecord rewrites the first entry of the parent's record.
+func (k *procKit) editRecord(edit func(map[string]any)) {
+	k.t.Helper()
+	raw, err := os.ReadFile(k.peersFile())
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		k.t.Fatal(err)
+	}
+	edit(rec["peers"].([]any)[0].(map[string]any))
+	raw, _ = json.Marshal(rec)
+	if err := os.WriteFile(k.peersFile(), raw, 0o600); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+// A child the record names is never dropped for being unusable: it is listed as kept
+// (under its recorded handle, or "?"), the statement says so, and the record keeps it.
+func TestAChildTheRecordNamesIsKeptWhenItCannotBeRebuilt(t *testing.T) {
+	for _, tc := range []struct {
+		name, handle string
+		edit         func(map[string]any)
+	}{
+		{"a bad hash", "p1", func(e map[string]any) { e["hash"] = "zz" }},
+		{"a malformed handle", "?", func(e map[string]any) { e["handle"] = "x1" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := newProcKit(t)
+			a := k.parent()
+			d := k.derive(a)
+			k.open(d.Secret).r.Close()
+			eventually(t, "the child to rest", func() bool { return k.views(a)["p1"].State == "resting" })
+			k.close(a)
+			k.editRecord(tc.edit)
+			k.restart()
+			b := k.session()
+			statement := b.must("make", `{"persistent":true}`)
+			if len(k.m.dropped) != 0 {
+				t.Errorf("the maker dropped %v; a named child is never dropped", k.m.dropped)
+			}
+			v := k.views(b)[tc.handle]
+			if v.State != "kept" || v.Reason != keptReason {
+				t.Errorf("the child as derived lists it: %+v", v)
+			}
+			if !strings.Contains(statement, "could not be opened by this process") {
+				t.Errorf("the statement says nothing of it: %s", statement)
+			}
+			raw, err := os.ReadFile(k.peersFile())
+			if err != nil || !strings.Contains(string(raw), k.m.order[0]) {
+				t.Errorf("the record no longer names the child: %s, %v", raw, err)
+			}
+		})
+	}
+}
+
+// A child the maker reports as working at find was left by a crashed process: it is
+// rested first and the old secret opens it. If the rest fails it is kept, not dropped.
+func TestAWorkingChildAtFindIsRestedFirst(t *testing.T) {
+	t.Run("rested and opened with the old secret", func(t *testing.T) {
+		k := newProcKit(t)
+		a := k.parent()
+		d := k.derive(a)
+		k.close(a) // the child was never opened: the maker has it working
+		k.restart()
+		b := k.session()
+		b.must("make", `{"persistent":true}`)
+		k.m.pmu.Lock()
+		rested := slices.Clone(k.m.rested)
+		k.m.pmu.Unlock()
+		if len(rested) != 1 {
+			t.Fatalf("rested %v, want the child once", rested)
+		}
+		if v := k.views(b)["p1"]; v.State != "offered" && v.State != "resting" {
+			t.Fatalf("p1 after the find: %+v", v)
+		}
+		k.open(d.Secret).must("status", `{}`)
+	})
+	t.Run("a rest that fails keeps the child", func(t *testing.T) {
+		k := newProcKit(t)
+		a := k.parent()
+		k.derive(a)
+		k.close(a)
+		k.restart()
+		k.m.restErr = errors.New("the maker could not rest it")
+		b := k.session()
+		b.must("make", `{"persistent":true}`)
+		if len(k.m.dropped) != 0 {
+			t.Errorf("dropped %v", k.m.dropped)
+		}
+		if v := k.views(b)["p1"]; v.State != "kept" {
+			t.Errorf("p1: %+v", v)
+		}
+	})
+}
+
+// A record that names a child the maker lists under another parent does not touch
+// that child.
+func TestARecordNamingAnotherParentsChildDropsNothing(t *testing.T) {
+	k := newProcKit(t)
+	a := k.parent()
+	d := k.derive(a)
+	k.open(d.Secret).r.Close()
+	eventually(t, "the child to rest", func() bool { return k.views(a)["p1"].State == "resting" })
+	k.close(a)
+	k.m.pmu.Lock()
+	k.m.kids[k.m.order[0]].parent = "otherparent01"
+	k.m.pmu.Unlock()
+	k.restart()
+	b := k.session()
+	b.must("make", `{"persistent":true}`)
+	if len(k.m.dropped) != 0 {
+		t.Errorf("dropped %v: the child is another parent's", k.m.dropped)
+	}
+	if k.m.kid(k.m.order[0]).state == workspace.StateGone {
+		t.Error("the other parent's child was ended")
 	}
 }

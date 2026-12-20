@@ -938,9 +938,14 @@ func (s *session) reclaimOrphans(ctx context.Context, m workspace.Made) {
 			adopted++
 			continue
 		}
-		if e, ok := kept.entry(d.ID); ok && s.restoreChild(e, d, kept.Next) {
+		if e, ok := kept.entry(d.ID); ok {
+			// The record names it: it is never dropped for being unusable.
 			restored[d.ID] = true
-			adopted++
+			if s.restoreChild(ctx, pm, e, d, kept.Next) {
+				adopted++
+			} else {
+				s.keepChild(e, kept.Next)
+			}
 			continue
 		}
 		if _, err := pm.places.Drop(ctx, d.ID); err != nil && !errors.Is(err, workspace.ErrPlaceGone) {
@@ -1249,6 +1254,13 @@ func (s *session) peerViews(ctx context.Context, pm peerMaker, m workspace.Made)
 		}
 		out = append(out, v)
 	}
+	// The children the record names and this process cannot open.
+	s.mu.Lock()
+	kept := slices.Clone(s.keptKids)
+	s.mu.Unlock()
+	for _, k := range kept {
+		out = append(out, PeerView{Handle: k.handle, State: peerKept, Reason: keptReason})
+	}
 	return out, nil
 }
 
@@ -1344,6 +1356,17 @@ func (s *session) bring(ctx context.Context, handle string) (agenttool.Result, e
 
 // peerNotes are the notes of a derived place's statement: whose it is.
 func (s *session) peerNotes() []workspace.Note {
+	s.mu.Lock()
+	nkept := len(s.keptKids)
+	s.mu.Unlock()
+	notes := s.peerNotesBase()
+	if s.child == nil && nkept > 0 {
+		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("%d derived places the maker still holds could not be opened by this process: derived lists them as kept, and none was dropped", nkept)})
+	}
+	return notes
+}
+
+func (s *session) peerNotesBase() []workspace.Note {
 	s.mu.Lock()
 	orphans, adopted, renamed := s.orphans, s.adopted, s.renamed
 	s.mu.Unlock()

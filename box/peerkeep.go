@@ -10,11 +10,13 @@ package box
 // the entries of the children the maker still holds.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +65,7 @@ func (r *Server) persistPeers(p *session) {
 	}
 	p.mu.Lock()
 	persist, made, m, isChild, b := p.persist, p.made, p.m, p.child != nil, p.peers
+	keptKids := slices.Clone(p.keptKids)
 	p.mu.Unlock()
 	if !persist || !made || isChild || !placeIDRE.MatchString(m.ID) {
 		return
@@ -88,6 +91,11 @@ func (r *Server) persistPeers(p *session) {
 		}
 	}
 	reg.mu.Unlock()
+	// A child the record names and this process could not open stays named.
+	for _, k := range keptKids {
+		rec.Peers = append(rec.Peers, k.e)
+	}
+	rec.Next = max(rec.Next, p.keptNext())
 	path := r.peersPath(m.ID)
 	if len(rec.Peers) == 0 {
 		_ = os.Remove(path)
@@ -146,7 +154,13 @@ func (r *Server) peerHas(id string) bool {
 // still holds, from the maker's state: resting (or working, which nobody holds now) is
 // redeemable with the old secret; held is bring-able; offered stays offered when nobody
 // opened it. A brought place is not rebuilt. It says whether it did.
-func (s *session) restoreChild(e keptPeer, d workspace.DerivedChild, next int) bool {
+//
+// A child the maker reports as working was left by a process that crashed: nobody holds
+// it now, so the maker is asked to rest it first, and it is rebuilt only if that
+// succeeded. A child that cannot be rebuilt (a bad hash, a handle taken or malformed, no
+// Made, a rest that failed) is NOT dropped: the record names it, so it is kept by the
+// maker and listed as kept (keepChild).
+func (s *session) restoreChild(ctx context.Context, pm peerMaker, e keptPeer, d workspace.DerivedChild, next int) bool {
 	var hash [sha256.Size]byte
 	raw, err := hex.DecodeString(e.Hash)
 	if err != nil || len(raw) != sha256.Size {
@@ -169,10 +183,73 @@ func (s *session) restoreChild(e keptPeer, d workspace.DerivedChild, next int) b
 	default:
 		return false
 	}
+	if d.State == workspace.StateWorking {
+		if s.handleTaken(e.Handle) {
+			return false
+		}
+		if err := pm.places.Rest(ctx, e.ID); err != nil {
+			return false
+		}
+	}
 	if !s.insertChild(&child{handle: e.Handle, id: e.ID, made: made, hash: hash, state: state, opened: e.Opened || state != peerOffered, derivedAt: e.DerivedAt, hasSecret: hasSecret}, next) {
 		return false
 	}
 	return true
+}
+
+// keptReason is what derived says of a child the record names and this process cannot open.
+const keptReason = "kept by the maker; this process cannot open it"
+
+// peerKept is the state of such a child.
+const peerKept = "kept"
+
+// keptKid is a child the record names that was not rebuilt: it stays in the record and is
+// listed under its recorded handle, or "?" when that cannot be used.
+type keptKid struct {
+	e      keptPeer
+	handle string
+}
+
+// handleTaken says whether the handle is of no use for a rebuilt child: not p<n>, or held
+// by a child of this session's book or by an earlier kept one.
+func (s *session) handleTaken(h string) bool {
+	n, err := strconv.Atoi(strings.TrimPrefix(h, "p"))
+	if err != nil || !strings.HasPrefix(h, "p") || n < 1 {
+		return true
+	}
+	b := s.book()
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	_, taken := b.children[h]
+	reg.mu.Unlock()
+	if taken {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, k := range s.keptKids {
+		if k.handle == h {
+			return true
+		}
+	}
+	return false
+}
+
+// keepChild lists a named child that could not be rebuilt, and keeps its record entry.
+func (s *session) keepChild(e keptPeer, next int) {
+	h := e.Handle
+	if s.handleTaken(h) {
+		h = "?"
+	} else {
+		n, _ := strconv.Atoi(strings.TrimPrefix(h, "p"))
+		b := s.book()
+		s.srv.peerReg.mu.Lock()
+		b.next = max(b.next, n, next)
+		s.srv.peerReg.mu.Unlock()
+	}
+	s.mu.Lock()
+	s.keptKids = append(s.keptKids, keptKid{e: e, handle: h})
+	s.mu.Unlock()
 }
 
 // restoreGone lists a child the record names and the maker lost.
@@ -214,4 +291,18 @@ func (s *session) insertChild(c *child, next int) bool {
 	s.issued[c.id] = c.handle
 	s.mu.Unlock()
 	return true
+}
+
+// keptNext is the highest handle number of the kept children, so the numbering of a
+// record written with no book goes on after it.
+func (s *session) keptNext() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, k := range s.keptKids {
+		if v, err := strconv.Atoi(strings.TrimPrefix(k.e.Handle, "p")); err == nil {
+			n = max(n, v)
+		}
+	}
+	return n
 }
