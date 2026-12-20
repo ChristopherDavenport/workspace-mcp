@@ -598,9 +598,12 @@ session of its own that holds it as a peer's connection would, and a call withou
   this session)` in `derived`, and its secret opens nothing while the parent holds it (and the other way:
   a place a peer opened is refused, saying it is open through another connection). When the parent's
   session ends, each such place rests, and its secret opens it again.
-- A derived place has its parent's ecosystem-derived checks, as fixed when the parent was made, however it
-  is opened (by a secret, or through `place`); its runs are over its own place, and a `check` with `place`
-  runs over that peer's place, with the person's tests restored from the pin.
+- A derived place has the parent's checks that were fixed from the person's tree at the parent's make (the
+  ecosystem-derived ones, and the project's own from `workspace.md`, which carry an origin saying where they
+  come from; for a found persistent parent, as recorded at its first make), however it is opened (by a
+  secret, or through `place`); its statement shows the parent's project text and project notes, and a
+  check added to the parent's engine later is the parent's alone. A run is over the peer's own place, and
+  a `check` with `place` runs over that peer's place, with the person's tests restored from the pin.
 - The other tools do not take `place` (a `place` key is refused, naming it): `make`, `abandon`, `status`,
   `discards`, `fetch`, `sweep`, `derive`, `drop`, `bring`, `derived`; the service tools say they act on the
   session's own place.
@@ -620,9 +623,6 @@ session of its own that holds it as a peer's connection would, and a call withou
   it must be above zero). It ends as a peer's connection ends: the place rests, its secret can be redeemed
   by another connection, and the next routed call opens it again. One sweeper serves every parent, over
   stdio as over `--listen`. A parent's `return` or `abandon` ends them at once.
-- A derived place has the parent's checks that were fixed from the person's tree at the parent's make (the
-  ecosystem-derived ones, and the project's own, which carry an origin saying where they come from);
-  a check added to the parent's engine later is the parent's alone.
 
 ### Services
 
