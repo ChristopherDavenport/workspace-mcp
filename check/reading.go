@@ -266,7 +266,7 @@ func clip(s string, n int) string {
 
 // notFoundNotes say, for a command that exited 127 or 126, that its program is not
 // there: in a made place that is usually the image lacking the toolchain.
-func notFoundNotes(p workspace.Plan, r workspace.RunResult) []string {
+func notFoundNotes(p workspace.Plan, r workspace.RunResult, project bool) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, st := range []struct {
@@ -280,8 +280,16 @@ func notFoundNotes(p workspace.Plan, r workspace.RunResult) []string {
 			g := st.got.Commands[i]
 			if g.Ran && (g.Exit == 127 || g.Exit == 126) && !g.TimedOut && !g.Overflow {
 				prog := one(filepath.Base(c.Argv[0]))
+				if len(prog) > 64 {
+					prog = strings.ToValidUTF8(prog[:64], "")
+				}
 				if !seen[prog] {
 					seen[prog] = true
+					if project {
+						// The command is the project's: a fixed sentence, the name cleaned.
+						out = append(out, fmt.Sprintf("the command is not in this place's image: %s", prog))
+						continue
+					}
 					out = append(out, fmt.Sprintf("the place's image has no `%s` (the command could not be found or run, exit %d): the check needs it installed there", prog, g.Exit))
 				}
 			}

@@ -108,6 +108,10 @@ type Options struct {
 	// rust, typescript, python), or all; none derives nothing. A configured check of the
 	// same name replaces a derived one.
 	EcosystemChecks EcosystemChecks
+	// ProjectFileOff turns off reading the project's own file, workspace.md: with it set
+	// no check, services file or body of one is used. By default a place cloned from the
+	// person's directory reads it.
+	ProjectFileOff bool
 	// StateDir is where the box keeps, across its own runs, what it knows of a place: the
 	// names of the checks derived when a persistent place was first made, so that a later
 	// session can say one is gone. Empty keeps it in memory, for as long as the server lives.
@@ -229,7 +233,7 @@ func NewServer(o Options) (*Server, error) {
 	if k, ok := o.Maker.(interface{ KeptRuns() int }); ok && o.KeptRuns == 0 {
 		o.KeptRuns = k.KeptRuns()
 	}
-	cks, err := newChecks(o.Maker, o.Checks, o.KeptRuns, len(o.EcosystemChecks.Enabled) > 0)
+	cks, err := newChecks(o.Maker, o.Checks, o.KeptRuns, len(o.EcosystemChecks.Enabled) > 0 || !o.ProjectFileOff)
 	if err != nil {
 		return nil, err
 	}

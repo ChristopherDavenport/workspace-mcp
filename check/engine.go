@@ -299,6 +299,15 @@ func (e *Engine) facts(action, name string) agenttool.Facts {
 			// A derived check that runs project code here: a harness may ask before the first run.
 			calls = append(calls, subject("check:derived:"+one(ck.Ecosystem)))
 		}
+		if ck, ok := e.get(name); ok && ck.InPlace && ck.Project != "" {
+			// A project's check runs the project's own commands here: a harness may ask before the
+			// first run of this file's content, and again when the file changes.
+			h := ck.ProjectHash
+			if len(h) > 16 {
+				h = h[:16]
+			}
+			calls = append(calls, subject("check:project:"+h))
+		}
 	}
 	return agenttool.Facts{Calls: calls}
 }
@@ -376,13 +385,16 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	}
 	r := &checkRun{check: name, plan: ck.Plan, res: res, trees: res.Trees}
 	r.definitive, r.notDef = e.o.Definitive(res)
+	if r.definitive && ck.NotDefinitive != "" {
+		r.definitive, r.notDef = false, ck.NotDefinitive
+	}
 	r.state, r.why = judge(ck.Plan, res)
 	var judged judgement
 	r.tests, r.readNotes, judged = readTests(ck, res)
 	if res.NoPin && ck.Ecosystem != "" {
 		r.readNotes = append(r.readNotes, "the tests were NOT restored: this place has no pin of the person's tree, so the run is over the tree as it is and is not definitive")
 	}
-	r.readNotes = append(r.readNotes, notFoundNotes(ck.Plan, res)...)
+	r.readNotes = append(r.readNotes, notFoundNotes(ck.Plan, res, ck.Project != "")...)
 	r.ecosystem = ck.Ecosystem
 	r.manifests = changedManifests(ck.Manifests, res.Changed)
 	r.readNotes = append(r.readNotes, removedNotes(ck.Plan, res.Removed)...)
@@ -538,7 +550,7 @@ const (
 )
 
 // checkNameRE is the names a check may have.
-var checkNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+var checkNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,39}$`)
 
 // Check is one named check of a box's config: a plan the maker runs over a
 // snapshot of the place, and whether the box refuses writes to the paths the
@@ -576,6 +588,12 @@ type Check struct {
 	// InPlace says a derived check runs in place, so that its run claims check:derived.
 	InPlace bool     `json:"-"`
 	Notes   []string `json:"-"`
+	// Project is the path of the workspace.md the check comes from ("" for a check that
+	// does not come from one), and ProjectHash that file's SHA-256. NotDefinitive, when set,
+	// is why a run of this check is never definitive, whatever the source says.
+	Project       string `json:"-"`
+	ProjectHash   string `json:"-"`
+	NotDefinitive string `json:"-"`
 }
 
 // RunPlan is the plan the source runs for the check: its plan with the check's services.
@@ -617,14 +635,14 @@ func servicesAre(have []string) string {
 }
 
 // CheckChecks reports the first fault of a config's checks: a name outside
-// [a-z][a-z0-9_-]{0,31}, a plan that does not Check, a restore pattern the
+// [a-z][a-z0-9_-]{0,39}, a plan that does not Check, a restore pattern the
 // maker's grammar refuses, a check that refuses writes but restores nothing, or
 // a description that is not one short line.
 func CheckChecks(cs map[string]Check) error {
 	for _, name := range slices.Sorted(maps.Keys(cs)) {
 		ck := cs[name]
 		if !checkNameRE.MatchString(name) {
-			return fmt.Errorf("check name %q is not [a-z][a-z0-9_-]{0,31}", name)
+			return fmt.Errorf("check name %q is not [a-z][a-z0-9_-]{0,39}", name)
 		}
 		if len(ck.Plan.Services) > 0 {
 			return fmt.Errorf("check %q: the services of a check go in its own services member, not inside plan", name)
@@ -1232,6 +1250,8 @@ type statusEntry struct {
 	Expects     int    `json:"expects,omitempty"`
 	Check       string `json:"check"`
 	Description string `json:"description,omitempty"`
+	// Origin says where a check that was not named in the box's config comes from.
+	Origin string `json:"origin,omitempty"`
 	// Services are the services the check's runs get.
 	Services []string `json:"services,omitempty"`
 	Running  bool     `json:"running,omitempty"`
@@ -1294,7 +1314,7 @@ func (e *Engine) checkStatus(ctx context.Context) StatusReport {
 	rep.Definitive, rep.NotDefinitive = e.o.Definitive(workspace.RunResult{})
 	cs, names := e.snapshot()
 	for _, n := range names {
-		ent := statusEntry{Check: n, Description: cs[n].Description, Services: cs[n].Services, Running: running[n], Expects: countExpected(cs[n].Expect)}
+		ent := statusEntry{Check: n, Description: cs[n].Description, Origin: cs[n].Origin, Services: cs[n].Services, Running: running[n], Expects: countExpected(cs[n].Expect)}
 		r, a := last[n], attempt[n]
 		if r != nil {
 			li := &lastRunInfo{Tests: r.tests.brief(), Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}

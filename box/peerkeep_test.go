@@ -23,7 +23,7 @@ type procKit struct {
 	state string
 }
 
-func newProcKit(t *testing.T) *procKit {
+func newProcKit(t *testing.T, edits ...func(*Options)) *procKit {
 	t.Helper()
 	pk := &persistentKit{}
 	state := t.TempDir()
@@ -38,6 +38,9 @@ func newProcKit(t *testing.T) *procKit {
 				return *pk.stored, true, nil
 			}
 			return workspace.Made{}, false, nil
+		}
+		for _, e := range edits {
+			e(o)
 		}
 		opts = *o
 	})
@@ -369,4 +372,63 @@ func TestStaleKeptRecordsAreRemovedWithTheirPlace(t *testing.T) {
 	s := k.session()
 	s.must("sweep", `{}`)
 	check("at a sweep")
+}
+
+// A persistent parent found again by a new process has the project checks of its first make,
+// from the kept record, and a child derived from it afterwards inherits them and reads the
+// project's text.
+func TestAFoundPersistentParentsLaterChildrenInheritTheKeptProjectChecks(t *testing.T) {
+	files := map[string]string{"go.mod": "module m\n", "workspace.md": projectMD}
+	pk := &persistentKit{}
+	var op *Options
+	pl := newPlaceKitWith(t, true, files, func(o *Options) {
+		o.EcosystemChecks = EcosystemChecks{Enabled: []string{"go"}}
+		o.Allow.Persistent = true
+		o.StateDir = t.TempDir()
+		o.Persistent = func(context.Context, string) (workspace.Made, bool, error) {
+			pk.mu.Lock()
+			defer pk.mu.Unlock()
+			if pk.stored != nil {
+				return *pk.stored, true, nil
+			}
+			return workspace.Made{}, false, nil
+		}
+		op = o
+	})
+	pk.peerKit = pl.peerKit
+	k := &procKit{persistentKit: pk, opts: *op, state: op.StateDir}
+	a := k.parent()
+	pk.mu.Lock()
+	pk.stored.Descriptor.Root = pk.m.dir
+	pk.mu.Unlock()
+	k.close(a)
+	// The files change after the first make: the found place must not read them again.
+	writeTree(t, k.m.dir, map[string]string{"workspace.md": "---\nchecks:\n  other:\n    run: [\"true\"]\n---\nOTHER-BODY\n"})
+	k.restart()
+
+	b := k.session()
+	b.must("make", `{"persistent":true}`)
+	d := k.derive(b)
+	child := k.open(d.Secret)
+	names := statusNames(t, child.cli)
+	for _, n := range []string{"unit", "nolock"} {
+		if !slices.Contains(names, n) {
+			t.Errorf("the child lacks %q: %v", n, names)
+		}
+	}
+	if slices.Contains(names, "other") {
+		t.Errorf("the child has a check of a file read again: %v", names)
+	}
+	p, err := child.r.Place(bounded(t))
+	if err != nil || p == nil {
+		t.Fatalf("place: %v", err)
+	}
+	var body strings.Builder
+	for _, pt := range p.ProjectText {
+		b, _ := json.Marshal(pt)
+		body.Write(b)
+	}
+	if !strings.Contains(body.String(), "PROJECT-BODY-MARKER") || strings.Contains(body.String(), "OTHER-BODY") {
+		t.Errorf("the child's project text: %s", body.String())
+	}
 }

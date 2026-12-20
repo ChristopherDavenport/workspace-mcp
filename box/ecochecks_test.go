@@ -117,6 +117,7 @@ func TestEcosystemChecksOffNoProjectAndTwoModules(t *testing.T) {
 	writeTree(t, m.dir, map[string]string{"go.mod": "module m\n"})
 	o := m.options()
 	o.KeptRuns = 8
+	o.ProjectFileOff = true
 	for _, s := range client(t, newBox(t, o)).Sets() {
 		if s.ID == check.SetID {
 			t.Error("the check set is offered with no check and no ecosystem checks")

@@ -22,8 +22,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ChristopherDavenport/agentecosystem/project"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/internal/clean"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 )
 
@@ -392,6 +394,10 @@ type InPlaceOptions struct {
 	// added to the configured ones in their in-place form. Their runs claim
 	// check:derived:<ecosystem>, so a harness can ask before the first run.
 	Derived []Derived
+	// Project are the checks of the served directory's workspace.md files, already merged
+	// (project.Merge) against the configured and shipped names. They run in place and are
+	// never definitive; a check that names services is left out, in words for the statement.
+	Project []project.Named
 }
 
 // NewInPlaceEngine is the checks that serve offers: the engine over the served directory,
@@ -406,6 +412,19 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 	// dropped (they are the ecosystem's, not the user's, so they are not refused). A
 	// configured check of the same name replaces a derived one.
 	checks, _ = Merge(checks, o.Derived, true)
+	var projectNotes []string
+	for _, n := range o.Project {
+		ck := FromProjectInPlace(n, o.Derived)
+		if _, dup := checks[n.Name]; dup {
+			continue
+		}
+		single := map[string]Check{n.Name: ck}
+		if err := ValidateInPlace(single); err != nil {
+			projectNotes = append(projectNotes, fmt.Sprintf("workspace.md: check %q is not offered: %s", clean.Text(n.Name), strings.Join(strings.Fields(clean.Text(err.Error())), " ")))
+			continue
+		}
+		checks[n.Name] = ck
+	}
 	// A derived check runs a program of the host, found by the first word of its commands.
 	// It is resolved now to an absolute path, so a program planted later in a directory of
 	// the PATH that the model can write does not take its place, and one that resolves inside
@@ -453,6 +472,7 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 	if err != nil {
 		return nil, err
 	}
+	e.extra = append(e.extra, projectNotes...)
 	e.extra = append(e.extra, refused...)
 	return e, nil
 }
@@ -474,7 +494,7 @@ func resolvePrograms(cs map[string]Check, env []string, root string) (map[string
 	}
 	for _, n := range slices.Sorted(maps.Keys(cs)) {
 		ck := cs[n]
-		if ck.Ecosystem == "" || !ck.InPlace {
+		if (ck.Ecosystem == "" && ck.Project == "") || !ck.InPlace {
 			out[n] = ck
 			continue
 		}
@@ -506,7 +526,11 @@ func resolvePrograms(cs map[string]Check, env []string, root string) (map[string
 		ck.Plan.Build = resolve(ck.Plan.Build)
 		ck.Plan.Run = resolve(ck.Plan.Run)
 		if fail != "" {
-			refused = append(refused, fmt.Sprintf("ecosystem checks: %s is not offered: %s", strconv.Quote(one(n)), fail))
+			what := "ecosystem checks"
+			if ck.Project != "" {
+				what = "workspace.md"
+			}
+			refused = append(refused, fmt.Sprintf("%s: %s is not offered: %s", what, strconv.Quote(one(n)), fail))
 			continue
 		}
 		if len(ran) > 0 {

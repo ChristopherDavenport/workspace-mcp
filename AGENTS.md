@@ -103,7 +103,8 @@ until it is switched to this one.
   does not import `offer`.
 - `place`: the place statement's text and its observations. `Render` is
   the one fixed rendering of a `workspace.Place` (one line per member, text
-  made one line and capped), `Declared` reads the ecosystems a local project
+  made one line and capped; a project's text, `Place.ProjectText`, is the exception: each
+  line prefixed `  | `, under its own cap), `Declared` reads the ecosystems a local project
   declares, and `Observe` runs each ecosystem's version command through the
   workspace's `Exec` from `/`. `offer` serves the statement and `connect`
   reads it. It imports no harness's package.
@@ -122,7 +123,8 @@ until it is switched to this one.
   through an `os.Root`, never following a link). A check's `reader` reads the run's
   output here (agentecosystem's `reader`), and `derived.go` derives checks from a
   tree's projects (agentecosystem's `checks`), added to an engine made `Late` at `make`
-  (box) or at start (serve). Project text is cleaned by `internal/clean`, which
+  (box) or at start (serve). `project.go` reads a project's `workspace.md` files (agentecosystem's
+  `project`, read by its nested module `workspacemd`, which brings only `go.yaml.in/yaml/v3`) into checks. Project text is cleaned by `internal/clean`, which
   `language` shares. It imports `tools` and `toolset`.
 - `box`: a made place as one MCP server (`docs/plans/box-offering.md`), with
   the units it offers beside the place (`Options.Units`, an interface, so

@@ -138,7 +138,7 @@ func (s *session) newEngine() (*check.Engine, error) {
 	o := s.srv.o
 	return check.New(check.Options{
 		Checks:    s.srv.checks.byName,
-		Late:      len(s.srv.o.EcosystemChecks.Enabled) > 0,
+		Late:      len(s.srv.o.EcosystemChecks.Enabled) > 0 || !s.srv.o.ProjectFileOff,
 		Source:    boxSource{s},
 		KeptRuns:  o.KeptRuns,
 		ClipBytes: o.ClipBytes,
@@ -468,4 +468,27 @@ func (s *session) guardLanguage(tool string) error {
 		return fmt.Errorf("the language tools are not available in this place: its program is older than the box and does not serve them")
 	}
 	return nil
+}
+
+// engineNames are the names of the checks the engine holds now.
+func (s *session) engineNames() []string {
+	if s.engine == nil {
+		return nil
+	}
+	return s.engine.Names()
+}
+
+func derivedNames(ds []check.Derived) []string {
+	var out []string
+	for _, d := range ds {
+		out = append(out, d.Name)
+	}
+	return out
+}
+
+// projectTexts are the project's own text, as the statement's project_text member.
+func (s *session) projectTexts() []workspace.ProjectText {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.projText)
 }

@@ -791,7 +791,7 @@ func TestChecksConfigIsValidated(t *testing.T) {
 		want   string
 	}{
 		{"a name with a capital", map[string]Check{"Test": {Plan: good}}, "check name"},
-		{"a name too long", map[string]Check{strings.Repeat("a", 33): {Plan: good}}, "check name"},
+		{"a name too long", map[string]Check{strings.Repeat("a", 41): {Plan: good}}, "check name"},
 		{"a name that starts with a digit", map[string]Check{"1a": {Plan: good}}, "check name"},
 		{"a plan with no run", map[string]Check{"a": {}}, `check "a"`},
 		{"a restore path with ..", map[string]Check{"a": {Plan: workspace.Plan{Run: good.Run, Restore: []string{"../x"}}}}, "restore pattern"},
@@ -833,6 +833,7 @@ func TestTheCheckSetIsOfferedOnlyWithTheInterfacesAndAtLeastOneCheck(t *testing.
 	}
 	noChecks := checkOptions(cm)
 	noChecks.Checks = nil
+	noChecks.ProjectFileOff = true
 	if has(noChecks) {
 		t.Error("the check set is offered with no check configured")
 	}

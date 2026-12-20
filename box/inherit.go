@@ -34,8 +34,14 @@ func (s *session) inheritChecks(parent *session) {
 	parent.mu.Lock()
 	notes := slices.Clone(parent.ecoNotes)
 	missing := slices.Clone(parent.missingChecks)
+	projNotes := slices.Clone(parent.projNotes)
+	projText := slices.Clone(parent.projText)
 	parent.mu.Unlock()
 	s.mu.Lock()
+	if len(s.projNotes) == 0 && len(s.projText) == 0 {
+		// The peer reads the project's own text and notes as the parent fixed them at its make.
+		s.projNotes, s.projText = projNotes, projText
+	}
 	s.ecoNotes = append(s.ecoNotes, notes...)
 	s.missingChecks = append(s.missingChecks, missing...)
 	s.mu.Unlock()

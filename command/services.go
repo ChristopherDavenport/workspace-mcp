@@ -28,7 +28,9 @@ const maxReadySeconds = 300
 // from Options): the compose file the person wrote, and
 // the bounds of the maker's services. The file is the person's and never the agent's.
 type ServicesConfig struct {
-	// File is the compose file. An absolute path outside --dir is read from disk as it
+	// File is the compose file; with none, the compose file the root workspace.md of the person's
+	// directory names is used (box config project_file on, mode clone, no resumed work), read
+	// from disk as the person left it, with images as the only way a service gets in. An absolute path outside --dir is read from disk as it
 	// is. A relative path, or a path inside --dir, names a file of the person's
 	// repository, read from its committed HEAD at each make in clone mode, and refused
 	// in rw mode (there the place is the person's directory, which the agent can
@@ -51,8 +53,8 @@ func (s *ServicesConfig) Check() error {
 	if s == nil {
 		return nil
 	}
-	if s.File == "" {
-		return errors.New("services: file is required")
+	if s.File == "" && len(s.Images) == 0 {
+		return errors.New("services: file or images is required")
 	}
 	if strings.ContainsRune(s.File, 0) {
 		return errors.New("services: file holds a NUL")
@@ -89,6 +91,18 @@ func (s *ServicesConfig) Options() checkout.ServiceOptions {
 		ReadyWithin: time.Duration(s.ReadySeconds) * time.Second,
 		VolumeBytes: s.VolumeBytes,
 	}
+}
+
+// ProjectReader is the box's ProjectServiceReader (the value for box.Services.Project) over
+// dir, the person's directory. It reads the root workspace.md from disk as it is now,
+// uncommitted edits included, and the compose file that names (services.file), the same
+// way: each must be a regular file within its bound, no link is followed at any step of
+// either path, and a path with a .git element is refused (the error names the key, not the
+// value). A directory with no root workspace.md gives no services and no error. The images
+// stay the program's own list (Caps); the reader only supplies the person's file. A program
+// that builds box.Options itself sets box.Services.Project to this, as the box command does.
+func (s *ServicesConfig) ProjectReader(dir string) box.ProjectServiceReader {
+	return projectServices(dir)
 }
 
 // Reader is the box's ServiceReader for the file, over dir, the box's location.
