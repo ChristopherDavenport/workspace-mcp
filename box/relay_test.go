@@ -52,7 +52,7 @@ func connectIn(t *testing.T, srv *offer.Server) *connect.Remote {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ss.Close() })
-	r, err := connect.Connect(context.Background(), ct, connect.ConnectOptions{Name: "box", Version: "test"})
+	r, err := connect.Connect(context.Background(), ct, connect.ConnectOptions{Name: "box", Version: "test", Sets: askHarness})
 	if err != nil {
 		t.Fatal(err)
 	}

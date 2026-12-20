@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/ChristopherDavenport/agentworkspace/mcpworkspace/wire"
 )
@@ -103,7 +104,16 @@ type Asked struct {
 	// Box is the box the session asks a box host for. The server in the
 	// box reads nothing of it.
 	Box json.RawMessage `json:"box,omitempty"`
+	// Sets are the IDs of the harness sets (SetID.Harness) the client asks
+	// for. A set marked for the harness is served to a session only when the
+	// session names it here; a client that says nothing gets none. A server
+	// that does not know the member serves what it served before, which holds
+	// no harness set.
+	Sets []string `json:"sets,omitempty"`
 }
+
+// AsksSet says the client asks for the harness set with the ID.
+func (a Asked) AsksSet(id string) bool { return slices.Contains(a.Sets, id) }
 
 // Descriptor is a workspace's identity on the wire: what kind of
 // workspace it is and where it is.
@@ -127,6 +137,10 @@ type SetID struct {
 	ID string `json:"id"`
 	// Version is the set's revision, such as 1.
 	Version string `json:"version"`
+	// Harness says the set is the harness's, not a model's: it is served to
+	// a session, listed and offered, only when the session asked for it by
+	// ID (Asked.Sets). A reader that does not know the member sees a set.
+	Harness bool `json:"harness,omitempty"`
 }
 
 // Tool is what the offering says of one tool.
@@ -141,6 +155,12 @@ type Tool struct {
 	Facts bool `json:"facts,omitempty"`
 	// Strict says the tool's arguments are checked against its schema.
 	Strict bool `json:"strict,omitempty"`
+}
+
+// Serves says the offering names a set with the ID: a harness set only when the
+// session asked for it, since the offering a session is given leaves out the rest.
+func (o Offering) Serves(id string) bool {
+	return slices.ContainsFunc(o.Sets, func(s SetID) bool { return s.ID == id })
 }
 
 // Files says the workspace's files are served, read-only, as MCP

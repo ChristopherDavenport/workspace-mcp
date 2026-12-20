@@ -153,7 +153,7 @@ func TestDockerBoxCheck(t *testing.T) {
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, bin, "box", "--config", cfgPath, "--dir", repo)
 	cmd.Stderr = &stderr
-	r, err := connect.Connect(ctx, &sdk.CommandTransport{Command: cmd}, connect.ConnectOptions{Name: "test", Version: "1"})
+	r, err := connect.Connect(ctx, &sdk.CommandTransport{Command: cmd}, connect.ConnectOptions{Name: "test", Version: "1", Sets: askHarness})
 	if err != nil {
 		t.Fatalf("connect: %v\nstderr: %s", err, stderr.String())
 	}

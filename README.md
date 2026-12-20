@@ -182,19 +182,33 @@ A place's ecosystems are the shipped ones, and those the `--dir` project is
 fetch proxy, which is always set, whatever `network.internet` says. The
 config names no ecosystem.
 
-A session serves three tool sets, a fourth when checks are configured, and the
+A session serves these tool sets, and two **sets for the harness** only when it asks for them
+by ID (see below), a fourth when checks are configured, and the
 language set (`workspace-mcp/language`) when language servers are.
 `workspace-mcp/place` holds `make`,
-`return`, `abandon`, `status`, `discards` and `sweep`. `workspace-mcp/fetch`
+`return`, `abandon`, `status`, `discards` and `drop`. `workspace-mcp/fetch`
 holds `fetch`. `workspace-mcp/check` holds `check`, `check_status` and
 `check_output` (see [Checks](#checks)). `workspace-mcp/service` holds `services`,
 `service_logs` and `service_restart` when services are configured (see [Services](#services)). `workspace-mcp/standard` holds
 the standard tools, relayed into the place. The place's statement is the
 resource `workspace:///place`.
 
+**Sets for the harness.** `workspace-mcp/peer-place` (`derive`, `reissue`) and `workspace-mcp/place-sweep` (`sweep`)
+are marked for the harness in the offering (`harness: true` on the set's entry, `handshake.SetID.Harness`). A session
+is served, listed and offered such a set only if its client named the set's ID at initialize (the `sets` member of
+`handshake.Asked`; `connect.ConnectOptions.Sets`, or `connect.InProcessAsking` in process). A tool of a set the session
+did not ask for is not listed, the offering does not name its set, and a call to it is refused with "this tool is not
+available to this session", in words that name no set. A client that says nothing (an older one) is served everything that
+is not for the harness. This is a declaration by the client, not a security boundary: what keeps a model from the
+credential is that a model never holds a token, and it is the client's duty not to show these sets to a model. The box
+also refuses a tool of the place's program that is named as one of the box's own (harness sets included, asked for or
+not): it is not relayed, and the statement says so. The maker offering's `workspace-mcp/maker` set (every tool but
+`fetch`) is for the harness too, with `fetch` in `workspace-mcp/maker-fetch`; `connect.Maker` needs `connect.MakerSetID`
+asked for.
+
 A session ends by returning its place, unless the place is persistent; a
 persistent place keeps running and is released. The box does not sweep places
-when it starts: a client calls `sweep`, before `make`, to recover or remove
+when it starts: a harness that asked for `workspace-mcp/place-sweep` calls `sweep`, before `make`, to recover or remove
 what a crashed run left. It settles every dead run's place in the box's state
 directory, which other programs of yours share unless the config gives the box
 its own. `workspace-mcp box
@@ -430,7 +444,8 @@ only as a connection's bearer (over HTTP) or as an argument of `Server.ConnectDe
 never as a tool argument. The parent never learns the child's place id, and no tool takes a handle
 and returns a file.
 
-Harness tools, in the place set (`workspace-mcp/place`, version 2, which a harness hides
+Harness tools, in the set `workspace-mcp/peer-place` (asked for by ID; the place set, `workspace-mcp/place`
+version 3, holds `make`, `return`, `abandon`, `status`, `discards` and `drop`, which a harness hides
 from its model beside `make` and `return`):
 
 - `derive {verifier}` answers `{handle, tree, offered_for, connect}`, `tree` naming the tree the copy

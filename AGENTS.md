@@ -78,7 +78,8 @@ until it is switched to this one.
   line prefixed `  | `, so only the tool's own words begin a line. It imports `tools` and `toolset`.
 - `handshake`: the capability a server offers at initialize and a client
   asks (`Key`, `Version`, `OldKey`, `Offering`, `Asked`, and their
-  helpers), and the digest of the servers a workspace declares
+  helpers). A set may be marked for the harness (`SetID.Harness`): a server serves it
+  only to a session whose `Asked.Sets` names its ID, and offers it only then, and the digest of the servers a workspace declares
   (`DeclaredServer`, `ServersDigest`). It imports the standard library and agentworkspace's
   `mcpworkspace/wire` only, and its test pins that, so a relay can name
   it without a server or a client.
@@ -88,7 +89,9 @@ until it is switched to this one.
   them. It also holds the process and task methods a server offers
   (`process.go`, `tasks.go`, `files.go`), and `Maker`, the client of the
   maker offering (`maker.go`), which calls the tools by name through the
-  executor and does not import `maker`. Its `set.go` and `executor.go`
+  executor and does not import `maker`. A client names the harness sets it asks for
+  (`ConnectOptions.Sets`, `InProcessAsking`, `MakerSetID`), and `Remote.Serves` answers from
+  the filtered offering. Its `set.go` and `executor.go`
   re-export the binding in `internal/bind`. `SSH` is a `Dialer` over ssh
   that provisions the remote: the URL (`sshurl.go`), the command line and
   its quoting (`sshcmd.go`), running ssh and its errors (`sshrun.go`), the
@@ -99,7 +102,11 @@ until it is switched to this one.
 - `offer`: the server of an offering. `NewServer` serves each session its
   own tool sets, built over an `Env` at the read limit the session asked
   for, and `Handler` serves the same over streamable HTTP (`serve.go`,
-  `http.go`). Its non-test code does not import `connect`, and `connect`
+  `http.go`). The session's tools are built when its initialize arrives, so the ask is known:
+  a set marked for the harness that the session did not ask for is never added to its MCP server
+  (not listed, not offered), and the builder's `gate` refuses a call to such a tool in words that
+  name no set. The key is the tool of its set (`bind.Local.Hidden`), never the request's bare name;
+  one implementation serves `box`, the maker offering and `serve`. Its non-test code does not import `connect`, and `connect`
   does not import `offer`.
 - `place`: the place statement's text and its observations. `Render` is
   the one fixed rendering of a `workspace.Place` (one line per member, text
@@ -139,7 +146,8 @@ until it is switched to this one.
   names servers: the place's own program runs them (`serve --language-servers`),
   and a place whose program lacks the set is tolerated by `sameListing`, with the
   language tools refused by name (`guardLanguage`).
-  A peer's place (`peers.go`, machine 2): `derive` and `drop` in the place set and
+  The relay refuses (`relay.refused`, noted in the statement) a tool of the place's program named as any of the box's own tools (`ownTools`, harness sets included).
+  A peer's place (`peers.go`, machine 2): `derive` and `reissue` in the set `workspace-mcp/peer-place` (for the harness: served only when asked for by ID), `sweep` likewise in `workspace-mcp/place-sweep`, `drop` in the place set and
   `bring` and `derived` in the peer set, over the maker's `Deriver`, `PeerPlaces` and
   `Bringer`. The harness makes a place's token and `derive` is given only its verifier (the SHA-256, never a token); the server holds the verifiers
   (as hashes) and the children of every session (`peerRegistry`), because one process holds a parent and its children; a persistent
@@ -167,9 +175,9 @@ until it is switched to this one.
   digest of the declaration. It imports agentworkspace's root and
   `container`, and nothing of `box`.
 - `maker`: the maker offering: a `workspace.Maker`'s methods as seven MCP
-  tools (`Set`, `make`, `fetch`, `return`, `abandon`, `discards`, `status`,
-  `sweep`), served outside the place. The harness calls all but `fetch`,
-  which alone is offered to a model. It imports `agenttool`,
+  tools, served outside the place: `Set` (a set for the harness: `make`, `return`,
+  `abandon`, `discards`, `status`, `sweep`, served only to a session that asked for
+  `SetID`) and `FetchSet` (`fetch`, in a set of its own: the one tool offered to a model). It imports `agenttool`,
   `agentworkspace` and `toolset`, and copies `tools`' key check rather than
   importing it; its client is `connect.Maker`.
 - `bundle`: the standard tools but `background` as a toolbundle `Bundle`

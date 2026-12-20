@@ -158,7 +158,7 @@ func (k *peerKit) connectDerived(token string) (*connect.Remote, error) {
 	if _, err := k.srv.ConnectDerived(context.Background(), st, token); err != nil {
 		return nil, err
 	}
-	r, err := connect.Connect(context.Background(), ct, connect.ConnectOptions{Name: "client", Version: "test"})
+	r, err := connect.Connect(context.Background(), ct, connect.ConnectOptions{Name: "client", Version: "test", Sets: askHarness})
 	if err != nil {
 		return nil, err
 	}

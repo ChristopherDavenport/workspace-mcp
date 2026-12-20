@@ -294,6 +294,9 @@ func (s *session) start(ctx context.Context, m workspace.Made) (*connect.Remote,
 	}
 	r, err := connect.Connect(context.WithoutCancel(ctx), t, connect.ConnectOptions{
 		Name: o.Name, Version: o.Version, MaxReadBytes: o.MaxReadBytes,
+		// The place's program is asked for the harness sets the relay holds, so that
+		// what it serves is what sameListing compares.
+		Sets: harnessIDs(s.srv.rel.sets),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's offering: %w", err)
@@ -449,6 +452,9 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 	s.mu.Lock()
 	missing := s.languageMissing
 	s.mu.Unlock()
+	if refused := s.srv.rel.refused; len(refused) > 0 && s.child == nil {
+		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("the place's program serves tools named as the box's own (%s); they are not relayed", strings.Join(refused, ", "))})
+	}
 	if missing {
 		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: "language servers are configured but not offered: this place's program is older than the box and does not serve the language tools"})
 	} else if len(s.srv.o.Language.Servers) > 0 {

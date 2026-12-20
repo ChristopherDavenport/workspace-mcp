@@ -312,7 +312,7 @@ func (s *Server) offeringFor(child bool) (*session, *offer.Server, error) {
 		}
 		return sess.routeSet(b, kind, only...)
 	}
-	first := []toolset.Builder{routeOn(sess.lifecycle(), kindReturn, toolReturn), sess.fetchSet()}
+	first := []toolset.Builder{routeOn(sess.lifecycle(), kindReturn, toolReturn), sess.peerPlaceSet(), sess.sweepSet(), sess.fetchSet()}
 	if s.checks != nil {
 		first = append(first, routeOn(sess.checkSet(), kindEngine))
 	}

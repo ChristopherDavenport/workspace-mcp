@@ -11,6 +11,7 @@ import (
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
@@ -26,6 +27,22 @@ var errNoPlace = errors.New("no place: call make first")
 type relay struct {
 	sets  []handshake.SetID // the sets, in order, whether or not each has a tool
 	tools []bind.Tool       // the tools, in the sets' order
+	// refused are the names of the place program's tools that are the box's own tool names
+	// (ownTools): they are not relayed, whatever session is served and whichever harness
+	// sets it asked for, and the statement says so. They stay in sets and tools, which are
+	// what the place's program serves and sameListing compares.
+	refused []string
+}
+
+// ownTools are the names of every tool the box serves itself, harness sets included and
+// whether or not a session is served the set or a configuration has it at all: a relayed
+// tool of one of these names is refused at relay, so that it can neither shadow nor be taken
+// for a tool of the box's.
+var ownTools = []string{
+	toolMake, toolReturn, toolAbandon, toolStatus, toolDiscards, toolDrop, toolSweep,
+	toolDerive, toolReissue, toolBring, toolDerived, toolFetch,
+	check.ToolCheck, check.ToolCheckStatus, check.ToolCheckOutput,
+	toolServices, toolServiceLogs, toolServiceRestart,
 }
 
 // newRelay builds builders over a throwaway workspace in a temporary
@@ -50,7 +67,14 @@ func newRelay(builders []toolset.Builder, maxRead int64) (*relay, error) {
 		return nil, err
 	}
 	defer x.Close()
-	return &relay{sets: x.Sets(), tools: x.Records()}, nil
+	x.AskAll()
+	r := &relay{sets: x.Sets(), tools: x.Records()}
+	for _, t := range r.tools {
+		if slices.Contains(ownTools, t.Name()) {
+			r.refused = append(r.refused, t.Name())
+		}
+	}
+	return r, nil
 }
 
 // lazy is the executor of a session's relayed tools. Its tools are the
@@ -290,13 +314,29 @@ func (r *relay) builders(l *lazy) []toolset.Builder {
 			if err != nil {
 				return toolset.Set{}, err
 			}
+			// A tool named as one of the box's own is not relayed.
+			tools := slices.DeleteFunc(slices.Clone(byset[s.ID]), func(t agenttool.Tool) bool {
+				return slices.Contains(r.refused, t.Name())
+			})
 			return toolset.Set{
 				ID:       s.ID,
 				Version:  s.Version,
-				Tools:    slices.Clone(byset[s.ID]),
-				ReadOnly: slices.Clone(readOnly),
+				Tools:    tools,
+				ReadOnly: slices.DeleteFunc(slices.Clone(readOnly), func(n string) bool { return slices.Contains(r.refused, n) }),
+				Harness:  s.Harness,
 			}, nil
 		})
+	}
+	return out
+}
+
+// harnessIDs are the IDs of the sets marked for the harness.
+func harnessIDs(sets []handshake.SetID) []string {
+	var out []string
+	for _, s := range sets {
+		if s.Harness {
+			out = append(out, s.ID)
+		}
 	}
 	return out
 }

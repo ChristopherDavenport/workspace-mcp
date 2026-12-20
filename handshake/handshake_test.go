@@ -195,3 +195,43 @@ func TestOfferingErrors(t *testing.T) {
 		t.Errorf("ErrOldExecutor = %q, want it to say to upgrade", ErrOldExecutor)
 	}
 }
+
+// A set for the harness is marked on its entry, and a client names the harness sets it
+// asks for; both members are left out of the JSON when empty, so an old server's or
+// client's value is unchanged and each side ignores what it does not know.
+func TestHarnessSetsAreMarkedAndAskedFor(t *testing.T) {
+	plain, err := json.Marshal(SetID{ID: "a/b", Version: "1"})
+	if err != nil || strings.Contains(string(plain), "harness") {
+		t.Errorf("an unmarked set: %s, %v", plain, err)
+	}
+	marked, _ := json.Marshal(SetID{ID: "a/b", Version: "1", Harness: true})
+	if !strings.Contains(string(marked), `"harness":true`) {
+		t.Errorf("a marked set: %s", marked)
+	}
+	none, _ := json.Marshal(Asked{MaxReadBytes: 5})
+	if strings.Contains(string(none), "sets") {
+		t.Errorf("an ask of no sets: %s", none)
+	}
+	exp := WithAsked(nil, Asked{Sets: []string{"a/b", "c/d"}})
+	a, ok, err := AskedFrom(exp)
+	if err != nil || !ok || !a.AsksSet("a/b") || !a.AsksSet("c/d") || a.AsksSet("e/f") {
+		t.Errorf("the ask read back: %+v, %v, %v", a, ok, err)
+	}
+	// An older client's ask has no sets: it asks for none.
+	old, ok, err := AskedFrom(map[string]any{Key: map[string]any{"maxReadBytes": 7}})
+	if err != nil || !ok || old.AsksSet("a/b") || old.MaxReadBytes != 7 {
+		t.Errorf("an older ask: %+v, %v, %v", old, ok, err)
+	}
+	// An older reader of an offering: the unknown member is ignored by a struct without it.
+	var legacy struct {
+		ID      string `json:"id"`
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(marked, &legacy); err != nil || legacy.ID != "a/b" {
+		t.Errorf("a reader that does not know the mark: %+v, %v", legacy, err)
+	}
+	o := Offering{Sets: []SetID{{ID: "a/b", Version: "1", Harness: true}}}
+	if !o.Serves("a/b") || o.Serves("c/d") {
+		t.Errorf("Serves: %v %v", o.Serves("a/b"), o.Serves("c/d"))
+	}
+}

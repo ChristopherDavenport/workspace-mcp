@@ -55,7 +55,15 @@ import (
 // how its tools behave, changes SetVersion.
 const (
 	SetID      = "workspace-mcp/maker"
-	SetVersion = "1"
+	SetVersion = "2"
+)
+
+// FetchSetID and FetchSetVersion identify the fetch set: fetch alone, the one tool of
+// the offering a model is offered. The rest (SetID) is the harness's, served only to a
+// session that asked for it by ID.
+const (
+	FetchSetID      = "workspace-mcp/maker-fetch"
+	FetchSetVersion = "1"
 )
 
 // The tools' names, which a client calls them by.
@@ -75,8 +83,9 @@ const (
 // one of those carries it.
 const RecordNS = "workspace-mcp.maker"
 
-// Set is the maker offering over m: make, fetch, return, abandon,
-// discards, status and sweep, in that order. discards and status only look.
+// Set is the maker offering's harness set over m: make, return, abandon,
+// discards, status and sweep, in that order. discards and status only look. It is
+// marked for the harness: a server serves it only to a session that asked for SetID.
 // A session's Builder is called once per session, and the set holds no
 // state of its own, so the same m serves every session.
 func Set(m workspace.Maker) toolset.Builder {
@@ -88,10 +97,26 @@ func Set(m workspace.Maker) toolset.Builder {
 			ID:      SetID,
 			Version: SetVersion,
 			Tools: []agenttool.Tool{
-				makeTool(m), fetchTool(m), returnTool(m), abandonTool(m),
+				makeTool(m), returnTool(m), abandonTool(m),
 				discardsTool(m), statusTool(m), sweepTool(m),
 			},
 			ReadOnly: []string{ToolDiscards, ToolStatus},
+			Harness:  true,
+		}, nil
+	}
+}
+
+// FetchSet is the maker offering's fetch, the tool a model is offered, in a set of
+// its own that is not marked for the harness. Serve it beside Set.
+func FetchSet(m workspace.Maker) toolset.Builder {
+	return func(toolset.Env) (toolset.Set, error) {
+		if m == nil {
+			return toolset.Set{}, errors.New("the maker offering needs a workspace.Maker")
+		}
+		return toolset.Set{
+			ID:      FetchSetID,
+			Version: FetchSetVersion,
+			Tools:   []agenttool.Tool{fetchTool(m)},
 		}, nil
 	}
 }

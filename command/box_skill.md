@@ -13,9 +13,7 @@ isolation, its network and its toolchains.
 
 ## Start
 
-1. Optionally call `sweep`. It recovers or removes the places a crashed
-   session left behind. It works before `make`.
-2. Call `make`. Its `mode` is one of these:
+1. Call `make`. Its `mode` is one of these:
    - `clone` (the default): isolated clones of the repositories. Their work
      comes back as git objects.
    - `rw`: the person's own tree, written in place. Only if the server allows it.
@@ -101,10 +99,10 @@ box); a start that fails for want of it may be tried again once it is.
   repository is kept, and the result says where.
 - A session that ends with neither has its place returned for it, unless
   the place is persistent. If a `return` or `abandon` failed, the session's
-  end does not try again: the place is left for the next `sweep`, which
+  end does not try again: the place is left for the next sweep, which
   settles it only from a process that does not hold it. A long-lived
-  `workspace-mcp box` server's own does not, so call `sweep` again when the
-  server is next started.
+  `workspace-mcp box` server's own sweep does not, so the person's harness
+  sweeps when the server is next started.
 
 ## Configure
 

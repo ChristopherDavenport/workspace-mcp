@@ -63,7 +63,7 @@ func (k *httpKit) dial(token string) (*psession, error) {
 		Endpoint:             k.ts.URL,
 		HTTPClient:           &http.Client{Transport: headerTransport{hdr}},
 		DisableStandaloneSSE: k.noStream,
-	}, connect.ConnectOptions{Name: "client", Version: "test"})
+	}, connect.ConnectOptions{Name: "client", Version: "test", Sets: askHarness})
 	if err != nil {
 		return nil, err
 	}

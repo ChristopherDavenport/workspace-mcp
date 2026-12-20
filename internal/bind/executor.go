@@ -116,10 +116,17 @@ type Call struct {
 // one made over env's Workspace when env has none. A nil tool is refused,
 // and what was built is closed when anything is.
 func InProcess(env toolset.Env, sets ...toolset.Builder) (Executor, error) {
+	return InProcessAsking(nil, env, sets...)
+}
+
+// InProcessAsking is InProcess for a session that asks for the harness sets with the IDs
+// asked (handshake.Asked.Sets): the others are not served by the executor.
+func InProcessAsking(asked []string, env toolset.Env, sets ...toolset.Builder) (Executor, error) {
 	x, err := Build(env, sets...)
 	if err != nil {
 		return nil, err
 	}
+	x.Ask(asked...)
 	return x, nil
 }
 
@@ -152,7 +159,7 @@ func Build(env toolset.Env, builders ...toolset.Builder) (*Local, error) {
 	if env.Files == nil && env.Workspace != nil {
 		env.Files = tools.NewFiles(env.Workspace)
 	}
-	x := &Local{ws: env.Workspace, byName: map[string]agenttool.Tool{}, owner: map[string]string{}}
+	x := &Local{ws: env.Workspace, byName: map[string]agenttool.Tool{}, owner: map[string]string{}, harness: map[string]bool{}, asked: map[string]bool{}}
 	for _, b := range builders {
 		set, err := b(env)
 		if err == nil {
@@ -185,7 +192,10 @@ func (x *Local) add(set toolset.Set) error {
 	if set.Close != nil {
 		x.closes = append(x.closes, set.Close)
 	}
-	x.sets = append(x.sets, handshake.SetID{ID: set.ID, Version: set.Version})
+	x.sets = append(x.sets, handshake.SetID{ID: set.ID, Version: set.Version, Harness: set.Harness})
+	if set.Harness {
+		x.harness[set.ID] = true
+	}
 	for _, t := range set.Tools {
 		x.inner = append(x.inner, t)
 		x.tools = append(x.tools, ToolOf(set.ID, t, slices.Contains(set.ReadOnly, t.Name())))
@@ -235,18 +245,64 @@ type Local struct {
 	inner  []agenttool.Tool
 	byName map[string]agenttool.Tool
 	owner  map[string]string // the set ID of each tool's name
-	closes []func() error    // the sets' own closes, in the order the sets were added
+	// harness are the IDs of the sets marked for the harness, and asked those of them the
+	// session asked for (Ask): the rest are built and closed but never served, listed or
+	// offered. The key of the gate is a tool's set and name, as the sets built them.
+	harness map[string]bool
+	asked   map[string]bool
+	closes  []func() error // the sets' own closes, in the order the sets were added
 
 	once     sync.Once
 	closeErr error
 }
 
-func (x *Local) Tools(context.Context) ([]Tool, error) { return slices.Clone(x.tools), nil }
+func (x *Local) Tools(context.Context) ([]Tool, error) { return x.Records(), nil }
+
+// ErrHidden is the refusal of a call to a tool of a harness set the session did not ask
+// for. Its words name no set.
+var ErrHidden = errors.New("this tool is not available to this session")
+
+// Ask says which harness sets the session asked for, by ID, replacing what it asked
+// before. Until it is called none is asked. The sets and tools Local gives (Sets, Records,
+// Inner, Tools) leave out a harness set that was not asked, and a call, claim or task of
+// one of its tools is refused with ErrHidden.
+func (x *Local) Ask(ids ...string) {
+	clear(x.asked)
+	for _, id := range ids {
+		x.asked[id] = true
+	}
+}
+
+// AskAll asks for every harness set the executor was built with: the executor of a
+// program that serves them all, as the box's relay is.
+func (x *Local) AskAll() {
+	for id := range x.harness {
+		x.asked[id] = true
+	}
+}
+
+// visible says the set with the ID is served: not a harness set, or one that was asked for.
+func (x *Local) visible(setID string) bool { return !x.harness[setID] || x.asked[setID] }
+
+// Hidden says name is a tool of a harness set the session did not ask for: it exists, and
+// is not served to the session.
+func (x *Local) Hidden(name string) bool {
+	set, ok := x.owner[name]
+	return ok && !x.visible(set)
+}
+
+// Serves says the set with the ID is one the session is served.
+func (x *Local) Serves(id string) bool {
+	return slices.ContainsFunc(x.sets, func(s handshake.SetID) bool { return s.ID == id && x.visible(s.ID) })
+}
 
 func (x *Local) tool(name string) (agenttool.Tool, error) {
 	t, ok := x.byName[name]
 	if !ok {
 		return nil, fmt.Errorf("no tool named %q", name)
+	}
+	if x.Hidden(name) {
+		return nil, ErrHidden
 	}
 	return t, nil
 }
@@ -293,15 +349,27 @@ func (x *Local) Descriptor() workspace.Descriptor {
 }
 
 // Sets are the sets built, in order, whether or not each built a tool.
-func (x *Local) Sets() []handshake.SetID { return slices.Clone(x.sets) }
+func (x *Local) Sets() []handshake.SetID {
+	return slices.DeleteFunc(slices.Clone(x.sets), func(s handshake.SetID) bool { return !x.visible(s.ID) })
+}
 
 // Records are the tools as the session sees them, in the sets' order:
 // what Tools gives, as the offering names them.
-func (x *Local) Records() []Tool { return slices.Clone(x.tools) }
+func (x *Local) Records() []Tool {
+	return slices.DeleteFunc(slices.Clone(x.tools), func(t Tool) bool { return !x.visible(t.Set) })
+}
 
 // Inner are the sets' tools themselves, in the order Records gives them:
 // what a server serves, rather than the adapters a client binds.
-func (x *Local) Inner() []agenttool.Tool { return slices.Clone(x.inner) }
+func (x *Local) Inner() []agenttool.Tool {
+	var out []agenttool.Tool
+	for i, t := range x.inner {
+		if x.visible(x.tools[i].Set) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
 
 // Close closes the tools that hold something, once.
 func (x *Local) Close() error {

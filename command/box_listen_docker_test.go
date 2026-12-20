@@ -156,7 +156,7 @@ func TestDockerBoxListen(t *testing.T) {
 		res, err := r.Call(ctx, connect.Call{Tool: "bash", Call: agenttool.Call{ID: "bash", Args: args}})
 		return res.Output.String(), err
 	}
-	parent, err := connect.Connect(ctx, &sdk.CommandTransport{Command: cmd}, connect.ConnectOptions{Name: "parent", Version: "1"})
+	parent, err := connect.Connect(ctx, &sdk.CommandTransport{Command: cmd}, connect.ConnectOptions{Name: "parent", Version: "1", Sets: askHarness})
 	if err != nil {
 		t.Fatalf("the parent: %v\nstderr: %s", err, stderr.String())
 	}
@@ -191,7 +191,7 @@ func TestDockerBoxListen(t *testing.T) {
 		r, err := connect.Connect(ctx, &sdk.StreamableClientTransport{
 			Endpoint:   url,
 			HTTPClient: &http.Client{Transport: headerRoundTripper{hdr}},
-		}, connect.ConnectOptions{Name: "http", Version: "1"})
+		}, connect.ConnectOptions{Name: "http", Version: "1", Sets: askHarness})
 		if err != nil {
 			t.Fatalf("dial: %v\nstderr: %s", err, stderr.String())
 		}

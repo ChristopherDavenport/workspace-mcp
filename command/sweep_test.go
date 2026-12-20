@@ -21,6 +21,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 )
 
 // fakeDocker is a container.EnvDocker with no docker: it records every command
@@ -105,7 +106,10 @@ type runningBox struct {
 func startBox(t *testing.T, root, more string, f *fakeDocker) *runningBox {
 	t.Helper()
 	b, transport := serveBox(t, root, more, f)
-	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
+	// The sweep tool is for the harness: the client asks for its set by ID.
+	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, &sdk.ClientOptions{
+		Capabilities: &sdk.ClientCapabilities{Experimental: handshake.WithAsked(nil, handshake.Asked{Sets: askHarness})},
+	})
 	session, err := client.Connect(context.Background(), transport, nil)
 	if err != nil {
 		t.Fatalf("initialize: %v\nstderr: %s", err, b.stderr)
@@ -355,7 +359,7 @@ func TestBoxEndsWhileAUnitStarts(t *testing.T) {
 			b, transport := serveBox(t, t.TempDir(), `, "servers": [{"name": "slow", "image": "i", "command": ["serve"]}]`, f)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			r, err := connect.Connect(ctx, transport, connect.ConnectOptions{Name: "test", Version: "1"})
+			r, err := connect.Connect(ctx, transport, connect.ConnectOptions{Name: "test", Version: "1", Sets: askHarness})
 			if err != nil {
 				t.Fatalf("connect: %v\nstderr: %s", err, b.stderr)
 			}

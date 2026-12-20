@@ -192,7 +192,7 @@ func runBox(ctx context.Context, t *testing.T, bin, cfg, repo string, env ...str
 	b.cmd.Stderr = &b.stderr
 	b.cmd.WaitDelay = 10 * time.Second
 	// The box settles the place and ends the units after its input closes.
-	r, err := connect.Connect(ctx, &sdk.CommandTransport{Command: b.cmd, TerminateDuration: time.Minute}, connect.ConnectOptions{Name: "test", Version: "1"})
+	r, err := connect.Connect(ctx, &sdk.CommandTransport{Command: b.cmd, TerminateDuration: time.Minute}, connect.ConnectOptions{Name: "test", Version: "1", Sets: askHarness})
 	if err != nil {
 		t.Fatalf("connect: %v\nstderr: %s", err, b.stderr.String())
 	}
