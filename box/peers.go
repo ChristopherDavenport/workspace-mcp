@@ -505,6 +505,7 @@ func (s *session) drop(ctx context.Context, handle string) (agenttool.Result, er
 		return failed(s.cleanErr(err), nil)
 	}
 	s.endChild(c, "dropped")
+	s.dropEmbedded(handle)
 	res := DropResult{Handle: handle, Was: state, Heads: headRepos(dropped.Held)}
 	if res.Was == peerWorking && !c.openedOnce() {
 		res.Was = peerOffered
@@ -604,6 +605,22 @@ func (r *Server) expireChild(c *child) {
 // from offered or resting. It answers as make does. A secret that opens nothing is
 // refused in one sentence, whatever the reason.
 func (s *session) openDerived(ctx context.Context, secret string) (agenttool.Result, error) {
+	sum := sha256.Sum256([]byte(secret))
+	return s.openDerivedWith(ctx, func(reg *peerRegistry) *child {
+		var c *child
+		for h, cand := range reg.secrets {
+			if subtle.ConstantTimeCompare(h[:], sum[:]) == 1 {
+				c = cand
+			}
+		}
+		return c
+	})
+}
+
+// openDerivedWith opens the child that pick names, called with the registry's lock held.
+// The secret path picks by the hash; a parent's embedded session (place_argument) picks
+// by handle, with no secret, and takes the child as holder the same way.
+func (s *session) openDerivedWith(ctx context.Context, pick func(reg *peerRegistry) *child) (agenttool.Result, error) {
 	refuse := func() (agenttool.Result, error) { return failed(errors.New(secretOpens), nil) }
 	pm, ok := newPeerMaker(s.srv.o.Maker)
 	if !ok {
@@ -623,14 +640,8 @@ func (s *session) openDerived(ctx context.Context, secret string) (agenttool.Res
 		s.mu.Unlock()
 	}
 	reg := s.srv.peerReg
-	sum := sha256.Sum256([]byte(secret))
 	reg.mu.Lock()
-	var c *child
-	for h, cand := range reg.secrets {
-		if subtle.ConstantTimeCompare(h[:], sum[:]) == 1 {
-			c = cand
-		}
-	}
+	c := pick(reg)
 	// One session at a time per secret; only an offered or a resting place opens.
 	if c == nil || c.holder != nil || (c.state != peerOffered && c.state != peerResting) {
 		reg.mu.Unlock()
@@ -1089,6 +1100,7 @@ func (s *session) parentEnded(kind string, ret workspace.Returned) []DerivedEnd 
 			end.Reason = "parent " + kind
 		}
 		s.endChild(c, end.Reason)
+		s.dropEmbedded(h)
 		out = append(out, end)
 	}
 	return out

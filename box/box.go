@@ -122,6 +122,12 @@ type Options struct {
 	// one waits to be opened. Without those interfaces the peer tools are not offered
 	// and derive says so.
 	Peers Peers
+	// PlaceArgument adds an optional "place" argument to every relayed tool of a parent's
+	// session (read, write, edit, glob, grep, ls, bash, background and the language tools): a
+	// handle from derive, so that the call acts in that derived place instead. For a host
+	// whose sub-agents share the parent's one connection. It is focus, not isolation: any
+	// handle the session derived may be named. Experimental; off by default.
+	PlaceArgument bool
 	// Services are the services that run beside each place (machine 4): read at each make
 	// from the person's file, offered as the set workspace-mcp/service when the maker is a
 	// workspace.ServiceRunner. The zero value offers none.

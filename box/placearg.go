@@ -1,0 +1,316 @@
+package box
+
+// The place argument (Options.PlaceArgument), experimental: a parent's session whose
+// relayed tools take an optional "place", a handle from derive, so that a host whose
+// sub-agents share the parent's one connection can send a call to a derived place.
+//
+// A routed call runs in an EMBEDDED session: a real session made as a peer's connection
+// makes its own, never served on a transport. It opens the child through the same registry
+// steps a secret's redeem takes (openDerivedWith, picking by handle: no secret is read or
+// kept for this, so none can leak), holds the child as any holder does, and ends as a peer's
+// connection ends: the place rests and its secret opens it again. The routed call's guard,
+// claims and tasks are that session's own.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/ChristopherDavenport/agenttool"
+
+	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
+)
+
+const placeKey = "place"
+
+// placeDescription is the argument's description in every relayed tool's schema.
+const placeDescription = "A handle from derive (such as p1): the call acts in that derived place instead of this session's own. Focus, not isolation: any handle this session derived may be named."
+
+// withPlaceProperty is t with the optional place property in a copy of its schema. A schema
+// that is not an object with properties is left as it was.
+func withPlaceProperty(t bind.Tool) bind.Tool {
+	if t.Definition == nil {
+		return t
+	}
+	var schema map[string]json.RawMessage
+	if json.Unmarshal(t.Definition.Parameters, &schema) != nil || schema == nil {
+		return t
+	}
+	props := map[string]json.RawMessage{}
+	if raw, ok := schema["properties"]; ok {
+		if json.Unmarshal(raw, &props) != nil || props == nil {
+			return t
+		}
+	}
+	prop, _ := json.Marshal(map[string]string{"type": "string", "description": placeDescription})
+	props[placeKey] = prop
+	raw, err := json.Marshal(props)
+	if err != nil {
+		return t
+	}
+	schema["properties"] = raw
+	params, err := json.Marshal(schema)
+	if err != nil {
+		return t
+	}
+	d := *t.Definition
+	d.Parameters = params
+	t.Definition = &d
+	return t
+}
+
+// mentionsPlace says whether the call has a key that is "place" in any case.
+func mentionsPlace(c bind.Call) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(c.Args, &m) != nil {
+		return false
+	}
+	for k := range m {
+		if strings.EqualFold(k, placeKey) {
+			return true
+		}
+	}
+	return false
+}
+
+// withPlaceSubject is the place's claim with the subject place:<handle> added. A claim that
+// names nothing stays a claim (empty and non-nil, as noSubjects is); one that names no calls
+// at all (nil: the call itself) is left as it was.
+func withPlaceSubject(f agenttool.Facts, handle string) agenttool.Facts {
+	if f.Calls == nil {
+		return f
+	}
+	return append1(f, subject("place:"+oneToken(handle)))
+}
+
+// route says where the call goes. routed is false for a call that stays in this
+// session's own place: no place argument, the option off, or a child's session (which
+// refuses the argument as an unknown field, as it always did). With routed true, err is the
+// refusal, or tl is the routed session's executor and c the call with the argument taken out.
+func (l *lazy) route(ctx context.Context, c bind.Call) (tl *lazy, handle string, out bind.Call, routed bool, err error) {
+	s := l.router
+	if s == nil || s.isChild() {
+		return nil, "", c, false, nil
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(c.Args, &m) != nil || m == nil {
+		return nil, "", c, false, nil
+	}
+	found := false
+	for k := range m {
+		switch {
+		case k == placeKey:
+			found = true
+		case strings.EqualFold(k, placeKey):
+			return nil, "", c, true, fmt.Errorf("argument %q is %q in another case; write it once, as %q", k, placeKey, placeKey)
+		}
+	}
+	if !found {
+		return nil, "", c, false, nil
+	}
+	if json.Unmarshal(m[placeKey], &handle) != nil || handle == "" {
+		return nil, "", c, true, errors.New("the argument place is a derived place's handle, as a string")
+	}
+	delete(m, placeKey)
+	args, merr := json.Marshal(m)
+	if merr != nil {
+		return nil, "", c, true, merr
+	}
+	out = c
+	out.Args = args
+	es, err := s.embedFor(ctx, handle)
+	if err != nil {
+		return nil, handle, c, true, s.cleanErr(err)
+	}
+	return es.l, handle, out, true, nil
+}
+
+// resumeAcross finds a task again where it was started: this session's own place first,
+// then each embedded one. A task id of one place may be one of another; the first place
+// that finds it again has it.
+func (l *lazy) resumeAcross(ctx context.Context, tool string, started agenttool.Background) (agenttool.Task, error) {
+	t, err := l.resumeHere(ctx, tool, started)
+	if err == nil {
+		return t, nil
+	}
+	for _, es := range l.router.embeddedSessions() {
+		if t2, err2 := es.l.resumeHere(ctx, tool, started); err2 == nil {
+			return t2, nil
+		}
+	}
+	return nil, err
+}
+
+// embedded is one entry of a parent's table: ready is closed once the open is over.
+type embedded struct {
+	ready chan struct{}
+	sess  *session
+	err   error
+}
+
+// isChild says whether this session was opened for a derived place.
+func (s *session) isChild() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.child != nil
+}
+
+// embeddedSessions are the opened embedded sessions.
+func (s *session) embeddedSessions() []*session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*session
+	for _, e := range s.table {
+		select {
+		case <-e.ready:
+			if e.sess != nil {
+				out = append(out, e.sess)
+			}
+		default:
+		}
+	}
+	return out
+}
+
+func errNoPlaceHandle(h string) error {
+	return fmt.Errorf("no derived place with the handle %q is open to this session", oneToken(h))
+}
+
+// checkHandle refuses a handle that does not name a derived place this session may act in:
+// unknown or gone, held or brought, or open through another connection.
+func (s *session) checkHandle(handle string) error {
+	if _, err := s.livePlace(); err != nil {
+		return err
+	}
+	b := s.book()
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	c := b.children[handle]
+	var state string
+	var holder *session
+	if c != nil {
+		state, holder = c.state, c.holder
+	}
+	reg.mu.Unlock()
+	switch {
+	case c == nil || state == peerGone:
+		return errNoPlaceHandle(handle)
+	case state == peerHeld || state == peerBrought:
+		return fmt.Errorf("the derived place %q is held or brought: its work is done and nothing acts in it", oneToken(handle))
+	}
+	if holder != nil {
+		s.mu.Lock()
+		e := s.table[handle]
+		own := e != nil && (e.sess == nil || e.sess == holder)
+		s.mu.Unlock()
+		if !own {
+			return fmt.Errorf("the derived place %q is open through another connection", oneToken(handle))
+		}
+	}
+	return nil
+}
+
+// embedFor is the embedded session of the handle, opened on first use. Two first calls
+// open it once.
+func (s *session) embedFor(ctx context.Context, handle string) (*session, error) {
+	if err := s.checkHandle(handle); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		return nil, errEnding
+	}
+	if e := s.table[handle]; e != nil {
+		s.mu.Unlock()
+		select {
+		case <-e.ready:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return e.sess, e.err
+	}
+	if s.table == nil {
+		s.table = map[string]*embedded{}
+	}
+	e := &embedded{ready: make(chan struct{})}
+	s.table[handle] = e
+	s.mu.Unlock()
+	es, err := s.openEmbedded(ctx, handle)
+	s.mu.Lock()
+	e.sess, e.err = es, err
+	if err != nil && s.table[handle] == e {
+		delete(s.table, handle)
+	}
+	s.mu.Unlock()
+	close(e.ready)
+	return es, err
+}
+
+// openEmbedded makes the session and opens the child in it, by handle.
+func (s *session) openEmbedded(ctx context.Context, handle string) (*session, error) {
+	b := s.book()
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	want := b.children[handle]
+	reg.mu.Unlock()
+	if want == nil {
+		return nil, errNoPlaceHandle(handle)
+	}
+	if err := s.srv.beginMake(); err != nil {
+		return nil, err
+	}
+	defer s.srv.ends.Done()
+	es, err := s.srv.newSessionFor(false)
+	if err != nil {
+		return nil, err
+	}
+	_, err = es.openDerivedWith(ctx, func(*peerRegistry) *child { return want })
+	if err != nil {
+		_ = es.end()
+		if err.Error() == secretOpens {
+			// Whatever the state is now says why.
+			if cerr := s.checkHandle(handle); cerr != nil {
+				return nil, cerr
+			}
+			return nil, fmt.Errorf("the derived place %q could not be opened", oneToken(handle))
+		}
+		return nil, err
+	}
+	return es, nil
+}
+
+// dropEmbedded takes the handle out of the table, after its place was dropped or its parent
+// ended: its session is cut off and ended.
+func (s *session) dropEmbedded(handle string) {
+	s.mu.Lock()
+	e := s.table[handle]
+	delete(s.table, handle)
+	s.mu.Unlock()
+	if e == nil {
+		return
+	}
+	<-e.ready
+	if e.sess != nil {
+		e.sess.markGone(errors.New("this place is over"))
+		s.srv.record(e.sess.end())
+	}
+}
+
+// endEmbedded ends every embedded session as a peer's connection ends: each place rests.
+// The table is closed first, so no call opens another.
+func (s *session) endEmbedded() {
+	s.mu.Lock()
+	t := s.table
+	s.table = nil
+	s.closing = true
+	s.mu.Unlock()
+	for _, e := range t {
+		<-e.ready
+		if e.sess != nil {
+			s.srv.record(e.sess.end())
+		}
+	}
+}
