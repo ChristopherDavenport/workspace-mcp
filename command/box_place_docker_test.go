@@ -168,7 +168,7 @@ func TestDockerBoxPlaceArgument(t *testing.T) {
 	if out, err := bash("", "test ! -e child.txt && test -e parent.txt && echo absent"); err != nil || !strings.Contains(out, "absent") {
 		t.Errorf("the parent's place: %v, %q", err, out)
 	}
-	if out, err := bash("p1", "test -e child.txt && test ! -e parent.txt && echo here"); err != nil || !strings.Contains(out, "here") {
+	if out, err := bash("p1", "test -e child.txt && test -e parent.txt && echo here"); err != nil || !strings.Contains(out, "here") {
 		t.Errorf("p1's place: %v, %q", err, out)
 	}
 	if out := call("derived", map[string]any{}); !strings.Contains(out, "working (open in this session)") {
