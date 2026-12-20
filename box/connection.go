@@ -71,8 +71,12 @@ type Conn struct {
 
 // NewConn is a new session, with no place yet. It counts as a session until it is
 // attached and ends, or is released.
-func (s *Server) NewConn() (*Conn, error) {
-	sess, srv, err := s.offering()
+func (s *Server) NewConn() (*Conn, error) { return s.newConn(false) }
+
+// newConn is NewConn; child says a redeem secret is to open a derived place in it, so its tools
+// list without the place argument.
+func (s *Server) newConn(child bool) (*Conn, error) {
+	sess, srv, err := s.offeringFor(child)
 	if err != nil {
 		return nil, err
 	}

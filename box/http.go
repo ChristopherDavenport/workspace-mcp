@@ -172,7 +172,7 @@ func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, tooManySessions, http.StatusServiceUnavailable)
 		return
 	}
-	conn, err := h.srv.NewConn()
+	conn, err := h.srv.newConn(secret != "")
 	if err != nil {
 		h.release()
 		http.Error(w, closingServer, http.StatusServiceUnavailable)

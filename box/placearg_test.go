@@ -974,3 +974,30 @@ func TestADerivedPlaceInheritsOnlyChecksFixedFromThePersonsTree(t *testing.T) {
 		t.Errorf("the child's checks: %v, want %v", got, want)
 	}
 }
+
+func TestAnHTTPChildConnectionListsThePlainSchemas(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, func(o *Options) { o.PlaceArgument = true })
+	parent := k.mustDial("")
+	parent.must("make", `{}`)
+	d := k.derive(parent)
+	child := k.mustDial(d.Secret)
+	has := func(p *psession) (n int) {
+		got, err := p.r.Tools(bounded(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range got {
+			b, _ := json.Marshal(g)
+			if strings.Contains(string(b), placeDescription) {
+				n++
+			}
+		}
+		return n
+	}
+	if has(parent) == 0 {
+		t.Error("the parent's tools do not take the place argument")
+	}
+	if n := has(child); n != 0 {
+		t.Errorf("%d of the child connection's tools take the place argument", n)
+	}
+}

@@ -276,15 +276,21 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 // offering is a new session and the offering that serves it: the lifecycle
 // tools, fetch, the relayed tools and the place statement, as the session's
 // place stands.
-func (s *Server) offering() (*session, *offer.Server, error) {
-	sess, err := s.newSession()
+func (s *Server) offering() (*session, *offer.Server, error) { return s.offeringFor(false) }
+
+// offeringFor is offering; child says the connection is one a redeem secret opens a derived
+// place for, which is known before its tools are listed, so that it gets the plain schemas, with
+// no place argument, as an embedded session does.
+func (s *Server) offeringFor(child bool) (*session, *offer.Server, error) {
+	placeArg := s.o.PlaceArgument && !child
+	sess, err := s.newSessionFor(placeArg)
 	if err != nil {
 		return nil, nil, err
 	}
 	// With the place argument on, the box's own tools that can act in a derived place take it
 	// (check, check_status, check_output, return), and the service tools say they cannot.
 	routeOn := func(b toolset.Builder, kind routeKind, only ...string) toolset.Builder {
-		if !s.o.PlaceArgument {
+		if !placeArg {
 			return b
 		}
 		return sess.routeSet(b, kind, only...)
