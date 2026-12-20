@@ -3,6 +3,7 @@ package box
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -362,4 +363,24 @@ func TestARequestBetweenTheIdleDecisionAndTheCloseIsRefused(t *testing.T) {
 	k.wantAlive(a, "the close was not made yet")
 	a.conn.Reap()
 	k.wantEnded(a, "the close")
+}
+
+// idWriter keeps the response's Flusher: a streamed response is delivered before
+// the handler returns, and the session id is noted by the first flush.
+func TestTheIdWriterFlushesThroughAResponseController(t *testing.T) {
+	rec := httptest.NewRecorder()
+	var got string
+	w := &idWriter{ResponseWriter: rec, reg: func(id string) { got = id }}
+	w.Header().Set(sessionHeader, "abc")
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		t.Fatalf("flush through the controller: %v", err)
+	}
+	if !rec.Flushed {
+		t.Error("the flush did not reach the underlying writer")
+	}
+	if got != "abc" {
+		t.Errorf("session id noted %q, want abc", got)
+	}
+	var f http.Flusher = w
+	f.Flush()
 }
