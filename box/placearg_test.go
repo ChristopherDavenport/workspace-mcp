@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/ChristopherDavenport/agenttool"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
@@ -30,11 +31,45 @@ type placeKit struct {
 	dials map[string]int    // how many times each derived place's offering was dialed
 }
 
-func newPlaceKit(t *testing.T, on bool) *placeKit {
+func newPlaceKit(t *testing.T, on bool) *placeKit { return newPlaceKitWith(t, on, nil) }
+
+// peerCheck is the peer fake that can also run plans and name trees, through a checkMaker over
+// the same directory.
+type peerCheck struct {
+	*peerFake
+	cm *checkMaker
+}
+
+func (m *peerCheck) Make(ctx context.Context, req workspace.MakeRequest) (workspace.Made, error) {
+	made, err := m.peerFake.Make(ctx, req)
+	made.Workdir = ""
+	made.Descriptor.Root = m.dir
+	return made, err
+}
+
+func (m *peerCheck) Run(ctx context.Context, from string, plan workspace.Plan) (workspace.RunResult, error) {
+	return m.cm.Run(ctx, from, plan)
+}
+
+func (m *peerCheck) Tree(ctx context.Context, id string) ([]workspace.RepoTree, error) {
+	return m.cm.Tree(ctx, id)
+}
+
+// newPlaceKitWith is newPlaceKit with the parent's place holding files, over which go-test
+// and go-vet are derived, when files is not nil.
+func newPlaceKitWith(t *testing.T, on bool, files map[string]string) *placeKit {
 	t.Helper()
 	pk := &placeKit{dirs: map[string]string{}, dials: map[string]int{}}
 	pk.peerKit = newPeerKit(t, func(o *Options) {
 		o.PlaceArgument = on
+		if files != nil {
+			pf := o.Maker.(*peerFake)
+			cm := &checkMaker{fakeMaker: pf.fakeMaker, t: t, root: t.TempDir(), sem: make(chan struct{}, 1), trees: []workspace.RepoTree{{Path: ".", Tree: "tree-one"}}}
+			writeTree(t, pf.dir, files)
+			o.Maker = &peerCheck{peerFake: pf, cm: cm}
+			o.KeptRuns = 8
+			o.EcosystemChecks = EcosystemChecks{Enabled: []string{"go"}}
+		}
 		base := o.Dial
 		o.Dial = func(ctx context.Context, argv []string) (sdk.Transport, error) {
 			id := argv[len(argv)-1]
@@ -510,4 +545,55 @@ func TestAChildSessionAndAServerWithTheOptionOffDoNotRouteThePlaceArgument(t *te
 			}
 		}
 	}
+}
+
+func TestADerivedPlaceHasItsParentsDerivedChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"a parent with a Go module", map[string]string{"go.mod": "module m\n"}, []string{"go-test", "go-vet"}},
+		{"a parent without a project", map[string]string{"notes.txt": "x"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pk := newPlaceKitWith(t, true, tc.files)
+			s := pk.sess()
+			if got := s.engine.Names(); !slicesEq(got, tc.want) {
+				t.Fatalf("the parent's checks: %v, want %v", got, tc.want)
+			}
+			d1, d2 := pk.deriveIn(s), pk.deriveIn(s)
+			// Opened through the table.
+			if _, err := pk.call(s, "ls", `{"place":"`+d1.Handle+`"}`); err != nil {
+				t.Fatal(err)
+			}
+			es := s.embeddedSessions()[0]
+			if got := es.engine.Names(); !slicesEq(got, tc.want) {
+				t.Errorf("the embedded place's checks: %v, want %v", got, tc.want)
+			}
+			// Opened by secret from a second session.
+			child := pk.open(d2.Secret)
+			if got := statusNames(t, child.cli); !slicesEq(got, tc.want) {
+				t.Errorf("the second session's place's checks: %v, want %v", got, tc.want)
+			}
+			text := statementText(t, child.cli)
+			for _, n := range tc.want {
+				if !strings.Contains(text, "check "+n+":") {
+					t.Errorf("the child's statement lacks check %s:\n%s", n, text)
+				}
+			}
+		})
+	}
+}
+
+func slicesEq(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

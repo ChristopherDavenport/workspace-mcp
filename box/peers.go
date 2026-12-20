@@ -728,6 +728,7 @@ func (s *session) openDerivedWith(ctx context.Context, pick func(reg *peerRegist
 	s.made, s.m, s.child = true, made, c
 	late := s.closing
 	s.mu.Unlock()
+	s.inheritChecks(reg.parentOf(c))
 	if late {
 		s.endMu.Lock()
 		err := s.settle(made, false)
