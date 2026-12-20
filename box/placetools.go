@@ -153,7 +153,7 @@ func (s *session) routed(t agenttool.Tool, kind routeKind) agenttool.Tool {
 			if m, merr := es.madePlace(); merr == nil && f.Calls != nil {
 				f.Calls = slices.DeleteFunc(slices.Clone(f.Calls), func(c agenttool.FactCall) bool { return c.Text == "place:"+m.ID })
 			}
-			return withPlaceSubject(f, h), nil
+			return withPlaceSubject(f, h, rest), nil
 		}))
 	}
 	return agenttool.NewFunc(t.Name(), t.Description(), params, func(ctx context.Context, c agenttool.Call) (agenttool.Result, error) {

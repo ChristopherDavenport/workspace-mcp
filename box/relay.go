@@ -144,7 +144,7 @@ func (l *lazy) Facts(ctx context.Context, c bind.Call) (agenttool.Facts, error) 
 		if err != nil {
 			return f, l.router.cleanErr(err)
 		}
-		f = withPlaceSubject(f, h)
+		f = withPlaceSubject(f, h, c2.Args)
 		if f.Rewrite != nil {
 			// The rewritten arguments are what the call is made with: they name the place.
 			f.Rewrite = withPlaceKey(f.Rewrite, h)

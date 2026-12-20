@@ -299,10 +299,13 @@ func TestARoutedCallsFactsAreThePlacesWithThePlaceSubject(t *testing.T) {
 		t.Errorf("facts of a call with no place: %v", without)
 	}
 	// An empty claim stays empty and non-nil; a claim of the call itself is left alone.
-	if f := withPlaceSubject(noSubjects(), "p1"); f.Calls == nil || len(f.Calls) != 1 {
+	if f := withPlaceSubject(noSubjects(), "p1", json.RawMessage(`{"a":1}`)); f.Calls == nil || len(f.Calls) != 1 {
 		t.Errorf("an empty claim with the subject: %+v", f)
 	}
-	if f := withPlaceSubject(agenttool.Facts{}, "p1"); f.Calls != nil {
+	// A claim of the call itself (nil) is written out: the call with its own arguments, and the
+	// subject beside it.
+	f := withPlaceSubject(agenttool.Facts{}, "p1", json.RawMessage(`{"a":1}`))
+	if len(f.Calls) != 2 || string(f.Calls[0].Args) != `{"a":1}` || f.Calls[0].Tool != "" || f.Calls[1].Text != "place:p1" {
 		t.Errorf("a claim of the call itself: %+v", f)
 	}
 }

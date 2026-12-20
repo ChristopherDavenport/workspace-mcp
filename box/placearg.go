@@ -76,11 +76,14 @@ func mentionsPlace(c bind.Call) bool {
 }
 
 // withPlaceSubject is the place's claim with the subject place:<handle> added. A claim that
-// names nothing stays a claim (empty and non-nil, as noSubjects is); one that names no calls
-// at all (nil: the call itself) is left as it was.
-func withPlaceSubject(f agenttool.Facts, handle string) agenttool.Facts {
+// names nothing stays a claim (empty and non-nil, as noSubjects is). A claim that names no calls
+// at all (nil) means the call itself, one call of the claiming tool with its own arguments; the
+// policy would read that from the routed call's arguments, which no longer hold place, so it is
+// written out here (args are the call's, with the place argument taken out) and the subject goes
+// beside it.
+func withPlaceSubject(f agenttool.Facts, handle string, args json.RawMessage) agenttool.Facts {
 	if f.Calls == nil {
-		return f
+		f.Calls = []agenttool.FactCall{{Args: args}}
 	}
 	return append1(f, subject("place:"+oneToken(handle)))
 }
