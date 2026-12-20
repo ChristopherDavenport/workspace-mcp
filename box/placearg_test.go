@@ -1001,3 +1001,61 @@ func TestAnHTTPChildConnectionListsThePlainSchemas(t *testing.T) {
 		t.Errorf("%d of the child connection's tools take the place argument", n)
 	}
 }
+
+func TestAPlaceKeyInAnotherCaseIsRefusedEverywhere(t *testing.T) {
+	pk := newPlaceKitWith(t, true, goModule())
+	s := pk.sess()
+	d := pk.deriveIn(s)
+	ctx := agenttool.ContextWithTasks(bounded(t), nil)
+	for _, key := range []string{"Place", "pLaCe", "PLACE"} {
+		args := json.RawMessage(`{"path":".","` + key + `":"` + d.Handle + `"}`)
+		c := bind.Call{Tool: "ls", Call: agenttool.Call{ID: "x", Args: args}}
+		refused := func(what string, err error) {
+			if err == nil || !strings.Contains(err.Error(), `"`+key+`"`) {
+				t.Errorf("%s with %s: %v", what, key, err)
+			}
+		}
+		_, err := s.l.Facts(ctx, c)
+		refused("Facts", err)
+		_, err = s.l.Call(ctx, c)
+		refused("Call", err)
+		_, errs, err := s.l.BatchFacts(ctx, []bind.Call{c})
+		if err == nil && len(errs) == 1 {
+			err = errs[0]
+		}
+		refused("BatchFacts", err)
+		if r := s.l.Replay(ctx, c); r != agenttool.ReplayUnknown {
+			t.Errorf("Replay with %s: %v", key, r)
+		}
+		// The box's own routed tools.
+		for _, tool := range []string{"check_status", "check", "return"} {
+			a := json.RawMessage(`{"name":"go-vet","` + key + `":"` + d.Handle + `"}`)
+			for _, tl := range s.routedTools(t) {
+				if tl.Name() != tool {
+					continue
+				}
+				_, _, ferr := agenttool.FactsOf(ctx, tl, a)
+				refused(tool+" facts", ferr)
+				_, xerr := tl.Execute(ctx, agenttool.Call{ID: "y", Args: a})
+				refused(tool+" call", xerr)
+			}
+		}
+	}
+	if n := len(s.embeddedSessions()); n != 0 {
+		t.Errorf("a refused call opened %d places", n)
+	}
+}
+
+// routedTools are the box's own tools that take the place argument, as the server wraps them.
+func (s *session) routedTools(t *testing.T) []agenttool.Tool {
+	t.Helper()
+	var out []agenttool.Tool
+	for _, set := range []toolset.Builder{s.routeSet(s.checkSet(), kindEngine), s.routeSet(s.lifecycle(), kindReturn, toolReturn)} {
+		got, err := set(toolset.Env{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, got.Tools...)
+	}
+	return out
+}
