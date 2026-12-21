@@ -1102,3 +1102,11 @@ Three things a host must know about the offering:
 
 Changes are listed in [CHANGELOG.md](CHANGELOG.md). Development is in
 [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Reaching `serve` in process
+
+`command.InProcess(ctx, args, std, opts, connect.ConnectOptions{Sets: ...})` takes serve's own flags (`--dir`,
+`--processes`, `--checks`, `--ecosystem-checks`, `--project-file`, `--language-servers`, `--servers`, `--max-read`,
+`--place-json`) and returns the offering in this process as a `connect.Remote`: the same sets, tools, statement and
+results as a `serve` in another process, since both are built over one assembly. Bind sets by the IDs `Remote.Sets`
+gives and ask for harness sets in `ConnectOptions.Sets`; `Close` ends the language servers and the workspace too.

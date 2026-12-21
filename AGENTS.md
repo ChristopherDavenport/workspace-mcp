@@ -181,7 +181,7 @@ until it is switched to this one.
 - `bundle`: the standard tools but `background` as a toolbundle `Bundle`
   named `workspace-mcp`, run one call per process in the current
   directory. Nothing in it is pre-approved; keep it so.
-- `command`: the command as a package, for a program that offers it under
+- `command`: the command as a package (`InProcess` opens what `serve` offers for the same flags as a `connect.Remote` over an in-memory connection: `serve` and it share one assembly, `assemble`, so a harness has no local mode of its own), for a program that offers it under
   a name of its own (`Main`, `Serve`, `Box`, with its name, version, tool
   sets and the words that reach it, in `Options`): `serve`, which serves a
   directory's sets over MCP on standard input and output, with the MCP
