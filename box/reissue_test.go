@@ -354,3 +354,86 @@ func TestAFailedRecordWriteRefusesReissueAndChangesNothing(t *testing.T) {
 	}
 	k.open(token)
 }
+
+// A parent closes a resting or offered child without opening it, whatever put it out of reach
+// of its token: dropped, it frees its slot against the cap at once and the maker drops the place.
+func TestDropEndsARestingChildThatCannotBeReissuedAndFreesItsSlot(t *testing.T) {
+	cap1 := func(o *Options) { o.Peers.Max = 1 }
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, k *procKit, a *psession) (parent *psession)
+	}{
+		{"a child restored from a record with no version (no hash)", func(t *testing.T, k *procKit, a *psession) *psession {
+			k.restingChild(a, "w.txt")
+			k.close(a)
+			k.editWholeRecord(func(rec map[string]any) { delete(rec, "version") })
+			k.restart()
+			b := k.session()
+			b.must("make", `{"persistent":true}`)
+			return b
+		}},
+		{"a child whose reissue was refused", func(t *testing.T, k *procKit, a *psession) *psession {
+			k.restingChild(a, "w.txt")
+			mkdirTmp(t, k.peersFile()+".tmp")
+			_, v := mintToken(t)
+			if _, isErr := a.do("reissue", reissueArgsFor("p1", v)); !isErr {
+				t.Fatal("the reissue was not refused")
+			}
+			return a
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := newProcKit(t, cap1)
+			a := k.parent()
+			p := tc.setup(t, k, a)
+			if v := k.views(p)["p1"]; v.State != "resting" {
+				t.Fatalf("p1: %+v", v)
+			}
+			_, v := mintToken(t)
+			if text, isErr := p.do("derive", `{"verifier":"`+v+`"}`); !isErr || !strings.Contains(text, "most it may") {
+				t.Fatalf("the slot is not held: %q, %v", text, isErr)
+			}
+			out := decodeAs[DropResult](t, p.must("drop", `{"handle":"p1"}`))
+			if out.Was != "resting" || out.Handle != "p1" {
+				t.Errorf("drop answered %+v", out)
+			}
+			if got := k.views(p)["p1"]; got.State != "gone" || got.Reason != "dropped" {
+				t.Errorf("after the drop: %+v", got)
+			}
+			if len(k.m.dropped) != 1 {
+				t.Errorf("the maker dropped %v", k.m.dropped)
+			}
+			p.must("derive", `{"verifier":"`+v+`"}`) // the slot is free
+		})
+	}
+}
+
+// drop of each state: what it does and what it answers.
+func TestDropOfEachStateOfAChild(t *testing.T) {
+	k := newPeerKit(t, func(o *Options) { o.Peers.Max = 8 })
+	parent := k.parent()
+	offered := k.derive(parent)
+	resting := k.derive(parent)
+	k.open(resting.Secret).r.Close()
+	eventually(t, "resting", func() bool { return k.views(parent)["p2"].State == "resting" })
+	held := k.derive(parent)
+	k.open(held.Secret).must("return", `{}`)
+	working := k.derive(parent)
+	w := k.open(working.Secret)
+	brought := k.derive(parent)
+	k.open(brought.Secret).must("return", `{}`)
+	parent.must("bring", `{"handle":"p5"}`)
+	for h, want := range map[string]string{"p1": "offered", "p2": "resting", "p3": "held", "p4": "working", "p5": "brought"} {
+		if got := decodeAs[DropResult](t, parent.must("drop", `{"handle":"`+h+`"}`)); got.Was != want {
+			t.Errorf("drop %s: was %q, want %q", h, got.Was, want)
+		}
+	}
+	if text, isErr := parent.do("drop", `{"handle":"p1"}`); !isErr || !strings.Contains(text, "gone already") {
+		t.Errorf("a second drop: %q, %v", text, isErr)
+	}
+	// The working peer is cut off.
+	if _, isErr := w.do("status", `{}`); !isErr {
+		t.Error("the dropped working peer still works")
+	}
+	_ = offered
+}
