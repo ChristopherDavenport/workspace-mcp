@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.18 - 2026-12-20
 
 - Changed: a request with a foreign Host, an Origin or a cross-site Sec-Fetch-Site is refused at once, before its bearer is looked at, so it takes none of the eight delayed slots. A harness set of the place's own program is never relayed. The refusal of a token that opens nothing now says "this token opens nothing".
 - Added (tests): a canary that runs derive, a child session opened and used, reissue, the old token refused, return, bring and a persistent parent restored by a new server over the same files, with known listener and place tokens, and scans everything the server emits (every message, every HTTP response with its headers, the offering, the tool list, the statement, the error sink, the close error) and stores (the state directory) for the tokens and every form of their hashes; the kept-peers file is asserted to hold the hash of the live token and no token. A deny list over every served tool's input and output schemas for property names that look like a credential.
