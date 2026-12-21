@@ -56,6 +56,9 @@ type keptPeer struct {
 	Opened    bool            `json:"opened,omitempty"`
 	DerivedAt time.Time       `json:"derived_at"`
 	Made      json.RawMessage `json:"made,omitempty"`
+	// orphan says no record names the child: it is the maker's listing alone (not in the
+	// file). Its resting or working place is kept, whatever the maker says of it.
+	orphan bool
 }
 
 func (k keptPeers) entry(id string) (keptPeer, bool) {
@@ -281,7 +284,11 @@ func (s *session) restoreChild(ctx context.Context, pm peerMaker, e keptPeer, d 
 				state = peerOffered
 			}
 		}
-		if d.State == workspace.StateWorking {
+		switch {
+		case e.orphan:
+			// Nothing names it, so nothing may open it: only drop and derived reach it.
+			state, hasSecret = peerKept, false
+		case d.State == workspace.StateWorking:
 			if err := pm.places.Rest(ctx, e.ID); err != nil {
 				state, hasSecret = peerKept, false
 			}
@@ -335,8 +342,11 @@ func (s *session) insertChild(c *child, next int) bool {
 	reg.all[c] = struct{}{}
 	// One restored hash must not take another child's place in the lookup: a hash some
 	// other child holds already is nobody's, and this child needs reissue.
+	// Neither child keeps a hash two share, as at load (loadPeers): both need reissue.
 	if c.hasSecret {
-		if _, taken := reg.secrets[c.hash]; taken {
+		if other, taken := reg.secrets[c.hash]; taken {
+			delete(reg.secrets, c.hash)
+			other.hasSecret = false
 			c.hasSecret = false
 		} else {
 			reg.secrets[c.hash] = c

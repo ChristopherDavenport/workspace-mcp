@@ -8,6 +8,7 @@ import (
 
 	"encoding/json"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+	"github.com/ChristopherDavenport/workspace-mcp/connect"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -487,5 +488,66 @@ func TestDerivedListsEveryChildTheMakerHoldsForTheParent(t *testing.T) {
 		if kid := k.m.kid(id); kid != nil && kid.state != workspace.StateGone {
 			t.Errorf("the maker still holds %s", id)
 		}
+	}
+}
+
+// A child no record names, put in the book after the maker could not drop it, is kept whatever
+// the maker says of it (here resting): reissue refuses it by reason, and drop ends it.
+func TestAnUnnamedChildIsKeptEvenIfTheMakerSaysResting(t *testing.T) {
+	k := newProcKit(t)
+	a := k.parent()
+	k.restingChild(a, "w.txt")
+	k.close(a)
+	k.editWholeRecord(func(rec map[string]any) { rec["peers"] = []any{} })
+	k.m.dropErr = errors.New("the maker could not drop it")
+	k.restart()
+	b := k.session()
+	b.must("make", `{"persistent":true}`)
+	views := k.views(b)
+	if len(views) != 1 {
+		t.Fatalf("%+v", views)
+	}
+	for h, v := range views {
+		if v.State != "kept" {
+			t.Fatalf("%s: %+v", h, v)
+		}
+		_, nv := mintToken(t)
+		_, err := b.r.Call(bounded(t), call("reissue", reissueArgsFor(h, nv)))
+		if connect.Reason(err) != ReasonKept {
+			t.Errorf("reissue: %v", err)
+		}
+		k.m.dropErr = nil
+		b.must("drop", `{"handle":"`+h+`"}`)
+		if got := k.views(b)[h]; got.State != "gone" {
+			t.Errorf("after drop: %+v", got)
+		}
+	}
+}
+
+// Two children that share a hash both lose it, whichever is restored first: neither opens, both
+// need reissue, and the hash is in the lookup for no one.
+func TestChildrenThatShareAHashAreBothWithoutItAtInsert(t *testing.T) {
+	k := newPeerKit(t, nil)
+	s, err := k.srv.newSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, v := mintToken(t)
+	_ = v
+	sum := sha256Of(token)
+	var h [32]byte
+	copy(h[:], sum)
+	c1 := &child{handle: "p1", id: "aaaaaaaaaaaa", state: peerResting, hash: h, hasSecret: true}
+	c2 := &child{handle: "p2", id: "bbbbbbbbbbbb", state: peerResting, hash: h, hasSecret: true}
+	s.insertChild(c1, 0)
+	s.insertChild(c2, 0)
+	reg := k.srv.peerReg
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if c1.hasSecret || c2.hasSecret {
+		t.Errorf("the children keep the hash: %v %v", c1.hasSecret, c2.hasSecret)
+	}
+	if _, ok := reg.secrets[h]; ok {
+		t.Error("the shared hash is in the lookup")
 	}
 }
