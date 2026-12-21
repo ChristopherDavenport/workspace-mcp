@@ -3,6 +3,7 @@ package box
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -19,24 +20,37 @@ import (
 
 // The words of the HTTP side's refusals: fixed, so that none says more than it must.
 const (
-	// RedeemHeader carries a redeem secret on the request that initializes an MCP
-	// session: the session is then opened as that derived place.
-	RedeemHeader = "X-Workspace-Redeem"
-
 	sessionHeader   = "Mcp-Session-Id"
 	tooManySessions = "this server holds as many connections as it may"
 	redeemFailed    = "the derived place could not be opened"
 	closingServer   = "the server is closing"
+	// sessionBearer is the 403 of a request whose bearer is not the one its session was
+	// opened with.
+	sessionBearer = "this session was opened with another credential"
+	// tooManyWrong is the 429 of an unknown bearer when as many are waiting as may.
+	tooManyWrong    = "too many requests with an unknown credential are waiting"
 	maxRequestBytes = 16 << 20
 	// maxInitializeBytes is the most of a body that is read to tell an initialize.
 	maxInitializeBytes = 1 << 20
-	// wrongSecretDelay is how long a wrong secret waits for its 403.
+	// wrongSecretDelay is how long a request with an unknown bearer waits for its answer.
 	wrongSecretDelay = time.Second
+	// maxWrongPending is the most requests with an unknown bearer waiting at once.
+	maxWrongPending = 8
+)
+
+// The principals a bearer names.
+const (
+	kindUnknown = iota
+	kindParent  // the listener's token (or, with none set, no credential)
+	kindChild   // a derived place's token
 )
 
 // HTTPOptions say how Server.HTTPHandler serves.
 type HTTPOptions struct {
-	// Token, when not empty, is the bearer token every request must carry.
+	// Token, when not empty, is the bearer token of a parent's session. A derived
+	// place's token (whose hash derive was given) is the bearer of that place's session
+	// instead; any other bearer is answered 401 after a fixed second, at most eight at
+	// once, and 429 beyond that.
 	Token string
 	// Unix says the handler serves a unix socket: the Host header is not checked
 	// (over TCP it must name a loopback host).
@@ -57,9 +71,13 @@ type HTTPOptions struct {
 // HTTPHandler serves the server's sessions over MCP's streamable HTTP transport:
 // each client that initializes is a session of its own, with a place of its own,
 // ended as a Connect's is when its client deletes it, goes idle for Options.Idle
-// (see there for what is activity, and what becomes of a place) or the server closes. A request carrying RedeemHeader at initialize opens the
-// derived place its secret names, at once, and a wrong, spent or expired secret
-// is answered 403 after a fixed second (nothing else is limited). A
+// (see there for what is activity, and what becomes of a place) or the server closes.
+// The bearer names the session's principal and the session is bound to the bearer
+// that opened it: the listener's token opens a parent's session, and the token of a
+// derived place (offered or resting) opens that place, at once; a later request of
+// a session with another bearer is 403. A request with an unknown bearer, of any
+// method, waits a fixed second for its 401 (at most eight at once; then 429), and so
+// does a token that opens nothing now (403). A
 // request with an Origin or a cross-site Sec-Fetch-Site is refused, and over TCP
 // the Host must be a loopback name.
 func (s *Server) HTTPHandler(o HTTPOptions) http.Handler {
@@ -76,6 +94,8 @@ type connHandler struct {
 	probe *sdk.Server
 	// sleep waits d or until ctx ends; a test replaces it.
 	sleep func(ctx context.Context, d time.Duration)
+	// wrongDelay is how long an unknown bearer waits; a test shortens it.
+	wrongDelay time.Duration
 	// now and tick are the clock of the idle bound; a test replaces them. tick
 	// gives a channel that fires about each d, and the func that stops it.
 	now  func() time.Time
@@ -86,6 +106,7 @@ type connHandler struct {
 	live    int
 	acts    map[string]*activity // the sessions the handler holds, by MCP session id
 	looping bool                 // the idle loop runs
+	waiting int                  // requests with an unknown bearer waiting for their answer
 }
 
 type connKey struct{}
@@ -97,7 +118,7 @@ func newConnHandler(srv *Server, o HTTPOptions) *connHandler {
 	if o.Max <= 0 {
 		o.Max = 16
 	}
-	h := &connHandler{srv: srv, token: o.Token, unix: o.Unix, max: o.Max, sleep: sleepCtx,
+	h := &connHandler{srv: srv, token: o.Token, unix: o.Unix, max: o.Max, sleep: sleepCtx, wrongDelay: wrongSecretDelay,
 		now: time.Now, tick: realTick, idle: o.Idle, acts: map[string]*activity{},
 		probe: sdk.NewServer(&sdk.Implementation{Name: "box"}, nil)}
 	h.next = sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
@@ -111,15 +132,59 @@ func newConnHandler(srv *Server, o HTTPOptions) *connHandler {
 	return h
 }
 
-func (h *connHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if h.token != "" {
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(h.token)) != 1 {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
+// classify says whom a bearer names: the listener's token (a parent), the token of a
+// derived place the server holds (a child; its hash is the second result), or no one.
+// With no listener token set no credential is needed, so a bearer that is not a
+// child's is a parent's. The hash of a child is one map read.
+func (h *connHandler) classify(got string, ok bool) (kind int, sum [sha256.Size]byte) {
+	sum = sha256.Sum256([]byte(got))
+	if h.token != "" && ok && subtle.ConstantTimeCompare([]byte(got), []byte(h.token)) == 1 {
+		return kindParent, sum
 	}
+	if ok && got != "" && h.srv.knowsToken(sum) {
+		return kindChild, sum
+	}
+	// With no listener token every bearer that is not a child's is a parent's. That is
+	// acceptable only because --listen requires a token file over TCP and serves no token only
+	// on a unix socket, which listenUnix makes mode 0600 in a directory that is the
+	// person's own and that others cannot write (command/listen.go: checkOwnDir); the
+	// socket's mode is then the guard.
+	if h.token == "" {
+		return kindParent, sum
+	}
+	return kindUnknown, sum
+}
+
+// delayed answers a request that holds no valid credential: after the fixed second,
+// with code and body, and at most maxWrongPending at once (429 at once beyond that).
+func (h *connHandler) delayed(w http.ResponseWriter, r *http.Request, code int, body string) {
+	h.mu.Lock()
+	if h.waiting >= maxWrongPending {
+		h.mu.Unlock()
+		http.Error(w, tooManyWrong, http.StatusTooManyRequests)
+		return
+	}
+	h.waiting++
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		h.waiting--
+		h.mu.Unlock()
+	}()
+	h.sleep(r.Context(), h.wrongDelay)
+	if code == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+	}
+	if body == "" {
+		w.WriteHeader(code)
+		return
+	}
+	http.Error(w, body, code)
+}
+
+func (h *connHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// What a browser sends is refused first and at once, whatever the bearer: a page that
+	// cannot present one must not take a delayed slot from a client that can.
 	if !h.unix && !loopbackHost(r.Host) {
 		http.Error(w, "forbidden host", http.StatusForbidden)
 		return
@@ -132,9 +197,23 @@ func (h *connHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-site requests are refused", http.StatusForbidden)
 		return
 	}
+	got, hasBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	kind, sum := h.classify(got, hasBearer)
+	var a *activity
+	if id := r.Header.Get(sessionHeader); id != "" {
+		a = h.lookup(id)
+	}
+	bound := a != nil && a.boundTo(kind, sum)
+	if !bound && kind == kindUnknown {
+		h.delayed(w, r, http.StatusUnauthorized, "")
+		return
+	}
+	if a != nil && !bound {
+		http.Error(w, sessionBearer, http.StatusForbidden)
+		return
+	}
 	if r.Method != http.MethodPost || r.Header.Get(sessionHeader) != "" {
-		r.Header.Del(RedeemHeader)
-		if a := h.lookup(r.Header.Get(sessionHeader)); a != nil {
+		if a != nil {
 			if !a.begin() {
 				http.Error(w, "session ended", http.StatusNotFound)
 				return
@@ -144,17 +223,16 @@ func (h *connHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.next.ServeHTTP(w, r)
 		return
 	}
-	h.start(w, r)
+	h.start(w, r, kind, sum)
 }
 
-// start is a POST that names no session: the one that may initialize one.
-func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
-	secret := r.Header.Get(RedeemHeader)
-	r.Header.Del(RedeemHeader)
+// start is a POST that names no session: the one that may initialize one, for the
+// principal the bearer names (kind, and for a child the hash of its token).
+func (h *connHandler) start(w http.ResponseWriter, r *http.Request, kind int, sum [sha256.Size]byte) {
 	// Only an initialize opens a session. A client may first probe with another
 	// request (server/discover) that names no session, or send garbage: it must not
-	// spend the secret or hold a place, so it is served by the probe server alone,
-	// with no redeem header. The first MiB is read to tell; the SDK gets all of it.
+	// spend a token or hold a place, so it is served by the probe server alone.
+	// The first MiB is read to tell; the SDK gets all of it.
 	head, err := io.ReadAll(io.LimitReader(r.Body, maxInitializeBytes+1))
 	if err != nil {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
@@ -172,24 +250,26 @@ func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, tooManySessions, http.StatusServiceUnavailable)
 		return
 	}
-	conn, err := h.srv.newConn(secret != "")
+	conn, err := h.srv.newConn()
 	if err != nil {
 		h.release()
 		http.Error(w, closingServer, http.StatusServiceUnavailable)
 		return
 	}
-	a := &activity{h: h, conn: conn, inflight: 1}
+	a := &activity{h: h, conn: conn, inflight: 1, kind: kind}
+	if kind == kindChild {
+		a.sum = sum
+	}
 	go func() {
 		<-conn.Ended()
 		h.forget(a)
 		h.release()
 	}()
-	if secret != "" {
-		if err := conn.Redeem(r.Context(), secret); err != nil {
+	if kind == kindChild {
+		if err := conn.redeem(r.Context(), sum); err != nil {
 			conn.Release()
 			if errors.Is(err, ErrSecret) {
-				h.sleep(r.Context(), wrongSecretDelay)
-				http.Error(w, secretOpens, http.StatusForbidden)
+				h.delayed(w, r, http.StatusForbidden, secretOpens)
 				return
 			}
 			http.Error(w, redeemFailed, http.StatusBadGateway)
@@ -209,12 +289,25 @@ func (h *connHandler) start(w http.ResponseWriter, r *http.Request) {
 type activity struct {
 	h    *connHandler
 	conn *Conn
+	// kind is the principal that opened the session, and sum, for a child, the hash
+	// of the token it was opened with: every request must carry that bearer.
+	kind int
+	sum  [sha256.Size]byte
 
 	mu        sync.Mutex
 	id        string
 	inflight  int       // requests of the session being served, GET streams included
 	reaping   bool      // the idle decision was made: no request is begun any more
 	idleSince time.Time // zero while the session is active, or has not been seen idle
+}
+
+// boundTo says whether a bearer (kind and hash as classify gave them) is the one the
+// session was opened with. A child's session needs the hash itself, not the registry.
+func (a *activity) boundTo(kind int, sum [sha256.Size]byte) bool {
+	if a.kind == kindChild {
+		return subtle.ConstantTimeCompare(a.sum[:], sum[:]) == 1
+	}
+	return kind == kindParent
 }
 
 // begin counts a request of the session, unless the session is being reaped: then

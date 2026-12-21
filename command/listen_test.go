@@ -224,7 +224,7 @@ func TestTheListenerServesOverTCPWithTheTokenAndTellsWhereItIs(t *testing.T) {
 	}
 	defer ln.Close()
 	info := ln.Info()
-	if !strings.HasPrefix(info.URL, "http://127.0.0.1:") || info.TokenFile != tokenFile {
+	if !strings.HasPrefix(info.URL, "http://127.0.0.1:") {
 		t.Fatalf("info %+v", info)
 	}
 	tok, _ := os.ReadFile(tokenFile)
@@ -249,7 +249,7 @@ func TestTheListenerServesOverAUnixSocketAndRemovesItAtTheEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ln.Info(); got.Socket != sock || got.TokenFile != "" || got.URL != "" {
+	if got := ln.Info(); got.Socket != sock || got.URL != "" {
 		t.Errorf("info %+v", got)
 	}
 	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

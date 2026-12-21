@@ -76,7 +76,7 @@ func (w *withSets) Sets() []handshake.SetID { return w.sets }
 
 // TestTheMakerSetVersionIsChecked refuses an executor whose sets offer the
 // maker set at another version, or not at all, before any call is made, and
-// lets through one that offers it at version 1, or that reports no sets.
+// lets through one that offers it at version 2, or that reports no sets.
 func TestTheMakerSetVersionIsChecked(t *testing.T) {
 	standard := handshake.SetID{ID: "workspace-mcp/standard", Version: "1"}
 	for _, c := range []struct {
@@ -86,20 +86,20 @@ func TestTheMakerSetVersionIsChecked(t *testing.T) {
 		calls   func(Executor) int
 	}{
 		{
-			name:  "the maker set at version 1",
+			name:  "the maker set at the version this client knows",
 			x:     &withSets{sets: []handshake.SetID{standard, {ID: makerSetID, Version: makerVersion}}},
 			calls: func(x Executor) int { return x.(*withSets).calls },
 		},
 		{
-			name:    "the maker set at version 2",
-			x:       &withSets{sets: []handshake.SetID{standard, {ID: makerSetID, Version: "2"}}},
-			wantErr: "connect: the maker offering is version 2, this client knows 1",
+			name:    "the maker set at version 1, before it was marked for the harness",
+			x:       &withSets{sets: []handshake.SetID{standard, {ID: makerSetID, Version: "1"}}},
+			wantErr: "connect: the maker offering is version 1, this client knows 2",
 			calls:   func(x Executor) int { return x.(*withSets).calls },
 		},
 		{
 			name:    "no maker set",
 			x:       &withSets{sets: []handshake.SetID{standard}},
-			wantErr: "connect: the executor offers no maker set",
+			wantErr: "connect: the executor offers no maker set (it is a harness set: ask for it by its ID, workspace-mcp/maker)",
 			calls:   func(x Executor) int { return x.(*withSets).calls },
 		},
 		{

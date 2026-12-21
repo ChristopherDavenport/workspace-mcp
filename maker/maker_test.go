@@ -120,16 +120,16 @@ func testEnv(t *testing.T) toolset.Env {
 }
 
 // inProcess is connect.Maker over connect.InProcess: no wire.
-func inProcess(t *testing.T, set toolset.Builder) workspace.Maker {
+func inProcess(t *testing.T, set ...toolset.Builder) workspace.Maker {
 	t.Helper()
-	return connect.Maker(inProcessExecutor(t, set))
+	return connect.Maker(inProcessExecutor(t, set...))
 }
 
 // inProcessExecutor is the executor of the set in process, which a call
 // with raw arguments goes through.
-func inProcessExecutor(t *testing.T, set toolset.Builder) connect.Executor {
+func inProcessExecutor(t *testing.T, set ...toolset.Builder) connect.Executor {
 	t.Helper()
-	x, err := connect.InProcess(testEnv(t), set)
+	x, err := connect.InProcessAsking([]string{connect.MakerSetID}, testEnv(t), set...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,16 +139,16 @@ func inProcessExecutor(t *testing.T, set toolset.Builder) connect.Executor {
 
 // overMCP is connect.Maker over a real MCP server: offer.NewServer serving
 // the set, and connect.Connect over an in-memory transport.
-func overMCP(t *testing.T, set toolset.Builder) workspace.Maker {
+func overMCP(t *testing.T, set ...toolset.Builder) workspace.Maker {
 	t.Helper()
-	return connect.Maker(overMCPExecutor(t, set))
+	return connect.Maker(overMCPExecutor(t, set...))
 }
 
 // overMCPExecutor is the executor of the set over that same MCP server.
-func overMCPExecutor(t *testing.T, set toolset.Builder) connect.Executor {
+func overMCPExecutor(t *testing.T, set ...toolset.Builder) connect.Executor {
 	t.Helper()
 	ctx := context.Background()
-	srv, err := offer.NewServer(offer.ServeOptions{Name: "maker-test", Version: "test"}, testEnv(t), set)
+	srv, err := offer.NewServer(offer.ServeOptions{Name: "maker-test", Version: "test"}, testEnv(t), set...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func overMCPExecutor(t *testing.T, set toolset.Builder) connect.Executor {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ss.Close() })
-	r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "maker-test", Version: "test"})
+	r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "maker-test", Version: "test", Sets: []string{connect.MakerSetID}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func overMCPExecutor(t *testing.T, set toolset.Builder) connect.Executor {
 // answer alike.
 var transports = []struct {
 	name string
-	open func(*testing.T, toolset.Builder) workspace.Maker
+	open func(*testing.T, ...toolset.Builder) workspace.Maker
 }{
 	{"in-process", inProcess},
 	{"over-mcp", overMCP},
@@ -181,7 +181,7 @@ var transports = []struct {
 // arguments the typed methods cannot send.
 var executors = []struct {
 	name string
-	open func(*testing.T, toolset.Builder) connect.Executor
+	open func(*testing.T, ...toolset.Builder) connect.Executor
 }{
 	{"in-process", inProcessExecutor},
 	{"over-mcp", overMCPExecutor},
@@ -416,7 +416,7 @@ func TestEachMethodRoundTrips(t *testing.T) {
 				if c.setup != nil {
 					c.setup(f)
 				}
-				m := tr.open(t, maker.Set(f))
+				m := tr.open(t, maker.Set(f), maker.FetchSet(f))
 				got, err := c.run(m)
 				switch {
 				case c.wantErr == "" && err != nil:
@@ -482,7 +482,7 @@ func TestARequestThatFailsItsChecksNeverReachesTheMaker(t *testing.T) {
 		} {
 			t.Run(tr.name+"/"+c.name, func(t *testing.T) {
 				f := &fake{}
-				m := tr.open(t, maker.Set(f))
+				m := tr.open(t, maker.Set(f), maker.FetchSet(f))
 				err := c.run(m)
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("error %v, want one naming %q", err, c.wantErr)
@@ -503,7 +503,7 @@ func TestAnEmptyIDNeverReachesTheMaker(t *testing.T) {
 	ctx := context.Background()
 	for _, tr := range transports {
 		f := &fake{}
-		m := tr.open(t, maker.Set(f))
+		m := tr.open(t, maker.Set(f), maker.FetchSet(f))
 		for _, call := range []func() error{
 			func() error { _, err := m.Fetch(ctx, "", workspace.FetchRequest{Ecosystem: "go"}); return err },
 			func() error { _, err := m.Return(ctx, ""); return err },
@@ -521,21 +521,22 @@ func TestAnEmptyIDNeverReachesTheMaker(t *testing.T) {
 	}
 }
 
-// The seven tools, in order, with discards and status the only read-only
-// ones, and every tool but sweep making a facts claim.
-func TestTheSetHoldsSevenToolsInOrder(t *testing.T) {
+// The six harness tools, in order, with discards and status the only read-only ones and
+// every tool but sweep making a facts claim; the set is marked for the harness. fetch is a
+// set of its own, which is not.
+func TestTheSetHoldsSixToolsInOrderAndFetchIsASetOfItsOwn(t *testing.T) {
 	set, err := maker.Set(&fake{})(toolset.Env{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if set.ID != "workspace-mcp/maker" || set.Version != "1" {
-		t.Errorf("set %s %s", set.ID, set.Version)
+	if set.ID != "workspace-mcp/maker" || set.Version != "2" || !set.Harness {
+		t.Errorf("set %s %s, harness %v", set.ID, set.Version, set.Harness)
 	}
 	var names []string
 	for _, tl := range set.Tools {
 		names = append(names, tl.Name())
 	}
-	want := []string{"make", "fetch", "return", "abandon", "discards", "status", "sweep"}
+	want := []string{"make", "return", "abandon", "discards", "status", "sweep"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools %v, want %v", names, want)
 	}
@@ -547,6 +548,75 @@ func TestTheSetHoldsSevenToolsInOrder(t *testing.T) {
 			t.Errorf("%s: factual %v, want %v", tl.Name(), got, want)
 		}
 	}
+	fs, err := maker.FetchSet(&fake{})(toolset.Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs.ID != maker.FetchSetID || fs.Version != maker.FetchSetVersion || fs.Harness || len(fs.Tools) != 1 || fs.Tools[0].Name() != "fetch" || !agenttool.IsFactual(fs.Tools[0]) {
+		t.Errorf("the fetch set: %+v", fs)
+	}
+}
+
+// Over MCP and in process alike, a session that asked for nothing is served fetch and no
+// other tool of the offering, and Maker says why it cannot work; one that asked for the set
+// by ID is served all seven.
+func TestTheMakerSetIsServedOnlyToASessionThatAskedForIt(t *testing.T) {
+	for _, ex := range executors {
+		t.Run(ex.name, func(t *testing.T) {
+			f := &fake{}
+			// The executors ask for the maker set (the kits above); a plain one does not.
+			plain := plainExecutor(t, ex.name, maker.Set(f), maker.FetchSet(f))
+			tl, err := plain.Tools(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tl) != 1 || tl[0].Name() != "fetch" {
+				t.Errorf("a session that asked for nothing is served %d tools: %v", len(tl), tl)
+			}
+			if _, err := connect.Maker(plain).Sweep(context.Background()); err == nil || !strings.Contains(err.Error(), connect.MakerSetID) {
+				t.Errorf("Maker over such an executor: %v", err)
+			}
+			if got := len(f.names); got != 0 {
+				t.Errorf("the maker saw %d calls", got)
+			}
+			asked := ex.open(t, maker.Set(f), maker.FetchSet(f))
+			tl, _ = asked.Tools(context.Background())
+			if len(tl) != 7 {
+				t.Errorf("a session that asked is served %d tools, want 7", len(tl))
+			}
+		})
+	}
+}
+
+// plainExecutor is the executor of the sets for a session that asks for no harness set.
+func plainExecutor(t *testing.T, kind string, sets ...toolset.Builder) connect.Executor {
+	t.Helper()
+	if kind == "in-process" {
+		x, err := connect.InProcess(testEnv(t), sets...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { x.Close() })
+		return x
+	}
+	ctx := context.Background()
+	srv, err := offer.NewServer(offer.ServeOptions{Name: "maker-test", Version: "test"}, testEnv(t), sets...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.Close() })
+	st, ct := sdk.NewInMemoryTransports()
+	ss, err := srv.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ss.Close() })
+	r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "maker-test", Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	return r
 }
 
 // make's schema carries the persistent and network arguments, and describes
@@ -581,7 +651,7 @@ func TestMakeSchemaDescribesRWAndTheNewArguments(t *testing.T) {
 // and of each place tool, the ecosystem, the directory and each package of a
 // fetch; the location of a make. A call whose id is refused names nothing.
 func TestFactsNameTheirOwnSubjects(t *testing.T) {
-	x, err := connect.InProcess(testEnv(t), maker.Set(&fake{}))
+	x, err := connect.InProcessAsking([]string{connect.MakerSetID}, testEnv(t), maker.Set(&fake{}), maker.FetchSet(&fake{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,7 +725,7 @@ func TestAPlaceIDIsChecked(t *testing.T) {
 				want := slices.Contains(good, id)
 				t.Run(fmt.Sprintf("%s/%s/%q", tr.name, name, id), func(t *testing.T) {
 					f := &fake{}
-					m := tr.open(t, maker.Set(f))
+					m := tr.open(t, maker.Set(f), maker.FetchSet(f))
 					err := run[name](m, id)
 					if (err == nil) != want {
 						t.Errorf("error %v, want an accepted id: %v", err, want)
@@ -664,7 +734,7 @@ func TestAPlaceIDIsChecked(t *testing.T) {
 						t.Errorf("the maker was called %v, want %v", f.names, want)
 					}
 					args, _ := json.Marshal(map[string]string{"id": id, "ecosystem": "go"})
-					x, err := connect.InProcess(testEnv(t), maker.Set(&fake{}))
+					x, err := connect.InProcessAsking([]string{connect.MakerSetID}, testEnv(t), maker.Set(&fake{}), maker.FetchSet(&fake{}))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -700,7 +770,7 @@ func TestAFetchDirIsClean(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("%s/%q", tr.name, c.dir), func(t *testing.T) {
 				f := &fake{}
-				m := tr.open(t, maker.Set(f))
+				m := tr.open(t, maker.Set(f), maker.FetchSet(f))
 				_, err := m.Fetch(ctx, "p1", workspace.FetchRequest{Ecosystem: "go", Dir: c.dir})
 				if (err == nil) != c.want {
 					t.Errorf("error %v, want the dir accepted: %v", err, c.want)
@@ -709,7 +779,7 @@ func TestAFetchDirIsClean(t *testing.T) {
 					t.Errorf("the maker was called %v, want %v", f.names, c.want)
 				}
 				args, _ := json.Marshal(map[string]string{"id": "p1", "ecosystem": "go", "dir": c.dir})
-				x, err := connect.InProcess(testEnv(t), maker.Set(&fake{}))
+				x, err := connect.InProcessAsking([]string{connect.MakerSetID}, testEnv(t), maker.Set(&fake{}), maker.FetchSet(&fake{}))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -740,7 +810,7 @@ func TestACancelledCallReachesTheMaker(t *testing.T) {
 				close(ended)
 				return workspace.Returned{}, ctx.Err()
 			}}
-			m := tr.open(t, maker.Set(f))
+			m := tr.open(t, maker.Set(f), maker.FetchSet(f))
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			go func() { _, _ = m.Return(ctx, "p1") }()
@@ -785,7 +855,7 @@ func TestTheArgumentGuard(t *testing.T) {
 		} {
 			t.Run(ex.name+"/"+c.name, func(t *testing.T) {
 				f := &fake{}
-				x := ex.open(t, maker.Set(f))
+				x := ex.open(t, maker.Set(f), maker.FetchSet(f))
 				_, err := x.Call(ctx, connect.Call{Tool: "fetch", Call: agenttool.Call{Args: json.RawMessage(c.args)}})
 				if c.refused {
 					ok := false
@@ -840,7 +910,7 @@ func TestTheTaskPath(t *testing.T) {
 			return partialReturn(), errors.New("repository \"tools\" did not land: merge refused")
 		},
 	}
-	x := inProcessExecutor(t, maker.Set(f))
+	x := inProcessExecutor(t, maker.Set(f), maker.FetchSet(f))
 	tctx := agenttool.ContextWithTasks(ctx, &agenttool.LocalTasks{})
 
 	res, err := x.Call(tctx, connect.Call{Tool: "fetch", Call: agenttool.Call{Args: json.RawMessage(`{"id":"p1","ecosystem":"go","add":["github.com/x/y"]}`)}})
@@ -898,7 +968,7 @@ func TestAFailedTaskOverMCPIsAnErrorWithItsPartial(t *testing.T) {
 			return partialReturn(), errors.New("repository \"tools\" did not land: merge refused")
 		},
 	}
-	x := overMCPExecutor(t, maker.Set(f))
+	x := overMCPExecutor(t, maker.Set(f), maker.FetchSet(f))
 	tctx := agenttool.ContextWithTasks(ctx, &agenttool.LocalTasks{})
 
 	for _, c := range []struct {

@@ -21,6 +21,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 )
 
 // fakeDocker is a container.EnvDocker with no docker: it records every command
@@ -105,7 +106,10 @@ type runningBox struct {
 func startBox(t *testing.T, root, more string, f *fakeDocker) *runningBox {
 	t.Helper()
 	b, transport := serveBox(t, root, more, f)
-	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
+	// The sweep tool is for the harness: the client asks for its set by ID.
+	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, &sdk.ClientOptions{
+		Capabilities: &sdk.ClientCapabilities{Experimental: handshake.WithAsked(nil, handshake.Asked{Sets: askHarness})},
+	})
 	session, err := client.Connect(context.Background(), transport, nil)
 	if err != nil {
 		t.Fatalf("initialize: %v\nstderr: %s", err, b.stderr)
@@ -355,7 +359,7 @@ func TestBoxEndsWhileAUnitStarts(t *testing.T) {
 			b, transport := serveBox(t, t.TempDir(), `, "servers": [{"name": "slow", "image": "i", "command": ["serve"]}]`, f)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			r, err := connect.Connect(ctx, transport, connect.ConnectOptions{Name: "test", Version: "1"})
+			r, err := connect.Connect(ctx, transport, connect.ConnectOptions{Name: "test", Version: "1", Sets: askHarness})
 			if err != nil {
 				t.Fatalf("connect: %v\nstderr: %s", err, b.stderr)
 			}
@@ -370,6 +374,35 @@ func TestBoxEndsWhileAUnitStarts(t *testing.T) {
 			if code := b.wait(t); code != 0 {
 				t.Errorf("exit %d\nstderr: %s", code, b.stderr)
 			}
+		})
+	}
+}
+
+// A config that still names place_argument or place_idle_seconds loads and serves, and the
+// box says once on standard error that the members are gone; one that names nothing of the
+// kind says nothing, and a member that never existed is refused.
+func TestABoxWhoseConfigNamesAGoneMemberServesAndSaysSo(t *testing.T) {
+	for _, tc := range []struct {
+		name, more string
+		said       bool
+	}{
+		{"place_argument", `, "place_argument": true`, true},
+		{"place_idle_seconds", `, "place_idle_seconds": 30`, true},
+		{"neither", ``, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			lockDirOf(t, root)
+			b := startBox(t, root, tc.more, &fakeDocker{})
+			waitFor(t, "the box to serve", func() bool { return b.session != nil })
+			got := strings.Count(b.stderr.String(), goneMemberNote)
+			if (got == 1) != tc.said || got > 1 {
+				t.Errorf("the sentence was printed %d times; stderr: %s", got, b.stderr)
+			}
+			if tc.said && !strings.Contains(b.stderr.String(), "a peer's place is reached through a session of its own") {
+				t.Errorf("stderr: %s", b.stderr)
+			}
+			b.session.Close()
 		})
 	}
 }

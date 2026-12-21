@@ -225,7 +225,7 @@ func NewServer(o ServeOptions, env toolset.Env, sets ...toolset.Builder) (*Serve
 	}
 	_, starter := env.Workspace.(workspace.Starter)
 	s.starts = o.Processes && starter
-	x, _, err := s.build(s.ceiling, false)
+	x, _, err := s.build(s.ceiling, false, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +262,7 @@ func readLimit(ceiling, asked int64, ok bool) int64 {
 // says them. tasks says the session takes MCP Tasks, which decides what
 // the tools say of their task's end and output (toolset.Env's Served and
 // NoTasks).
-func (s *Server) build(maxRead int64, tasks bool) (*bind.Local, handshake.Offering, error) {
+func (s *Server) build(maxRead int64, tasks bool, asked []string) (*bind.Local, handshake.Offering, error) {
 	env := s.env
 	env.MaxReadBytes = maxRead
 	env.Served = true
@@ -271,6 +271,9 @@ func (s *Server) build(maxRead int64, tasks bool) (*bind.Local, handshake.Offeri
 	if err != nil {
 		return nil, handshake.Offering{}, err
 	}
+	// A harness set is served, listed and offered only to a session that asked for it by
+	// ID: what Sets, Records and Inner give from here on leaves the others out.
+	x.Ask(asked...)
 	o := handshake.Offering{
 		Version: handshake.Version, Descriptor: s.desc, Project: s.o.Project,
 		Sets: append([]handshake.SetID{}, x.Sets()...), Tools: []handshake.Tool{},
@@ -568,6 +571,27 @@ type builder struct {
 	err   error
 	done  bool
 	setOf map[string]handshake.SetID // each tool's set, by the tool's name, for the listing's _meta
+	x     *bind.Local                // the session's tools, for the gate
+}
+
+// gate refuses a tools/call whose tool is of a harness set the session did not ask
+// for, in the words of bind.ErrHidden, which name no set. The key is the tool as its
+// set built it (bind.Local.Hidden), never a bare name taken from the request, so a
+// tool of another set with that name, were there one, is not refused.
+func (b *builder) gate(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		if method == "tools/call" {
+			if p, ok := req.GetParams().(*sdk.CallToolParamsRaw); ok {
+				b.mu.Lock()
+				x := b.x
+				b.mu.Unlock()
+				if x != nil && x.Hidden(p.Name) {
+					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: bind.ErrHidden.Error()}
+				}
+			}
+		}
+		return next(ctx, method, req)
+	}
 }
 
 func (b *builder) middleware(next sdk.MethodHandler) sdk.MethodHandler {
@@ -674,7 +698,7 @@ func (b *builder) build(ss *sdk.ServerSession, req sdk.Request) (handshake.Offer
 	if err != nil {
 		return handshake.Offering{}, err
 	}
-	x, o, err := s.build(readLimit(s.ceiling, asked, ok), takesTasks(clientCapabilities(ss, req)))
+	x, o, err := s.build(readLimit(s.ceiling, asked.MaxReadBytes, ok), takesTasks(clientCapabilities(ss, req)), asked.Sets)
 	if err != nil {
 		return handshake.Offering{}, err
 	}
@@ -683,6 +707,7 @@ func (b *builder) build(ss *sdk.ServerSession, req sdk.Request) (handshake.Offer
 		return handshake.Offering{}, err
 	}
 	b.setOf = setOfTools(x)
+	b.x = x
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -694,6 +719,10 @@ func (b *builder) build(ss *sdk.ServerSession, req sdk.Request) (handshake.Offer
 	// Added after the tools, so it wraps the middleware they bring, which
 	// sets each listed tool's _meta afresh.
 	b.srv.AddReceivingMiddleware(b.listing)
+	// The gate wraps everything: a call to a tool of a harness set the session did not ask
+	// for is refused before any tool is reached. Such a tool was never added to the server,
+	// so the listing cannot show it.
+	b.srv.AddReceivingMiddleware(b.gate)
 	s.mu.Unlock()
 	go func() {
 		ss.Wait()
@@ -758,16 +787,16 @@ func takesTasks(caps *sdk.ClientCapabilities) bool {
 	return ok
 }
 
-// askedOf is the read limit caps ask for under handshake.Key; ok is
+// askedOf is what caps ask for under handshake.Key (the read limit, the harness sets); ok is
 // false when they say nothing under it, as an older client's do. A
 // value that is not the ask is refused.
-func askedOf(caps *sdk.ClientCapabilities) (asked int64, ok bool, err error) {
+func askedOf(caps *sdk.ClientCapabilities) (asked handshake.Asked, ok bool, err error) {
 	if caps == nil {
-		return 0, false, nil
+		return handshake.Asked{}, false, nil
 	}
 	a, ok, err := handshake.AskedFrom(caps.Experimental)
 	if err != nil {
-		return 0, false, fmt.Errorf("the client's capability is refused, %w", err)
+		return handshake.Asked{}, false, fmt.Errorf("the client's capability is refused, %w", err)
 	}
-	return a.MaxReadBytes, ok, nil
+	return a, ok, nil
 }

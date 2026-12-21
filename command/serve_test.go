@@ -73,7 +73,7 @@ func startServerWith(t *testing.T, o Options, args ...string) *serving {
 			t.Error("the server did not end")
 		}
 	})
-	r, err := connect.Connect(ctx, &sdk.IOTransport{Reader: clientIn, Writer: clientOut}, connect.ConnectOptions{Name: "test", Version: "1"})
+	r, err := connect.Connect(ctx, &sdk.IOTransport{Reader: clientIn, Writer: clientOut}, connect.ConnectOptions{Name: "test", Version: "1", Sets: askHarness})
 	if err != nil {
 		t.Fatal(err)
 	}

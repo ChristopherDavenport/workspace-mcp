@@ -24,7 +24,7 @@ agentworkspace's place maker makes over a directory. The server offers:
   the servers inside the place, and the config is the consent.
 - **A peer's place** (set `workspace-mcp/peer`, with `derive` and `drop` in the
   place set): a parent's session derives a place for a peer, whose own session
-  opens it with a redeem secret; its work reaches the parent only through `bring`.
+  opens it with a place token (the harness's, of which the box holds only the hash); its work reaches the parent only through `bring`.
   See the README's "A peer's place".
 - **Context**: the place statement as the resource `workspace:///place`,
   and the process methods and files resource of the place, relayed. A skill

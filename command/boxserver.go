@@ -45,7 +45,7 @@ type BoxServerOptions struct {
 type BoxServer struct {
 	// Server serves sessions: Connect gives each client a session of its own, and every
 	// session of one BoxServer is held by this process, which is what a peer's derived
-	// place needs (its redeem secret opens it at the server that made it).
+	// place needs (its place token opens it at the server that made it).
 	Server *box.Server
 	// Units are the box's units, nil when it has none.
 	Units *unit.Set
@@ -76,6 +76,9 @@ func (o Options) NewBoxServer(ctx context.Context, b BoxServerOptions) (*BoxServ
 		return fail(fmt.Errorf("--config %s: %w", b.Config, err), true)
 	}
 	bs.cfg = cfg
+	if cfg.namesGoneMember() && b.Stderr != nil {
+		fmt.Fprintf(b.Stderr, "%s: %s\n", o.name()+" box", goneMemberNote)
+	}
 	self := b.Self
 	if self == "" {
 		if self, err = os.Executable(); err != nil {

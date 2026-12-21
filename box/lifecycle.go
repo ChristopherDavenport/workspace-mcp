@@ -19,15 +19,27 @@ import (
 )
 
 // The sets' identities. PlaceSetID and PlaceSetVersion identify the lifecycle
-// set: make, return, abandon, status, discards and sweep. A harness that calls
+// set: make, return, abandon, status, discards and drop. A harness that calls
 // them itself (at a session's start and end) hides this set from its model.
 // FetchSetID and FetchSetVersion identify the fetch set: fetch, for an agent
 // whose place has no network.
+//
+// PeerPlaceSetID and SweepSetID are sets for the harness (handshake.SetID.Harness):
+// the server serves, lists and offers them only to a session that asked for them by ID
+// (handshake.Asked.Sets; connect.ConnectOptions.Sets). PeerPlaceSetID holds derive and
+// reissue, which a model must never call: it would have to invent the token and would then
+// know it. SweepSetID holds sweep, which acts beyond the session. A mark is per set, so
+// each is a set of its own: the offering carries per-tool attributes (read-only, facts), but
+// what the gate keys on is the tool's set, which is the unit a client asks for.
 const (
-	PlaceSetID      = "workspace-mcp/place"
-	PlaceSetVersion = "2"
-	FetchSetID      = "workspace-mcp/fetch"
-	FetchSetVersion = "1"
+	PlaceSetID          = "workspace-mcp/place"
+	PlaceSetVersion     = "3"
+	FetchSetID          = "workspace-mcp/fetch"
+	FetchSetVersion     = "1"
+	PeerPlaceSetID      = "workspace-mcp/peer-place"
+	PeerPlaceSetVersion = "1"
+	SweepSetID          = "workspace-mcp/place-sweep"
+	SweepSetVersion     = "1"
 )
 
 // The lifecycle set's tools' names, which a client calls them by. None takes
@@ -45,7 +57,6 @@ const (
 type makeArgs struct {
 	Mode       workspace.MakeMode `json:"mode,omitempty" desc:"clone (the default): the place holds clones of the repositories, isolated from them. rw: the person's own repositories, written in place; the place is not isolated, and the server must allow it"`
 	Persistent bool               `json:"persistent,omitempty" desc:"Keep the place across sessions: a later make over the same location finds it again. The server must allow it"`
-	Secret     string             `json:"secret,omitempty" desc:"The redeem secret of a derived place, from derive: this session opens that place instead of making one. It takes no mode or persistence, and is the harness's alone"`
 	Stamp      string             `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
@@ -69,10 +80,33 @@ func (s *session) lifecycle() toolset.Builder {
 			Version: PlaceSetVersion,
 			Tools: []agenttool.Tool{
 				s.makeTool(), s.returnTool(), s.abandonTool(),
-				s.statusTool(), s.discardsTool(), s.sweepTool(),
-				s.deriveTool(), s.dropTool(),
+				s.statusTool(), s.discardsTool(), s.dropTool(),
 			},
 			ReadOnly: []string{toolStatus, toolDiscards},
+		}, nil
+	}
+}
+
+// peerPlaceSet is the session's peer-place set, for the harness: derive and reissue.
+func (s *session) peerPlaceSet() toolset.Builder {
+	return func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{
+			ID:      PeerPlaceSetID,
+			Version: PeerPlaceSetVersion,
+			Tools:   []agenttool.Tool{s.deriveTool(), s.reissueTool()},
+			Harness: true,
+		}, nil
+	}
+}
+
+// sweepSet is the session's sweep set, for the harness: sweep.
+func (s *session) sweepSet() toolset.Builder {
+	return func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{
+			ID:      SweepSetID,
+			Version: SweepSetVersion,
+			Tools:   []agenttool.Tool{s.sweepTool()},
+			Harness: true,
 		}, nil
 	}
 }
@@ -89,11 +123,6 @@ func (s *session) makeTool() agenttool.Tool {
 // makeFacts claims the location the server makes over, and the mode and
 // persistence the call asks for beyond the default.
 func (s *session) makeFacts(a makeArgs) agenttool.Facts {
-	if a.Secret != "" {
-		// What the secret opens is the server's to say; the claim names that a derived
-		// place is opened, never the secret.
-		return agenttool.Facts{Calls: []agenttool.FactCall{subject("peer:open")}}
-	}
 	calls := []agenttool.FactCall{subject("location:" + s.srv.o.Request.Location)}
 	if a.Mode == workspace.ModeRW {
 		calls = append(calls, subject("mode:rw"))

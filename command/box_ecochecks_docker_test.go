@@ -98,7 +98,7 @@ func TestDockerBoxEcosystemChecks(t *testing.T) {
 	if _, err := bs.Server.Connect(ctx, st); err != nil {
 		t.Fatal(err)
 	}
-	r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "test", Version: "1"})
+	r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "test", Version: "1", Sets: askHarness})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -292,7 +292,7 @@ func client(t *testing.T, srv *Server) *connect.Remote {
 	if _, err := srv.Connect(context.Background(), st); err != nil {
 		t.Fatal(err)
 	}
-	r, err := connect.Connect(context.Background(), ct, connect.ConnectOptions{Name: "client", Version: "test"})
+	r, err := connect.Connect(context.Background(), ct, connect.ConnectOptions{Name: "client", Version: "test", Sets: askHarness})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +670,7 @@ func TestAMakeAtANonDefaultReadLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inner, err := connect.Connect(bounded(t), tr, connect.ConnectOptions{Name: "box", Version: "test", MaxReadBytes: limit})
+	inner, err := connect.Connect(bounded(t), tr, connect.ConnectOptions{Name: "box", Version: "test", MaxReadBytes: limit, Sets: askHarness})
 	if err != nil {
 		t.Fatal(err)
 	}

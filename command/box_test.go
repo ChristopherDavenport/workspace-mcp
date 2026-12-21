@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
@@ -615,47 +614,29 @@ func TestBoxConfigEcosystemChecks(t *testing.T) {
 	}
 }
 
-func TestBoxConfigPlaceArgument(t *testing.T) {
-	cfg, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","place_argument":true}`))
-	if err != nil || !cfg.PlaceArgument {
-		t.Fatalf("%+v, %v", cfg, err)
-	}
-	if o := (Options{}).boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); !o.PlaceArgument {
-		t.Error("the option did not reach the box")
-	}
-	// Off by default.
-	plain, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i"}`))
-	if err != nil || plain.PlaceArgument {
-		t.Fatalf("%+v, %v", plain, err)
-	}
-	if o := (Options{}).boxOptions(plain, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); o.PlaceArgument {
-		t.Error("the option is on by default")
-	}
-	for _, bad := range []string{`"yes"`, `1`, `null1`} {
-		if _, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","place_argument":`+bad+`}`)); err == nil {
-			t.Errorf("place_argument %s was accepted", bad)
-		}
-	}
-}
-
-func TestPlaceIdleSecondsIsAboveZeroWhenGiven(t *testing.T) {
+// place_argument and place_idle_seconds are gone: still accepted, whatever their value, and
+// doing nothing; a member that never existed is still refused.
+func TestBoxConfigGoneMembersAreAcceptedAndUnknownOnesAreNot(t *testing.T) {
 	for _, tc := range []struct {
 		body string
 		ok   bool
-		want time.Duration
+		gone bool
 	}{
-		{`{"image":"i"}`, true, 0},
-		{`{"image":"i","place_idle_seconds":90}`, true, 90 * time.Second},
-		{`{"image":"i","place_idle_seconds":0}`, false, 0},
-		{`{"image":"i","place_idle_seconds":-5}`, false, 0},
+		{`{"image":"i"}`, true, false},
+		{`{"image":"i","place_argument":true}`, true, true},
+		{`{"image":"i","place_argument":"yes"}`, true, true},
+		{`{"image":"i","place_idle_seconds":0}`, true, true},
+		{`{"image":"i","place_idle_seconds":90,"place_argument":false}`, true, true},
+		{`{"image":"i","place_argumentt":true}`, false, false},
+		{`{"image":"i","embedded_idle":5}`, false, false},
 	} {
 		cfg, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", tc.body))
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: %v", tc.body, err)
 			continue
 		}
-		if tc.ok && placeIdle(cfg.PlaceIdleSeconds) != tc.want {
-			t.Errorf("%s: %v", tc.body, placeIdle(cfg.PlaceIdleSeconds))
+		if tc.ok && cfg.namesGoneMember() != tc.gone {
+			t.Errorf("%s: names a gone member = %v", tc.body, cfg.namesGoneMember())
 		}
 	}
 }

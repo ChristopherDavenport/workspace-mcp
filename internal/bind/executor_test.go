@@ -3,6 +3,8 @@ package bind
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -100,5 +102,47 @@ func TestASetsOwnCloseRunsOnceWhenTheExecutorCloses(t *testing.T) {
 	})
 	if err == nil || !closed {
 		t.Errorf("a refused set: %v, closed %v", err, closed)
+	}
+}
+
+// A harness set is built and closed like any, but an executor serves it only for the sets
+// asked for: its tools leave Sets, Records, Inner and Tools, and a call, claim or task of
+// one is refused with ErrHidden. The set carries its mark into the offering's SetID.
+func TestAHarnessSetIsHiddenUntilAsked(t *testing.T) {
+	mk := func(id string, harness bool, name string) toolset.Builder {
+		return func(toolset.Env) (toolset.Set, error) {
+			tl := agenttool.NewFunc(name, "d", json.RawMessage(`{"type":"object"}`),
+				func(context.Context, agenttool.Call) (agenttool.Result, error) { return agenttool.Text("ok"), nil })
+			return toolset.Set{ID: id, Version: "1", Harness: harness, Tools: []agenttool.Tool{tl}}, nil
+		}
+	}
+	x, err := Build(toolset.Env{}, mk("a/open", false, "open"), mk("a/closed", true, "closed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.Close()
+	names := func() []string {
+		var out []string
+		for _, r := range x.Records() {
+			out = append(out, r.Name())
+		}
+		return out
+	}
+	if got := names(); !slices.Equal(got, []string{"open"}) || len(x.Sets()) != 1 || len(x.Inner()) != 1 || x.Serves("a/closed") || !x.Hidden("closed") || x.Hidden("open") {
+		t.Errorf("before an ask: %v %v", got, x.Sets())
+	}
+	if _, err := x.Call(context.Background(), Call{Tool: "closed", Call: agenttool.Call{ID: "1", Args: json.RawMessage(`{}`)}}); !errors.Is(err, ErrHidden) {
+		t.Errorf("a call of a hidden tool: %v", err)
+	}
+	if _, err := x.Facts(context.Background(), Call{Tool: "closed"}); !errors.Is(err, ErrHidden) {
+		t.Errorf("a claim of a hidden tool: %v", err)
+	}
+	x.Ask("a/closed")
+	got := x.Sets()
+	if n := names(); !slices.Equal(n, []string{"open", "closed"}) || len(got) != 2 || !got[1].Harness || !x.Serves("a/closed") || len(x.Inner()) != 2 {
+		t.Errorf("after an ask: %v %v", n, got)
+	}
+	if _, err := x.Call(context.Background(), Call{Tool: "closed", Call: agenttool.Call{ID: "1", Args: json.RawMessage(`{}`)}}); err != nil {
+		t.Errorf("a call after the ask: %v", err)
 	}
 }

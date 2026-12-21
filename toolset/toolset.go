@@ -66,6 +66,10 @@ type Set struct {
 	Tools []agenttool.Tool
 	// ReadOnly are the names of the set's tools that only look.
 	ReadOnly []string
+	// Harness says the set is the harness's: a server serves it to a session
+	// only when the session asked for it by ID (handshake.Asked.Sets), and
+	// an offering a session is given names it only then.
+	Harness bool
 	// Close, when set, is called once when the executor that built the set closes,
 	// after its tools are closed, and when a set is refused. It is for what the set
 	// owns alone. A builder that serves each session of a server (offer builds the

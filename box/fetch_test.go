@@ -105,7 +105,8 @@ func TestFetchAfterReturnFails(t *testing.T) {
 }
 
 func TestTheListingHasThePlaceThenFetchThenTheRelayedSets(t *testing.T) {
-	r := client(t, newBox(t, testOptions(newFakeMaker(t))))
+	// A client that asks for no harness set is offered the place, fetch and the relayed sets.
+	r := clientAsking(t, newBox(t, testOptions(newFakeMaker(t))))
 	want := []handshake.SetID{
 		{ID: PlaceSetID, Version: PlaceSetVersion},
 		{ID: FetchSetID, Version: FetchSetVersion},

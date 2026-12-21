@@ -26,8 +26,13 @@ const (
 	makerSweep    = "sweep"
 	makerRecordNS = "workspace-mcp.maker"
 	makerSetID    = "workspace-mcp/maker"
-	makerVersion  = "1"
+	makerVersion  = "2"
 )
+
+// MakerSetID is the ID of the maker offering's set, a harness set: an executor serves
+// its tools (everything but fetch) only to a session that asked for it by ID, as
+// ConnectOptions.Sets or InProcessAsking do. A client of Maker asks for it.
+const MakerSetID = makerSetID
 
 // setter is an executor that reports the sets it offers (Local and Remote
 // do). An executor without it is not checked.
@@ -50,7 +55,7 @@ func checkMakerSet(x Executor) error {
 			return nil
 		}
 	}
-	return errors.New("connect: the executor offers no maker set")
+	return errors.New("connect: the executor offers no maker set (it is a harness set: ask for it by its ID, " + makerSetID + ")")
 }
 
 // makerFailure is the record an error from the maker offering carries
@@ -71,6 +76,10 @@ type makerFailure struct {
 //
 // The harness's calls are its own, so a call made here runs inline, not as
 // a task: an executor that answers one as a task is an error.
+//
+// The maker set is the harness's: the executor serves it only to a session that asked
+// for it by ID (MakerSetID), in ConnectOptions.Sets or InProcessAsking. fetch, the one tool
+// a model is offered, is in a set of its own that needs no ask.
 //
 // Before a call, an executor that reports its sets (Sets, as Local and
 // Remote do) must offer the maker set at the version this client knows, 1:

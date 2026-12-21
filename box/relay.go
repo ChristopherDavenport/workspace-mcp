@@ -11,6 +11,7 @@ import (
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
@@ -26,6 +27,22 @@ var errNoPlace = errors.New("no place: call make first")
 type relay struct {
 	sets  []handshake.SetID // the sets, in order, whether or not each has a tool
 	tools []bind.Tool       // the tools, in the sets' order
+	// refused are the names of the place program's tools that are the box's own tool names
+	// (ownTools): they are not relayed, whatever session is served and whichever harness
+	// sets it asked for, and the statement says so. They stay in sets and tools, which are
+	// what the place's program serves and sameListing compares.
+	refused []string
+}
+
+// ownTools are the names of every tool the box serves itself, harness sets included and
+// whether or not a session is served the set or a configuration has it at all: a relayed
+// tool of one of these names is refused at relay, so that it can neither shadow nor be taken
+// for a tool of the box's.
+var ownTools = []string{
+	toolMake, toolReturn, toolAbandon, toolStatus, toolDiscards, toolDrop, toolSweep,
+	toolDerive, toolReissue, toolBring, toolDerived, toolFetch,
+	check.ToolCheck, check.ToolCheckStatus, check.ToolCheckOutput,
+	toolServices, toolServiceLogs, toolServiceRestart,
 }
 
 // newRelay builds builders over a throwaway workspace in a temporary
@@ -50,7 +67,15 @@ func newRelay(builders []toolset.Builder, maxRead int64) (*relay, error) {
 		return nil, err
 	}
 	defer x.Close()
-	return &relay{sets: x.Sets(), tools: x.Records()}, nil
+	// No harness set of the place's program is asked for, so none is relayed: the box serves
+	// only its own harness sets, and what the program calls one never reaches a session.
+	r := &relay{sets: x.Sets(), tools: x.Records()}
+	for _, t := range r.tools {
+		if slices.Contains(ownTools, t.Name()) {
+			r.refused = append(r.refused, t.Name())
+		}
+	}
+	return r, nil
 }
 
 // lazy is the executor of a session's relayed tools. Its tools are the
@@ -70,9 +95,6 @@ type lazy struct {
 	// unavailable says a tool cannot be served from the place (its program does not
 	// serve it), at claim time as at call time: an error, or nil.
 	unavailable func(tool string) error
-	// router is the parent session whose calls may name a derived place (place_argument);
-	// nil when the option is off and in an embedded session.
-	router *session
 }
 
 var (
@@ -82,19 +104,7 @@ var (
 )
 
 // lazy is a new executor over the relay's tools.
-func (r *relay) lazy() *lazy { return r.lazyWith(false) }
-
-// lazyWith is a new executor over the relay's tools; with placeArg each tool's schema, in
-// a copy, also takes the optional place argument. The relay's own records stay as they were.
-func (r *relay) lazyWith(placeArg bool) *lazy {
-	l := &lazy{tools: slices.Clone(r.tools)}
-	if placeArg {
-		for i := range l.tools {
-			l.tools[i] = withPlaceProperty(l.tools[i])
-		}
-	}
-	return l
-}
+func (r *relay) lazy() *lazy { return &lazy{tools: slices.Clone(r.tools)} }
 
 // attach gives l the place's executor. A second attach is an error, even
 // after detach: a session makes one place.
@@ -136,22 +146,6 @@ func (l *lazy) Tools(context.Context) ([]bind.Tool, error) {
 
 // Facts is the place's claim for the call, or errNoPlace.
 func (l *lazy) Facts(ctx context.Context, c bind.Call) (agenttool.Facts, error) {
-	if tl, h, c2, routed, done, err := l.route(ctx, c); routed {
-		defer done()
-		if err != nil {
-			return agenttool.Facts{}, err
-		}
-		f, err := tl.Facts(ctx, c2)
-		if err != nil {
-			return f, l.router.cleanErr(err)
-		}
-		f = withPlaceSubject(f, h, c2.Args)
-		if f.Rewrite != nil {
-			// The rewritten arguments are what the call is made with: they name the place.
-			f.Rewrite = withPlaceKey(f.Rewrite, h)
-		}
-		return f, nil
-	}
 	if l.unavailable != nil {
 		if err := l.unavailable(c.Tool); err != nil {
 			return agenttool.Facts{}, err
@@ -166,13 +160,6 @@ func (l *lazy) Facts(ctx context.Context, c bind.Call) (agenttool.Facts, error) 
 
 // Replay is the place's replay claim for the call, or ReplayUnknown.
 func (l *lazy) Replay(ctx context.Context, c bind.Call) agenttool.Replay {
-	if tl, _, c2, routed, done, err := l.route(ctx, c); routed {
-		defer done()
-		if err != nil {
-			return agenttool.ReplayUnknown
-		}
-		return tl.Replay(ctx, c2)
-	}
 	x, err := l.place()
 	if err != nil {
 		return agenttool.ReplayUnknown
@@ -182,15 +169,6 @@ func (l *lazy) Replay(ctx context.Context, c bind.Call) agenttool.Replay {
 
 // Call runs the call in the place, or fails with errNoPlace.
 func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) {
-	if tl, _, c2, routed, done, err := l.route(ctx, c); routed {
-		defer done()
-		if err != nil {
-			return failed(err, nil)
-		}
-		// The routed session's guard and place, not this one's; what it says of the child's
-		// place id is said with the parent's handle.
-		return l.router.cleanEnd(tl.Call(ctx, c2))
-	}
 	// A refusal is told before the lack of a place: a session whose place is over has
 	// none, and says why.
 	if l.guard != nil {
@@ -209,14 +187,6 @@ func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) 
 // place is a Batcher, and one by one otherwise. Without a place, the
 // request's error blocks every call.
 func (l *lazy) BatchFacts(ctx context.Context, calls []bind.Call) ([]agenttool.Facts, []error, error) {
-	if l.router != nil && slices.ContainsFunc(calls, mentionsPlace) {
-		// One by one: a routed call's claim is its place's, and the others' are this one's.
-		facts, errs := make([]agenttool.Facts, len(calls)), make([]error, len(calls))
-		for i, c := range calls {
-			facts[i], errs[i] = l.Facts(ctx, c)
-		}
-		return facts, errs, nil
-	}
 	x, err := l.place()
 	if err != nil {
 		return nil, nil, err
@@ -234,9 +204,6 @@ func (l *lazy) BatchFacts(ctx context.Context, calls []bind.Call) ([]agenttool.F
 // ResumeTask finds the tool's task again in the place. Without a place, or
 // with a place that does not find tasks again, the task is lost.
 func (l *lazy) ResumeTask(ctx context.Context, tool string, started agenttool.Background) (agenttool.Task, error) {
-	if l.router != nil {
-		return l.resumeAcross(ctx, tool, started)
-	}
 	return l.resumeHere(ctx, tool, started)
 }
 
@@ -290,11 +257,16 @@ func (r *relay) builders(l *lazy) []toolset.Builder {
 			if err != nil {
 				return toolset.Set{}, err
 			}
+			// A tool named as one of the box's own is not relayed.
+			tools := slices.DeleteFunc(slices.Clone(byset[s.ID]), func(t agenttool.Tool) bool {
+				return slices.Contains(r.refused, t.Name())
+			})
 			return toolset.Set{
 				ID:       s.ID,
 				Version:  s.Version,
-				Tools:    slices.Clone(byset[s.ID]),
-				ReadOnly: slices.Clone(readOnly),
+				Tools:    tools,
+				ReadOnly: slices.DeleteFunc(slices.Clone(readOnly), func(n string) bool { return slices.Contains(r.refused, n) }),
+				Harness:  s.Harness,
 			}, nil
 		})
 	}

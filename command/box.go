@@ -31,7 +31,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/ChristopherDavenport/agentecosystem/checks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -177,14 +176,13 @@ type boxConfig struct {
 	// PeersMax is how many derived places a parent's session holds at once (offered,
 	// working or resting); zero is 4.
 	PeersMax int `json:"peers_max,omitempty"`
-	// PlaceArgument adds an optional "place" argument to every relayed tool of a parent's
-	// session, a handle from derive: for a host whose sub-agents share the parent's one
-	// connection. Experimental; false (the default) leaves every schema as it was.
-	PlaceArgument bool `json:"place_argument,omitempty"`
-	// PlaceIdleSeconds is how long a place a routed call opened may have no call, task or
-	// process before the box lets it go (its place rests; the next call opens it again).
-	// Absent is 300; when given it must be above zero.
-	PlaceIdleSeconds *int `json:"place_idle_seconds,omitempty"`
+	// GonePlaceArgument and GonePlaceIdleSeconds are the members place_argument and
+	// place_idle_seconds, which a box no longer has: a parent reaches a peer's place through a
+	// session of the peer's own. They are still accepted when parsing, whatever their value,
+	// do nothing, and the box says so once at start (goneMemberNote). To be removed, with the
+	// note, in the release after.
+	GonePlaceArgument    json.RawMessage `json:"place_argument,omitempty"`
+	GonePlaceIdleSeconds json.RawMessage `json:"place_idle_seconds,omitempty"`
 	// LanguageServers are the ecosystems whose language servers a session may
 	// start in its place, as language.Resolve takes them (names, or "all"); none
 	// offers no language tools. The file is the server's own, which the model
@@ -273,9 +271,6 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	}
 	if err := checkProjectFile(cfg.ProjectFile); err != nil {
 		return boxConfig{}, err
-	}
-	if cfg.PlaceIdleSeconds != nil && *cfg.PlaceIdleSeconds <= 0 {
-		return boxConfig{}, fmt.Errorf("place_idle_seconds %d is not above zero", *cfg.PlaceIdleSeconds)
 	}
 	if cfg.PeersMax < 0 {
 		return boxConfig{}, fmt.Errorf("peers_max %d is negative", cfg.PeersMax)
@@ -450,8 +445,6 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		MaxReadBytes:    maxRead,
 		Language:        box.Language{Servers: cfg.LanguageServers, Max: cfg.LanguageServersMax},
 		Peers:           box.Peers{Max: cfg.PeersMax},
-		PlaceArgument:   cfg.PlaceArgument,
-		EmbeddedIdle:    placeIdle(cfg.PlaceIdleSeconds),
 		EcosystemChecks: box.EcosystemChecks{Enabled: cfg.EcosystemChecks.enabled()},
 		StateDir:        cfg.StateDir,
 		PlaceExists:     placeDirExists(cfg.StateDir),
@@ -695,10 +688,11 @@ func placeDirExists(state string) func(string) bool {
 	}
 }
 
-// placeIdle is place_idle_seconds as a duration; zero (absent) is the box's default.
-func placeIdle(sec *int) time.Duration {
-	if sec == nil {
-		return 0
-	}
-	return time.Duration(*sec) * time.Second
+// goneMemberNote is the one sentence the box prints at start when its config names a member it
+// no longer has (place_argument, place_idle_seconds); empty when it names none.
+const goneMemberNote = "the box config members place_argument and place_idle_seconds are gone and do nothing: a peer's place is reached through a session of its own"
+
+// namesGoneMember says the config names place_argument or place_idle_seconds.
+func (c boxConfig) namesGoneMember() bool {
+	return c.GonePlaceArgument != nil || c.GonePlaceIdleSeconds != nil
 }

@@ -2,6 +2,7 @@ package box
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"sync"
 
@@ -11,20 +12,43 @@ import (
 )
 
 // errConnPlace is the refusal of make, drop and sweep on a connection that was
-// opened for a derived place (Conn.Redeem).
+// opened for a derived place (ConnectDerived, or the listener's place token).
 var errConnPlace = errors.New("this connection was opened for a place")
 
-// ErrSecret is Conn.Redeem's error for a secret that opens nothing: wrong, spent,
-// held by another connection, or expired. It says no more than that.
+// ErrSecret is ConnectDerived's error for a token that opens nothing: unknown, held
+// by another connection, gone or expired. It says no more than that.
 var ErrSecret = errors.New(secretOpens)
 
 // ConnectInfo says where this server listens, for a harness that opens a peer's
-// place: a URL (over TCP) or a socket path, and the file that holds the token. It
-// never holds the token.
+// place: a URL (over TCP) or a socket path. It holds no credential and no path to one.
 type ConnectInfo struct {
-	URL       string `json:"url,omitempty"`
-	Socket    string `json:"socket,omitempty"`
-	TokenFile string `json:"token_file,omitempty"`
+	URL    string `json:"url,omitempty"`
+	Socket string `json:"socket,omitempty"`
+}
+
+// ConnectDerived serves one session over t for the derived place whose verifier is
+// the SHA-256 of token (as derive was given it), opened before any tool call: the
+// session is for that place and refuses make, derive, drop and sweep. A token that
+// opens nothing (unknown, in use, gone) is ErrSecret. The token is a Go argument
+// only: no tool call carries it, and nothing here keeps it.
+func (s *Server) ConnectDerived(ctx context.Context, t sdk.Transport, token string) (*sdk.ServerSession, error) {
+	c, err := s.newConn()
+	if err != nil {
+		return nil, err
+	}
+	if err := c.redeem(ctx, sha256.Sum256([]byte(token))); err != nil {
+		c.Release()
+		return nil, err
+	}
+	ss, err := c.MCP().Connect(ctx, t, nil)
+	if err != nil {
+		c.Release()
+		return nil, err
+	}
+	if err := c.Attach(); err != nil {
+		return nil, err
+	}
+	return ss, nil
 }
 
 // SetConnect sets what derive tells of where the server listens; nil says nothing.
@@ -71,12 +95,11 @@ type Conn struct {
 
 // NewConn is a new session, with no place yet. It counts as a session until it is
 // attached and ends, or is released.
-func (s *Server) NewConn() (*Conn, error) { return s.newConn(false) }
+func (s *Server) NewConn() (*Conn, error) { return s.newConn() }
 
-// newConn is NewConn; child says a redeem secret is to open a derived place in it, so its tools
-// list without the place argument.
-func (s *Server) newConn(child bool) (*Conn, error) {
-	sess, srv, err := s.offeringFor(child)
+// newConn is NewConn; a place token may then open a derived place in it (redeem).
+func (s *Server) newConn() (*Conn, error) {
+	sess, srv, err := s.offering()
 	if err != nil {
 		return nil, err
 	}
@@ -102,16 +125,16 @@ func (c *Conn) MCP() *sdk.Server { return c.mcp }
 // Ended is closed once the session has ended and its place is settled.
 func (c *Conn) Ended() <-chan struct{} { return c.ended }
 
-// Redeem opens the derived place the secret names, as make with it does, before
-// any tool call: the session is then for that place, and refuses make, derive,
-// drop and sweep. A secret that opens nothing is ErrSecret. The secret is not
-// kept beyond what the open keeps, the hash.
-func (c *Conn) Redeem(ctx context.Context, secret string) error {
+// redeem opens the derived place whose verifier is sum, before any tool call: the
+// session is then for that place, and refuses make, derive, drop and sweep. A token
+// that opens nothing is ErrSecret. The token itself is never held here: the listener
+// and ConnectDerived hash it and pass the hash.
+func (c *Conn) redeem(ctx context.Context, sum [sha256.Size]byte) error {
 	if err := c.s.beginMake(); err != nil {
 		return err
 	}
 	defer c.s.ends.Done()
-	_, err := c.sess.openDerived(ctx, secret)
+	_, err := c.sess.openDerived(ctx, sum)
 	if err != nil {
 		if err.Error() == secretOpens {
 			return ErrSecret
@@ -157,7 +180,7 @@ func (c *Conn) Attach() error {
 	return nil
 }
 
-// Release ends a session that was never attached: its place, if Redeem opened one,
+// Release ends a session that was never attached: its place, if redeem opened one,
 // is settled as a session's end settles it.
 func (c *Conn) Release() { c.finish() }
 

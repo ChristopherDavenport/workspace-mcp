@@ -469,7 +469,7 @@ func TestTypedServiceFailuresOfADerive(t *testing.T) {
 				o.Services = Services{Read: goodReader(nil), Caps: workspace.ServiceCaps{AnyImage: true}}
 			})
 			parent := k.parent()
-			text, isErr := parent.do("derive", `{}`)
+			text, isErr := parent.do("derive", freshVerifier(t))
 			if !isErr || !strings.Contains(text, tc.want) || strings.Contains(text, "/home/chris") {
 				t.Errorf("derive = %q, %v; want %q", text, isErr, tc.want)
 			}

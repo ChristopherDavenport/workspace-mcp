@@ -69,6 +69,12 @@ type ConnectOptions struct {
 	// MaxReadBytes under handshake.Key: the profile and its
 	// tightenings. An executor that is not a box host ignores it.
 	Box json.RawMessage
+	// Sets are the IDs of the harness sets the session asks for, under
+	// handshake.Key on every connection (handshake.Asked.Sets): a set marked
+	// for the harness, such as the maker offering's, is served to a session
+	// only when it is named here. A set the executor does not offer is not
+	// an error here; Remote.Serves says what it served.
+	Sets []string
 	// RedialTimeout bounds one reconnection a Remote that Dial made
 	// makes: the Dialer's transport, the initialize and the listing. Zero
 	// is 30 seconds. A Dialer that may have much to do, as SSH's has when
@@ -242,7 +248,7 @@ func connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*conn, sha
 			// connection. The executor uses no other capability of a
 			// client's but the elicitation mcpclient adds.
 			Capabilities: &sdk.ClientCapabilities{Experimental: handshake.WithAsked(nil,
-				handshake.Asked{MaxReadBytes: o.MaxReadBytes, Box: o.Box})},
+				handshake.Asked{MaxReadBytes: o.MaxReadBytes, Box: o.Box, Sets: o.Sets})},
 		}),
 		// The executor says its tool list never changes; a call does
 		// not wait for a notification after it.
@@ -667,6 +673,12 @@ func (r *Remote) Server() (name, version string) {
 // Sets are the tool sets the executor serves, in its order, whether or
 // not each built any tool.
 func (r *Remote) Sets() []handshake.SetID { return slices.Clone(r.first.sets) }
+
+// Serves says the executor's offering names the set with the ID: a harness set only
+// when the session asked for it (ConnectOptions.Sets) and the executor offers it.
+func (r *Remote) Serves(id string) bool {
+	return slices.ContainsFunc(r.first.sets, func(s handshake.SetID) bool { return s.ID == id })
+}
 
 // setNames is each set as "id version", for a line that says what
 // changed.

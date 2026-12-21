@@ -96,8 +96,7 @@ func TestAPersistentParentsPeersSurviveANewProcess(t *testing.T) {
 			t.Fatalf("p1 after the new process: %+v", v)
 		}
 		// A wrong secret still opens nothing.
-		wrong := k.session()
-		if text, isErr := wrong.do("make", `{"secret":"nope"}`); !isErr || !strings.Contains(text, opensNothing) {
+		if text, isErr := k.tryOpen("nope"); !isErr || !strings.Contains(text, opensNothing) {
 			t.Errorf("a wrong secret: %q, %v", text, isErr)
 		}
 		again := k.open(d.Secret)
@@ -132,7 +131,7 @@ func TestAPersistentParentsPeersSurviveANewProcess(t *testing.T) {
 		}
 		b.must("bring", `{"handle":"p1"}`)
 		// The secret of a held place opens nothing.
-		if text, isErr := k.session().do("make", `{"secret":"`+d.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+		if text, isErr := k.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
 			t.Errorf("the secret of a held place: %q, %v", text, isErr)
 		}
 	})
@@ -154,7 +153,7 @@ func TestAPersistentParentsPeersSurviveANewProcess(t *testing.T) {
 		if v := k.views(b)["p1"]; v.State != "gone" || v.Reason != "no longer held" {
 			t.Errorf("p1: %+v", v)
 		}
-		if text, isErr := k.session().do("make", `{"secret":"`+d.Secret+`"}`); !isErr || !strings.Contains(text, opensNothing) {
+		if text, isErr := k.tryOpen(d.Secret); !isErr || !strings.Contains(text, opensNothing) {
 			t.Errorf("the secret of a lost place: %q, %v", text, isErr)
 		}
 	})
@@ -381,7 +380,7 @@ func TestAFoundPersistentParentsLaterChildrenInheritTheKeptProjectChecks(t *test
 	files := map[string]string{"go.mod": "module m\n", "workspace.md": projectMD}
 	pk := &persistentKit{}
 	var op *Options
-	pl := newPlaceKitWith(t, true, files, func(o *Options) {
+	pl := newPlaceKitWith(t, files, func(o *Options) {
 		o.EcosystemChecks = EcosystemChecks{Enabled: []string{"go"}}
 		o.Allow.Persistent = true
 		o.StateDir = t.TempDir()

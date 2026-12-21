@@ -31,6 +31,13 @@ type Call = bind.Call
 // (bind.TaskResumer).
 type TaskResumer = bind.TaskResumer
 
+// InProcessAsking is InProcess for a session that asks for the harness sets with the
+// IDs asked, as a Remote's ConnectOptions.Sets does: the others are not served
+// (bind.InProcessAsking).
+func InProcessAsking(asked []string, env toolset.Env, sets ...toolset.Builder) (Executor, error) {
+	return bind.InProcessAsking(asked, env, sets...)
+}
+
 // InProcess is the executor of the tools of sets, built over env, with the
 // tools called in this process and no wire (bind.InProcess).
 func InProcess(env toolset.Env, sets ...toolset.Builder) (Executor, error) {

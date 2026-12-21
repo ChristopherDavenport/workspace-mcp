@@ -90,7 +90,7 @@ func TestDockerBoxPeerCheck(t *testing.T) {
 		if _, err := bs.Server.Connect(ctx, st); err != nil {
 			t.Fatal(err)
 		}
-		r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "test", Version: "1"})
+		r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "test", Version: "1", Sets: askHarness})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,12 +109,12 @@ func TestDockerBoxPeerCheck(t *testing.T) {
 	defer parent.Close()
 	call(parent, "make", map[string]any{})
 	var d box.DeriveResult
-	if err := json.Unmarshal([]byte(call(parent, "derive", map[string]any{})), &d); err != nil || d.Secret == "" {
+	token, verifier := dockerMintToken(t)
+	if err := json.Unmarshal([]byte(call(parent, "derive", map[string]any{"verifier": verifier})), &d); err != nil || d.Handle == "" {
 		t.Fatalf("derive: %+v, %v", d, err)
 	}
-	child := session()
+	child := derivedSession(t, ctx, bs, token)
 	defer child.Close()
-	call(child, "make", map[string]any{"secret": d.Secret})
 	var rep check.Report
 	if err := json.Unmarshal([]byte(call(child, "check", map[string]string{"name": "go-test"})), &rep); err != nil {
 		t.Fatal(err)

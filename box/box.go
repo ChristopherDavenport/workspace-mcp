@@ -126,22 +126,10 @@ type Options struct {
 	// one waits to be opened. Without those interfaces the peer tools are not offered
 	// and derive says so.
 	Peers Peers
-	// PlaceArgument adds an optional "place" argument to every relayed tool of a parent's
-	// session (read, write, edit, glob, grep, ls, bash, background and the language tools): a
-	// handle from derive, so that the call acts in that derived place instead. For a host
-	// whose sub-agents share the parent's one connection. It is focus, not isolation: any
-	// handle the session derived may be named. Experimental; off by default.
-	PlaceArgument bool
 	// Services are the services that run beside each place (machine 4): read at each make
 	// from the person's file, offered as the set workspace-mcp/service when the maker is a
 	// workspace.ServiceRunner. The zero value offers none.
 	Services Services
-	// EmbeddedIdle is how long an embedded session of the place argument (a derived place a
-	// routed call opened) may have no call, task or process before it is released: its place
-	// rests, so its secret can be redeemed, and the next routed call opens it again. Zero is
-	// five minutes. A routed call's claim opens the place, since the claim comes from the
-	// place's own program.
-	EmbeddedIdle time.Duration
 	// ReturnTimeout bounds the return of a session's place at the session's
 	// end. Zero is ten minutes.
 	ReturnTimeout time.Duration
@@ -190,23 +178,12 @@ type Server struct {
 	langProv   *language.Provider
 	kept       map[string]keptRecord // what was derived when each place was first made
 	lastEngine *check.Engine         // the check engine of the session that made last
-	// peerReg holds the redeem secrets and the derived places of every session.
+	// peerReg holds the verifiers of the place tokens and the derived places of every session.
 	peerReg *peerRegistry
 	// peersFileMu orders the writes of a persistent parent's record of its children.
 	peersFileMu sync.Mutex
 	// checks are the validated checks; nil when none is offered.
-	checks *checks
-	// whileOpening, set by a test, runs in an embedded open after the child is read and
-	// before it is opened, to change the child's state in that window.
-	whileOpening func(handle string)
-	// now is the clock of the embedded sessions' idle tracking; nil is time.Now. A test sets it.
-	now func() time.Time
-	// embedMu guards the parents whose sessions the sweeper looks at, and the sweeper's start.
-	embedMu      sync.Mutex
-	embedParents map[*session]struct{}
-	embedStop    chan struct{}
-	embedTick    time.Duration // the sweeper's interval; zero is a quarter of the bound
-
+	checks  *checks
 	mu      sync.Mutex
 	connect *ConnectInfo // where the server listens, told by derive; nil when it does not
 	closed  bool
@@ -293,34 +270,20 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 // offering is a new session and the offering that serves it: the lifecycle
 // tools, fetch, the relayed tools and the place statement, as the session's
 // place stands.
-func (s *Server) offering() (*session, *offer.Server, error) { return s.offeringFor(false) }
-
-// offeringFor is offering; child says the connection is one a redeem secret opens a derived
-// place for, which is known before its tools are listed, so that it gets the plain schemas, with
-// no place argument, as an embedded session does.
-func (s *Server) offeringFor(child bool) (*session, *offer.Server, error) {
-	placeArg := s.o.PlaceArgument && !child
-	sess, err := s.newSessionFor(placeArg)
+func (s *Server) offering() (*session, *offer.Server, error) {
+	sess, err := s.newSession()
 	if err != nil {
 		return nil, nil, err
 	}
-	// With the place argument on, the box's own tools that can act in a derived place take it
-	// (check, check_status, check_output, return), and the service tools say they cannot.
-	routeOn := func(b toolset.Builder, kind routeKind, only ...string) toolset.Builder {
-		if !placeArg {
-			return b
-		}
-		return sess.routeSet(b, kind, only...)
-	}
-	first := []toolset.Builder{routeOn(sess.lifecycle(), kindReturn, toolReturn), sess.fetchSet()}
+	first := []toolset.Builder{sess.lifecycle(), sess.peerPlaceSet(), sess.sweepSet(), sess.fetchSet()}
 	if s.checks != nil {
-		first = append(first, routeOn(sess.checkSet(), kindEngine))
+		first = append(first, sess.checkSet())
 	}
 	if _, ok := newPeerMaker(s.o.Maker); ok {
 		first = append(first, sess.peerSet())
 	}
 	if _, ok := s.serviceRunner(); ok {
-		first = append(first, routeOn(sess.serviceSet(), kindService))
+		first = append(first, sess.serviceSet())
 	}
 	sets := append(first, s.rel.builders(sess.l)...)
 	o := offer.ServeOptions{
@@ -384,12 +347,6 @@ func (s *Server) serve(ss *sdk.ServerSession, sess *session, srv *offer.Server) 
 // returns the errors of those settlements, and so names each place left. A
 // client need not be closed first.
 func (s *Server) Close() error {
-	s.embedMu.Lock()
-	if s.embedStop != nil {
-		close(s.embedStop)
-		s.embedStop = nil
-	}
-	s.embedMu.Unlock()
 	s.mu.Lock()
 	s.closed = true
 	open := make([]*sdk.ServerSession, 0, len(s.served))
@@ -537,77 +494,4 @@ func dialCommand(_ context.Context, argv []string) (sdk.Transport, error) {
 		return nil, errors.New("box: no command line for the place's offering")
 	}
 	return &sdk.CommandTransport{Command: exec.Command(argv[0], argv[1:]...)}, nil
-}
-
-const defaultEmbeddedIdle = 5 * time.Minute
-
-// embeddedIdle is the bound of an embedded session's idle release.
-func (s *Server) embeddedIdle() time.Duration {
-	if s.o.EmbeddedIdle > 0 {
-		return s.o.EmbeddedIdle
-	}
-	return defaultEmbeddedIdle
-}
-
-// clock is the time of the idle tracking.
-func (s *Server) clock() time.Time {
-	if s.now != nil {
-		return s.now()
-	}
-	return time.Now()
-}
-
-// watchEmbedded puts a parent in the sweeper's list, and starts the one sweeper of the server
-// when there is none: it serves a stdio-only server as a listening one, and ends with Close.
-func (s *Server) watchEmbedded(p *session) {
-	s.embedMu.Lock()
-	defer s.embedMu.Unlock()
-	if s.embedParents == nil {
-		s.embedParents = map[*session]struct{}{}
-	}
-	s.embedParents[p] = struct{}{}
-	s.mu.Lock()
-	closed := s.closed
-	s.mu.Unlock()
-	if s.embedStop != nil || closed {
-		return
-	}
-	stop := make(chan struct{})
-	s.embedStop = stop
-	tick := s.embedTick
-	if tick <= 0 {
-		tick = max(s.embeddedIdle()/4, time.Second)
-	}
-	go func() {
-		t := time.NewTicker(tick)
-		defer t.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-t.C:
-				s.sweepEmbedded()
-			}
-		}
-	}()
-}
-
-// unwatchEmbedded takes a parent out of the sweeper's list.
-func (s *Server) unwatchEmbedded(p *session) {
-	s.embedMu.Lock()
-	delete(s.embedParents, p)
-	s.embedMu.Unlock()
-}
-
-// sweepEmbedded releases the idle embedded sessions of every parent.
-func (s *Server) sweepEmbedded() {
-	s.embedMu.Lock()
-	ps := make([]*session, 0, len(s.embedParents))
-	for p := range s.embedParents {
-		ps = append(ps, p)
-	}
-	s.embedMu.Unlock()
-	for _, p := range ps {
-		p.sweepEmbedded()
-	}
 }

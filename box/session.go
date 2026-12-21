@@ -74,13 +74,12 @@ type session struct {
 	adopted       int                     // the derived places this session adopted when it took its place over
 	renamed       []string                // the adopted handles that were renumbered
 	orphans       int                     // the derived places dropped when this session took its place over
+	keptRefused   bool                    // the record is of a version this server does not read: it is left as it is
 	keptKids      []keptKid               // children the record names that this process could not rebuild; never dropped
 	issued        map[string]string       // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
 	child         *child                  // the derived place this session opened, when it did
 	goneErr       error                   // why every tool is refused: the place is over (dropped, or its parent ended)
 	connPlace     bool                    // the connection was opened for a derived place (Conn.Redeem): make, drop and sweep are refused
-
-	table map[string]*embedded // the embedded sessions of the derived places this one was told to act in (place_argument), by handle; under mu
 
 	tasks atomic.Int64 // the tasks this session's own tools run (return, fetch, check, service_restart) that have not ended
 }
@@ -113,26 +112,14 @@ func (s *session) active() int {
 	if r != nil {
 		n += r.Active()
 	}
-	// The derived places this session acts in through the place argument count for
-	// it: a task running there keeps this session from idling.
-	for _, es := range s.embeddedSessions() {
-		n += es.active()
-	}
 	return n
 }
 
 // newSession is a session with no place.
-func (s *Server) newSession() (*session, error) { return s.newSessionFor(s.o.PlaceArgument) }
-
-// newSessionFor is a session with no place; placeArg says its relayed tools take the
-// place argument (a session that is embedded in a parent's never does).
-func (s *Server) newSessionFor(placeArg bool) (*session, error) {
-	l := s.rel.lazyWith(placeArg)
+func (s *Server) newSession() (*session, error) {
+	l := s.rel.lazy()
 	v := newView()
 	sess := &session{srv: s, l: l, v: v, pl: newPlace(l, v)}
-	if placeArg {
-		l.router = sess
-	}
 	if s.checks != nil {
 		var err error
 		if sess.engine, err = sess.newEngine(); err != nil {
@@ -159,12 +146,6 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 		return failed(err, nil)
 	}
 	defer s.srv.ends.Done()
-	if a.Secret != "" {
-		if a.Mode != "" || a.Persistent {
-			return failed(errors.New("a secret opens a derived place, which takes no mode or persistence"), nil)
-		}
-		return s.openDerived(ctx, a.Secret)
-	}
 	o := s.srv.o
 	mode := a.Mode
 	if mode == "" {
@@ -454,6 +435,9 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 	s.mu.Lock()
 	missing := s.languageMissing
 	s.mu.Unlock()
+	if refused := s.srv.rel.refused; len(refused) > 0 && s.child == nil {
+		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("the place's program serves tools named as the box's own (%s); they are not relayed", strings.Join(refused, ", "))})
+	}
 	if missing {
 		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: "language servers are configured but not offered: this place's program is older than the box and does not serve the language tools"})
 	} else if len(s.srv.o.Language.Servers) > 0 {
@@ -591,8 +575,6 @@ func (s *session) cleanEnd(res agenttool.Result, err error) (agenttool.Result, e
 // (see makePlace). The hold is released whatever the place's state, which is
 // safe: unhold only takes the hold this session holds.
 func (s *session) end() error {
-	// The embedded places rest first, as the end of a peer's own connection rests its place.
-	s.endEmbedded()
 	s.endMu.Lock()
 	defer s.endMu.Unlock()
 	s.mu.Lock()
@@ -674,7 +656,6 @@ func (s *session) endLeaving() error {
 	if s.child != nil || !persist {
 		return s.end()
 	}
-	s.endEmbedded()
 	s.endMu.Lock()
 	defer s.endMu.Unlock()
 	s.mu.Lock()
