@@ -178,7 +178,7 @@ type Server struct {
 	langProv   *language.Provider
 	kept       map[string]keptRecord // what was derived when each place was first made
 	lastEngine *check.Engine         // the check engine of the session that made last
-	// peerReg holds the redeem secrets and the derived places of every session.
+	// peerReg holds the verifiers of the place tokens and the derived places of every session.
 	peerReg *peerRegistry
 	// peersFileMu orders the writes of a persistent parent's record of its children.
 	peersFileMu sync.Mutex

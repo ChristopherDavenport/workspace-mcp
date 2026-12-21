@@ -144,6 +144,11 @@ func (h *connHandler) classify(got string, ok bool) (kind int, sum [sha256.Size]
 	if ok && got != "" && h.srv.knowsToken(sum) {
 		return kindChild, sum
 	}
+	// With no listener token every bearer that is not a child's is a parent's. That is
+	// acceptable only because --listen requires a token file over TCP and serves no token only
+	// on a unix socket, which listenUnix makes mode 0600 in a directory that is the
+	// person's own and that others cannot write (command/listen.go: checkOwnDir); the
+	// socket's mode is then the guard.
 	if h.token == "" {
 		return kindParent, sum
 	}
@@ -178,6 +183,20 @@ func (h *connHandler) delayed(w http.ResponseWriter, r *http.Request, code int, 
 }
 
 func (h *connHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// What a browser sends is refused first and at once, whatever the bearer: a page that
+	// cannot present one must not take a delayed slot from a client that can.
+	if !h.unix && !loopbackHost(r.Host) {
+		http.Error(w, "forbidden host", http.StatusForbidden)
+		return
+	}
+	if r.Header.Get("Origin") != "" {
+		http.Error(w, "cross-origin requests are refused", http.StatusForbidden)
+		return
+	}
+	if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "none" && s != "same-origin" {
+		http.Error(w, "cross-site requests are refused", http.StatusForbidden)
+		return
+	}
 	got, hasBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	kind, sum := h.classify(got, hasBearer)
 	var a *activity
@@ -191,18 +210,6 @@ func (h *connHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if a != nil && !bound {
 		http.Error(w, sessionBearer, http.StatusForbidden)
-		return
-	}
-	if !h.unix && !loopbackHost(r.Host) {
-		http.Error(w, "forbidden host", http.StatusForbidden)
-		return
-	}
-	if r.Header.Get("Origin") != "" {
-		http.Error(w, "cross-origin requests are refused", http.StatusForbidden)
-		return
-	}
-	if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "none" && s != "same-origin" {
-		http.Error(w, "cross-site requests are refused", http.StatusForbidden)
 		return
 	}
 	if r.Method != http.MethodPost || r.Header.Get(sessionHeader) != "" {

@@ -109,7 +109,7 @@ const (
 	peerHeld    = "held"
 	peerBrought = "brought"
 	peerGone    = "gone"
-	secretOpens = "this secret opens nothing"
+	secretOpens = "this token opens nothing"
 )
 
 // peerMaker is what a maker needs to keep a peer's places.
@@ -173,7 +173,7 @@ func (s *Server) knowsToken(sum [sha256.Size]byte) bool {
 	return c != nil && c.id != ""
 }
 
-// forget takes the child's secret out; the caller holds r.mu.
+// forget takes the child's verifier out; the caller holds r.mu.
 func (r *peerRegistry) forget(c *child) {
 	if c.hasSecret {
 		delete(r.secrets, c.hash)
@@ -653,7 +653,7 @@ func (s *session) childOf(handle string) (*child, error) {
 	return c, nil
 }
 
-// endChild records that the child is gone, forgets its secret and leaves its
+// endChild records that the child is gone, forgets its verifier and leaves its
 // handle among the ended ones, which are bounded.
 func (s *session) endChild(c *child, reason string) {
 	s.endChildMem(c, reason)
@@ -749,7 +749,7 @@ func (s *session) openDerived(ctx context.Context, sum [sha256.Size]byte) (agent
 	reg := s.srv.peerReg
 	reg.mu.Lock()
 	c := reg.secrets[sum]
-	// One session at a time per secret; only an offered or a resting place opens.
+	// One session at a time per token; only an offered or a resting place opens.
 	if c == nil || c.id == "" || c.holder != nil || (c.state != peerOffered && c.state != peerResting) {
 		reg.mu.Unlock()
 		unmake()
@@ -908,7 +908,7 @@ func (s *session) childFinished(name string, err error) {
 }
 
 // settleChild is the end of a child's session whose place is not returned: the place
-// rests, and the secret opens it again.
+// rests, and the token opens it again.
 func (s *session) settleChild(m workspace.Made) error {
 	c := s.child
 	if r := s.detach(); r != nil {
@@ -1014,10 +1014,10 @@ func short(oid string) string {
 
 // reclaimOrphans is what a session does with the derived places of a place it took over
 // (a persistent place found again). A child this server knows (its id is in the registry
-// and it is not gone: its secret is alive, or it is held or brought) is adopted: it moves
+// and it is not gone: its verifier is alive, or it is held or brought) is adopted: it moves
 // into this session's book with its handle, its id is added to what the session cleans, and
 // its session, if it works, goes on untouched. A child no registry entry knows was made by a
-// server that ended, its handle and secret died with it, and it would hold the maker's slots
+// server that ended, its handle and verifier died with it, and it would hold the maker's slots
 // for as long as the maker keeps it: it is dropped. The statement says how many of each.
 func (s *session) reclaimOrphans(ctx context.Context, m workspace.Made) {
 	pm, ok := newPeerMaker(s.srv.o.Maker)

@@ -280,9 +280,6 @@ func (s *session) start(ctx context.Context, m workspace.Made) (*connect.Remote,
 	}
 	r, err := connect.Connect(context.WithoutCancel(ctx), t, connect.ConnectOptions{
 		Name: o.Name, Version: o.Version, MaxReadBytes: o.MaxReadBytes,
-		// The place's program is asked for the harness sets the relay holds, so that
-		// what it serves is what sameListing compares.
-		Sets: harnessIDs(s.srv.rel.sets),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's offering: %w", err)

@@ -162,7 +162,7 @@ until it is switched to this one.
   `--listen`'s flags, the token file, the unix socket and the serving loop.
   There is no `place` argument: the one road into a derived place is a session of its own, opened with the place's token by its hash (`openDerived`); the box config members `place_argument` and `place_idle_seconds` are accepted and ignored for one release, with a note at start.
   The parent's session knows a child by its handle alone: every result of the parent's session
-  has the children's place ids taken out (`clean`), and no secret is in any result.
+  has the children's place ids taken out (`clean`), and no token is in any result.
   Services (`services.go`, machine 4): `Options.Services` has a `ServiceReader` (the host program reads the
   person's compose file; box imports no docker code) and the caps; a make reads and checks them, a make that
   had services reports its failures in fixed sentences (a reference to `OnError`), and the set

@@ -12,7 +12,7 @@ package box
 //
 // A crash between the maker's derive and the record write leaves a child the record does
 // not name. The next find drops it (reclaimOrphans): no work can be lost, since nobody ever
-// opened it and no secret for it was ever given out. A child the record names is never
+// opened it and no token for it was ever made. A child the record names is never
 // dropped, only kept (keepChild). A record whose place directory is gone is removed at
 // start and at each sweep (pruneKept, Options.PlaceExists).
 
@@ -250,7 +250,7 @@ func (r *Server) peerHas(id string) bool {
 
 // restoreChild rebuilds the registry entry of a child the record names and the maker
 // still holds, from the maker's state: resting (or working, which nobody holds now) is
-// redeemable with the old secret; held is bring-able; offered stays offered when nobody
+// openable with its token; held is bring-able; offered stays offered when nobody
 // opened it. A brought place is not rebuilt. It says whether it did.
 //
 // A child the maker reports as working was left by a process that crashed: nobody holds
@@ -360,7 +360,7 @@ func (s *session) restoreGone(e keptPeer, next int) {
 }
 
 // insertChild puts a rebuilt child in this session's book under its recorded handle, and
-// in the registry (with its secret when it has one). A handle taken, or not of the form
+// in the registry (with its verifier when it has one). A handle taken, or not of the form
 // p<n>, is refused.
 func (s *session) insertChild(c *child, next int) bool {
 	n, err := strconv.Atoi(strings.TrimPrefix(c.handle, "p"))

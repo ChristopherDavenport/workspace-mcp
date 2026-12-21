@@ -236,7 +236,7 @@ func (k *peerKit) noLeak(s *psession, secrets []string, ids bool) {
 	}
 }
 
-const opensNothing = "this secret opens nothing"
+const opensNothing = "this token opens nothing"
 
 // Every row of machine 2's table, from the parent's and the child's sides.
 func TestAPeersPlaceFromDeriveToBring(t *testing.T) {

@@ -13,7 +13,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -44,6 +46,42 @@ type canary struct {
 	t       *testing.T
 	mu      sync.Mutex
 	streams []canaryStream
+	called  map[string]int // the tools the scenario called, by name, as the server read the calls
+}
+
+// noteCall counts a tools/call of the named tool.
+func (c *canary) noteCall(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.called == nil {
+		c.called = map[string]int{}
+	}
+	c.called[name]++
+}
+
+// noteRequest reads the tool a JSON-RPC request body calls, if it is a tools/call (or a batch).
+func (c *canary) noteRequest(body []byte) {
+	var one struct {
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	read := func(m struct {
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}) {
+		if m.Method != "tools/call" {
+			return
+		}
+		var p struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(m.Params, &p) == nil && p.Name != "" {
+			c.noteCall(p.Name)
+		}
+	}
+	if json.Unmarshal(body, &one) == nil {
+		read(one)
+	}
 }
 
 type canaryStream struct {
@@ -153,6 +191,16 @@ type recConn struct {
 	name string
 }
 
+func (r recConn) Read(ctx context.Context) (jsonrpc.Message, error) {
+	msg, err := r.Connection.Read(ctx)
+	if err == nil && msg != nil {
+		if b, eerr := jsonrpc.EncodeMessage(msg); eerr == nil {
+			r.c.noteRequest(b)
+		}
+	}
+	return msg, err
+}
+
 func (r recConn) Write(ctx context.Context, msg jsonrpc.Message) error {
 	if b, err := jsonrpc.EncodeMessage(msg); err == nil {
 		r.c.record("message: "+r.name, b)
@@ -168,6 +216,11 @@ type recHandler struct {
 }
 
 func (h recHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && r.Body != nil {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.c.noteRequest(body)
+	}
 	rw := &recWriter{ResponseWriter: w, c: h.c, name: fmt.Sprintf("http: %s %s", r.Method, r.URL.Path)}
 	h.next.ServeHTTP(rw, r)
 	rw.head(http.StatusOK)
@@ -386,6 +439,32 @@ func (d *httpDoor) extras(parent *psession) {
 
 // --- the scenario ---
 
+// canarySvc is the peer-and-check maker with services: the three service tools are offered.
+type canarySvc struct{ *peerCheck }
+
+func (m canarySvc) Services(context.Context, string) ([]workspace.ServiceStatus, error) {
+	return []workspace.ServiceStatus{{Name: "db"}}, nil
+}
+
+func (m canarySvc) ServiceLogs(_ context.Context, _, name string, _ workspace.ServiceLogOptions) (workspace.ServiceLog, error) {
+	return workspace.ServiceLog{Text: "line of " + name + "\n"}, nil
+}
+
+func (m canarySvc) RestartService(_ context.Context, _, name string) (workspace.ServiceStatus, error) {
+	return workspace.ServiceStatus{Name: name}, nil
+}
+
+// withCanaryServices gives a kit's options a maker that runs services and a reader that names one.
+func withCanaryServices(o *Options) {
+	o.Maker = canarySvc{o.Maker.(*peerCheck)}
+	o.Services = Services{
+		Read: func(context.Context, workspace.MakeMode) ([]workspace.Service, []string, error) {
+			return []workspace.Service{{Name: "db", Image: "postgres:16"}}, nil, nil
+		},
+		Caps: workspace.ServiceCaps{MaxServices: 8, Images: []string{"postgres:*"}},
+	}
+}
+
 // canaryKit is a persistent kit whose parent's place has a Go module (so the check tools are
 // offered), with the canary hooked to the server's error sink.
 func newCanaryKit(t *testing.T, c *canary) *procKit {
@@ -404,6 +483,7 @@ func newCanaryKit(t *testing.T, c *canary) *procKit {
 			return workspace.Made{}, false, nil
 		}
 		o.OnError = func(ref string, err error) { c.record("OnError", []byte(ref+": "+err.Error())) }
+		withCanaryServices(o)
 		op = o
 	})
 	pk.peerKit = pl.peerKit
@@ -420,6 +500,9 @@ func (k *procKit) store() {
 	made0 := workspace.Made{ID: made[0], Workdir: k.m.dir, Place: fakePlace(), Persistent: true}
 	k.stored = &made0
 }
+
+// canaryNotCalled lists a listed tool the scenario does not call, with the reason. None today.
+var canaryNotCalled = map[string]string{}
 
 func derivedWith(t *testing.T, p *psession, token string) string {
 	t.Helper()
@@ -471,12 +554,22 @@ func runCanaryScenario(t *testing.T, k *procKit, c *canary, d door, sets []strin
 			{"check_status", `{}`}, {"check_output", `{"run":99,"step":"run","command":0}`},
 			{"read", `{"path":"no-such-file.txt"}`}, // a failing call
 			{"drop", `{"handle":"p9"}`},             // an unknown handle
+			{"ls", `{}`}, {"glob", `{"pattern":"*"}`}, {"grep", `{"pattern":"x"}`},
+			{"bash", `{"command":"echo hi"}`}, {"background", `{"action":"list"}`},
+			{"edit", `{"path":"w.txt","old_string":"a","new_string":"b"}`},
+			{"fetch", `{"ecosystem":"go"}`},
+			{"services", `{}`}, {"service_logs", `{"name":"db"}`}, {"service_restart", `{"name":"db"}`},
 			{"bring", `{"handle":"p9"}`},
 		} {
 			p.do(tc.tool, tc.args)
 		}
 	}
 	calls(a)
+	listed := listedNames(t, a.r)
+	// A second session makes a place and abandons it, so that abandon is in the scenario.
+	x := d.parent(sets)
+	x.must("make", `{}`)
+	x.do("abandon", `{}`)
 	// An older client, and a hidden or unknown tool called through it: the server's refusal.
 	oc := d.old()
 	for _, tool := range []string{"derive", "reissue", "sweep", "no_such_tool"} {
@@ -578,6 +671,17 @@ func runCanaryScenario(t *testing.T, k *procKit, c *canary, d door, sets []strin
 	}
 	if err := closeWithin(t, k.srv); err != nil {
 		c.record("close error", []byte(err.Error()))
+	}
+	if asking {
+		// Every tool the box lists to an asking session was called at least once: a new tool
+		// fails here until the scenario calls it (or the exclusion table says why not).
+		c.mu.Lock()
+		for _, name := range listed {
+			if c.called[name] == 0 && canaryNotCalled[name] == "" {
+				t.Errorf("the tool %s is listed to an asking session and the canary scenario never called it", name)
+			}
+		}
+		c.mu.Unlock()
 	}
 	if c.bytesIn("message: parent")+c.bytesIn("http: ") == 0 || c.bytesIn("message: old")+c.bytesIn("http: ") == 0 {
 		t.Fatal("the canary saw no message of the parent's or the older client's session")

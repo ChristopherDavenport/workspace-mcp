@@ -273,14 +273,6 @@ func (x *Local) Ask(ids ...string) {
 	}
 }
 
-// AskAll asks for every harness set the executor was built with: the executor of a
-// program that serves them all, as the box's relay is.
-func (x *Local) AskAll() {
-	for id := range x.harness {
-		x.asked[id] = true
-	}
-}
-
 // visible says the set with the ID is served: not a harness set, or one that was asked for.
 func (x *Local) visible(setID string) bool { return !x.harness[setID] || x.asked[setID] }
 

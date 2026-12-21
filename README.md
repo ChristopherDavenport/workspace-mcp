@@ -470,7 +470,7 @@ from its model beside `make` and `return`):
   closed; held heads are dropped and named. It answers `{handle, was, heads}`.
 - A new session of the same server process opens a derived place with its token (`Server.ConnectDerived`,
   or a bearer over HTTP; `make` takes no secret): from offered (first open) or resting (reopened). A token
-  that is unknown, forgotten, in use, or of a place in another state is refused in one sentence, "this secret
+  that is unknown, forgotten, in use, or of a place in another state is refused in one sentence, "this token
   opens nothing". One session at a time per token. The peer's session is an ordinary one over the derived place;
   its statement says its `return` gives its work to the parent session, not to the person. Its
   `return` holds the heads (the parent sees held) and its `abandon` ends it. When its session
@@ -500,10 +500,10 @@ resting, or held and not brought: the refusal lists each handle with its state a
 one, its heads, and says what would be lost. `drop_peers: true` ends the place anyway and drops
 them, and the result says what was dropped; a brought or gone place never blocks. (A session that
 simply ends drops them as before.) When a session takes over a persistent parent place, the derived places this server still knows
-(their secrets alive, or held or brought) are adopted: they move into its book with their handles,
+(their verifiers alive, or held or brought) are adopted: they move into its book with their handles,
 handles go on after the highest adopted, an old token still opens its place, and a working peer's session
 goes on untouched. A derived place no entry of this server knows was left by a server that ended (its
-handle and secret died with it, unless the record of a persistent parent names it: see below); it is dropped. The statement says how many of each. A persistent
+handle and verifier died with it, unless the record of a persistent parent names it: see below); it is dropped. The statement says how many of each. A persistent
 parent's end keeps its children. A non-persistent parent whose session ends without a call
 (the transport closed) while it holds a peer's work is not returned: the place is left for the sweep
 as a failed end is, and closing the server reports the handles and states left. That place keeps its peers' slots on a timer: after `Peers.LeftMaxAge` (an hour) the server ends it with the peers dropped and records what was dropped (handles, states, held heads, no ids), so a session closed with live peers puts their work on that clock. A persistent place is unaffected. If an adopted handle is already taken in the adopting session, the child is renumbered and the statement says so.
@@ -530,7 +530,7 @@ names and the maker lost is listed `gone` ("no longer held"); a child the maker 
 does not name is dropped; a brought one is not kept. A throwaway parent writes no record, and its
 children end with the process. The record is never in a result, and no token is in it. A record with no `version` (written before place
 tokens) is still read, but none of its hashes is: each child it names is loaded with no hash, invisible to the
-bearer lookup, and opens only after `reissue` (so a secret from an old session record or export opens nothing); so
+bearer lookup, and opens only after `reissue` (so a token from an old session record or export opens nothing); so
 are both children of a record that gives two the same hash. The next write is in the current format. A record of a
 later version is not read: nothing is adopted or dropped from it, the statement says so, and the file is left as it is.
 
@@ -569,7 +569,7 @@ process holds them all, so a peer's place can be opened by a connection of anoth
   was opened with another credential"). Every request with an unknown bearer, of any method and on the
   probe path too, waits a fixed second for its 401, at most eight at once; beyond that it is answered
   429 at once. A known token that opens nothing now (in use, spent) waits the same second for its 403.
-  A valid bearer is never stalled by the waiting ones. There is no header for a secret.
+  A valid bearer is never stalled by the waiting ones. There is no header for a token.
 - **Where it listens.** The address bound and the token file are written to stderr, one line each
   (`box: listening on http://127.0.0.1:41873/`, `box: token file /path`), and the harness-only
   `derive` result gains `connect: {url | socket}` so a harness can tell a peer where to

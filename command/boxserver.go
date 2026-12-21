@@ -45,7 +45,7 @@ type BoxServerOptions struct {
 type BoxServer struct {
 	// Server serves sessions: Connect gives each client a session of its own, and every
 	// session of one BoxServer is held by this process, which is what a peer's derived
-	// place needs (its redeem secret opens it at the server that made it).
+	// place needs (its place token opens it at the server that made it).
 	Server *box.Server
 	// Units are the box's units, nil when it has none.
 	Units *unit.Set

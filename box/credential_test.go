@@ -298,3 +298,52 @@ func TestDerivesResultHoldsNoCredentialNoHashAndNoPath(t *testing.T) {
 		k.noLeak(s, []string{token, verifier}, false)
 	}
 }
+
+// What a browser sends is refused at once, before the bearer is looked at: a request with a
+// foreign Host, an Origin or a cross-site Sec-Fetch-Site and no or an unknown bearer is not
+// delayed and takes no slot, so a page cannot fill the eight slots an unknown bearer waits in.
+func TestABrowsersRequestIsRefusedAtOnceAndTakesNoDelayedSlot(t *testing.T) {
+	k := newHTTPKit(t, HTTPOptions{}, nil)
+	k.h.wrongDelay = wrongSecretDelay
+	entered := make(chan struct{}, 32)
+	release := make(chan struct{})
+	k.h.sleep = func(ctx context.Context, _ time.Duration) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	bad := []map[string]string{
+		{"Host": "evil.example"},
+		{"Origin": "http://evil.example"},
+		{"Sec-Fetch-Site": "cross-site"},
+		{"Host": "evil.example", "Authorization": "Bearer unknown"},
+		{"Origin": "http://evil.example", "Authorization": "Bearer unknown"},
+	}
+	for range 3 { // more than the cap in all
+		for _, hdr := range bad {
+			if code, _ := k.post(hdr); code != http.StatusForbidden {
+				t.Errorf("%v: %d, want 403", hdr, code)
+			}
+		}
+	}
+	if len(entered) != 0 {
+		t.Errorf("%d of them were delayed", len(entered))
+	}
+	// An unknown bearer still gets its delayed 401, not a 429: no slot was taken.
+	answered := make(chan int, 1)
+	go func() {
+		code, _, _ := k.rawRequest(http.MethodGet, "unknown", "", "")
+		answered <- code
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the unknown bearer was not delayed")
+	}
+	close(release)
+	if code := <-answered; code != http.StatusUnauthorized {
+		t.Errorf("an unknown bearer after the browsers': %d, want 401", code)
+	}
+}

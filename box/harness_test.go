@@ -336,3 +336,47 @@ func TestOverHTTPAHarnessSetNeedsTheAsk(t *testing.T) {
 		})
 	}
 }
+
+// A harness set of the place's own program is not relayed: none of its tools is listed or
+// callable in a box session, whether or not the session asks for harness sets.
+func TestAHarnessSetOfThePlacesProgramIsNotRelayed(t *testing.T) {
+	m := newPeerFake(t)
+	hset := func(toolset.Env) (toolset.Set, error) {
+		tl := agenttool.NewFunc("program_only", "x", json.RawMessage(`{"type":"object","properties":{}}`),
+			func(context.Context, agenttool.Call) (agenttool.Result, error) { return agenttool.Text("ran"), nil })
+		return toolset.Set{ID: "test/program-harness", Version: "1", Harness: true, Tools: []agenttool.Tool{tl}}, nil
+	}
+	_, ws := localDir(t)
+	inner, err := offer.NewServer(offer.ServeOptions{Name: "place", Version: "test", Processes: true},
+		toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard(), hset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { inner.Close() })
+	m.inner = inner
+	o := testOptions(m.fakeMaker)
+	o.Maker = m
+	o.Sets = []toolset.Builder{toolset.Standard(), hset}
+	srv := newBox(t, o)
+	for _, asks := range [][]string{nil, append([]string{"test/program-harness"}, askHarness...)} {
+		r := clientAsking(t, srv, asks...)
+		if r.Serves("test/program-harness") || slices.Contains(listedNames(t, r), "program_only") {
+			t.Errorf("asking %v: the program's harness set is relayed", asks)
+		}
+		(&psession{cli: cli{t: t, r: r}}).must(toolMake, `{}`) // the place connects: the listings agree
+		st, ct := sdk.NewInMemoryTransports()
+		if _, err := srv.Connect(context.Background(), st); err != nil {
+			t.Fatal(err)
+		}
+		cs, err := sdk.NewClient(&sdk.Implementation{Name: "c", Version: "1"}, &sdk.ClientOptions{
+			Capabilities: &sdk.ClientCapabilities{Experimental: handshake.WithAsked(nil, handshake.Asked{Sets: asks})},
+		}).Connect(context.Background(), ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cs.Close() })
+		if _, err := cs.CallTool(bounded(t), &sdk.CallToolParams{Name: "program_only", Arguments: map[string]any{}}); err == nil {
+			t.Errorf("asking %v: program_only was callable", asks)
+		}
+	}
+}

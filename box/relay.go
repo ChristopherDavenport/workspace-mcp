@@ -67,7 +67,8 @@ func newRelay(builders []toolset.Builder, maxRead int64) (*relay, error) {
 		return nil, err
 	}
 	defer x.Close()
-	x.AskAll()
+	// No harness set of the place's program is asked for, so none is relayed: the box serves
+	// only its own harness sets, and what the program calls one never reaches a session.
 	r := &relay{sets: x.Sets(), tools: x.Records()}
 	for _, t := range r.tools {
 		if slices.Contains(ownTools, t.Name()) {
@@ -268,17 +269,6 @@ func (r *relay) builders(l *lazy) []toolset.Builder {
 				Harness:  s.Harness,
 			}, nil
 		})
-	}
-	return out
-}
-
-// harnessIDs are the IDs of the sets marked for the harness.
-func harnessIDs(sets []handshake.SetID) []string {
-	var out []string
-	for _, s := range sets {
-		if s.Harness {
-			out = append(out, s.ID)
-		}
 	}
 	return out
 }

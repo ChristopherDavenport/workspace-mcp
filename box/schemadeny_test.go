@@ -76,7 +76,7 @@ var deniedAllowed = map[string]string{}
 func TestNoSchemaOfTheBoxNamesACredential(t *testing.T) {
 	// A box with checks and peers, as a client that asks for nothing sees it (the schemas it
 	// lists, input and output) and as one that asks for the harness sets sees it.
-	k := newPlaceKitWith(t, goModule()).peerKit
+	k := newPlaceKitWith(t, goModule(), withCanaryServices).peerKit
 	st, ct := sdk.NewInMemoryTransports()
 	if _, err := k.srv.Connect(bounded(t), st); err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestNoSchemaOfTheBoxNamesACredential(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{toolDerive, toolReissue, toolSweep, "check", "bring"} {
+	for _, name := range []string{toolDerive, toolReissue, toolSweep, "check", "bring", toolServices, toolServiceLogs, toolServiceRestart} {
 		if !served[name] {
 			t.Errorf("%s was not served to the asking client, so its schema was not checked", name)
 		}
