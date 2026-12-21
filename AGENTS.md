@@ -152,7 +152,7 @@ until it is switched to this one.
   `Bringer`. The harness makes a place's token and `derive` is given only its verifier (the SHA-256, never a token); the server holds the verifiers
   (as hashes) and the children of every session (`peerRegistry`), because one process holds a parent and its children; a persistent
   parent's children are also recorded on the host (`peerkeep.go`: a format version, handle, verifier, id, state, never a token; a
-  file with no version is read with every hash dropped, so its children open only after `reissue`, and a later version is left alone), so that a new process finding the place rebuilds the ones the maker still holds.
+  file with no version is read with every hash dropped, so its children open only after `reissue`, and a later version is left alone), so that a new process finding the place rebuilds the ones the maker still holds. Every such child is put in the parent's book (none is left unlisted): one this process cannot open is in the state `kept`, which `drop` ends. A refusal of the peer-place calls carries a stable reason (`reason.go`, `connect.Reason`).
   `reissue` (`peers.go`, beside `derive` in the place set) replaces a child's verifier by handle among the calling session's own children: the state
   check, the record write (first) and the change are one step under the registry's lock, after the record's lock.
   `http.go` serves the server over HTTP (`Server.HTTPHandler`): one box session for each MCP

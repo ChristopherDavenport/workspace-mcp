@@ -365,6 +365,7 @@ type ReissueResult struct {
 // The fixed refusals of reissue (the verifier's are derive's).
 const (
 	reissueHeld  = "this derived place is held: a session has it open, or its work waits to be brought, so it cannot be reissued"
+	reissueKept  = "this derived place is kept by the maker and this process cannot open it, so it cannot be reissued: drop it"
 	reissueGone  = "this derived place is over, so it cannot be reissued"
 	reissueWrite = "the record of the derived places could not be written, so nothing was changed"
 )
@@ -415,6 +416,8 @@ func (s *session) reissue(handle, verifier string) (agenttool.Result, error) {
 		return failed(withReason(ReasonBrought, errors.New(reissueGone)), nil)
 	case c.state == peerHeld:
 		return failed(withReason(ReasonHeld, errors.New(reissueHeld)), nil)
+	case c.state == peerKept:
+		return failed(withReason(ReasonKept, errors.New(reissueKept)), nil)
 	case c.holder != nil || c.state == peerWorking:
 		return failed(withReason(ReasonInUse, errors.New(reissueHeld)), nil)
 	case c.state != peerOffered && c.state != peerResting:
@@ -511,7 +514,7 @@ func (s *session) derive(ctx context.Context, verifier string) (agenttool.Result
 	// and a held one (whose work waits for bring or drop).
 	var holding []string
 	for _, h := range b.order {
-		if c := b.children[h]; c != nil && (c.state == peerOffered || c.state == peerWorking || c.state == peerResting || c.state == peerHeld) {
+		if c := b.children[h]; c != nil && (c.state == peerOffered || c.state == peerWorking || c.state == peerResting || c.state == peerHeld || c.state == peerKept) {
 			holding = append(holding, h+" "+c.state)
 		}
 	}
@@ -1020,6 +1023,8 @@ func (s *session) peersBlockEnd(ctx context.Context, name string, drop bool) err
 			lost = append(lost, v.Handle+" is working: its peer's unreturned work is lost")
 		case peerResting:
 			lost = append(lost, v.Handle+" is resting: its peer's unreturned work is lost")
+		case peerKept:
+			lost = append(lost, v.Handle+" is kept by the maker and was never opened here: it is dropped")
 		case peerHeld:
 			var heads []string
 			for _, r := range v.Heads {
@@ -1100,11 +1105,8 @@ func (s *session) reclaimOrphans(ctx context.Context, m workspace.Made) {
 		if e, ok := kept.entry(d.ID); ok {
 			// The record names it: it is never dropped for being unusable.
 			restored[d.ID] = true
-			if s.restoreChild(ctx, pm, e, d, kept.Next) {
-				adopted++
-			} else {
-				s.keepChild(e, kept.Next)
-			}
+			s.restoreChild(ctx, pm, e, d, kept.Next)
+			adopted++
 			continue
 		}
 		if _, err := pm.places.Drop(ctx, d.ID); err != nil && !errors.Is(err, workspace.ErrPlaceGone) {
@@ -1194,7 +1196,7 @@ func (s *session) peersLeft(ctx context.Context) []string {
 	var left []string
 	for _, v := range views {
 		switch v.State {
-		case peerOffered, peerWorking, peerResting:
+		case peerOffered, peerWorking, peerResting, peerKept:
 			left = append(left, v.Handle+" "+v.State)
 		case peerHeld:
 			var heads []string
@@ -1385,6 +1387,9 @@ func (s *session) peerViews(ctx context.Context, pm peerMaker, m workspace.Made)
 				v.State, v.Reason = peerGone, "no longer held"
 			case d.State == workspace.StateGone:
 				v.State, v.Reason = peerGone, d.Reason
+			case mine == peerKept:
+				// The maker holds it and this process cannot open it: it stays kept until dropped.
+				v.State, v.Reason = peerKept, keptReason
 			case d.State == workspace.StateWorking && !opened:
 				v.State = peerOffered
 			default:
@@ -1412,13 +1417,6 @@ func (s *session) peerViews(ctx context.Context, pm peerMaker, m workspace.Made)
 			v.Heads = nil
 		}
 		out = append(out, v)
-	}
-	// The children the record names and this process cannot open.
-	s.mu.Lock()
-	kept := slices.Clone(s.keptKids)
-	s.mu.Unlock()
-	for _, k := range kept {
-		out = append(out, PeerView{Handle: k.handle, State: peerKept, Reason: keptReason})
 	}
 	return out, nil
 }
@@ -1486,6 +1484,8 @@ func (s *session) bring(ctx context.Context, handle string) (agenttool.Result, e
 		return failed(withReason(ReasonGone, fmt.Errorf("%s is gone (%s): nothing is held", handle, reason)), nil)
 	case peerWorking:
 		return failed(withReason(ReasonInUse, fmt.Errorf("%s is %s: nothing is held yet; its peer has not returned", handle, state)), nil)
+	case peerKept:
+		return failed(withReason(ReasonKept, fmt.Errorf("%s is %s: nothing is held yet; drop it", handle, state)), nil)
 	default:
 		return failed(withReason(ReasonNotReturned, fmt.Errorf("%s is %s: nothing is held yet; its peer has not returned", handle, state)), nil)
 	}
@@ -1517,9 +1517,7 @@ func (s *session) bring(ctx context.Context, handle string) (agenttool.Result, e
 
 // peerNotes are the notes of a derived place's statement: whose it is.
 func (s *session) peerNotes() []workspace.Note {
-	s.mu.Lock()
-	nkept := len(s.keptKids)
-	s.mu.Unlock()
+	nkept := s.keptCount()
 	notes := s.peerNotesBase()
 	s.mu.Lock()
 	refused := s.keptRefused
@@ -1528,7 +1526,7 @@ func (s *session) peerNotes() []workspace.Note {
 		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: "the record of this place's derived places is of a version this server does not read: none was adopted or dropped, and the record was left as it is"})
 	}
 	if s.child == nil && nkept > 0 {
-		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("%d derived places the maker still holds could not be opened by this process: derived lists them as kept, and none was dropped", nkept)})
+		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("%d derived places the maker still holds could not be opened by this process: derived lists them as kept, and none was dropped; drop ends one", nkept)})
 	}
 	return notes
 }
@@ -1633,4 +1631,19 @@ func (r *Server) endLeft(ctx context.Context) {
 			r.record(fmt.Errorf("the left place was not returned: %w", err))
 		}
 	}
+}
+
+// keptCount is how many of the session's children are in the state kept.
+func (s *session) keptCount() int {
+	b := s.book()
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	n := 0
+	for _, c := range b.children {
+		if c.state == peerKept {
+			n++
+		}
+	}
+	return n
 }

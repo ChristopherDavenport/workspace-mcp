@@ -13,7 +13,7 @@ package box
 // A crash between the maker's derive and the record write leaves a child the record does
 // not name. The next find drops it (reclaimOrphans): no work can be lost, since nobody ever
 // opened it and no token for it was ever made. A child the record names is never
-// dropped, only kept (keepChild). A record whose place directory is gone is removed at
+// dropped, only kept (restoreChild). A record whose place directory is gone is removed at
 // start and at each sweep (pruneKept, Options.PlaceExists).
 
 import (
@@ -24,7 +24,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -93,16 +92,13 @@ func (r *Server) keptTarget(p *session) (path string, ok bool) {
 // session's own lock before the registry's is taken (the two are never held in the other
 // order).
 type recordState struct {
-	b        *book
-	keptKids []keptKid
-	keptNext int
+	b *book
 }
 
 func (s *session) recordState() recordState {
 	s.mu.Lock()
-	b, kids := s.peers, slices.Clone(s.keptKids)
-	s.mu.Unlock()
-	return recordState{b: b, keptKids: kids, keptNext: s.keptNext()}
+	defer s.mu.Unlock()
+	return recordState{b: s.peers}
 }
 
 // snapshot is the record of the parent session's live children; the caller holds
@@ -127,17 +123,12 @@ func (r *Server) snapshot(st recordState, with *child, hash [sha256.Size]byte) k
 			if has {
 				e.Hash = hex.EncodeToString(hs[:])
 			}
-			if c.state == peerOffered && !c.opened {
+			if (c.state == peerOffered || c.state == peerKept) && !c.opened && c.made.ID != "" {
 				e.Made, _ = json.Marshal(c.made)
 			}
 			rec.Peers = append(rec.Peers, e)
 		}
 	}
-	// A child the record names and this process could not open stays named.
-	for _, k := range st.keptKids {
-		rec.Peers = append(rec.Peers, k.e)
-	}
-	rec.Next = max(rec.Next, st.keptNext)
 	return rec
 }
 
@@ -249,110 +240,61 @@ func (r *Server) peerHas(id string) bool {
 }
 
 // restoreChild rebuilds the registry entry of a child the record names and the maker
-// still holds, from the maker's state: resting (or working, which nobody holds now) is
-// openable with its token; held is bring-able; offered stays offered when nobody
-// opened it. A brought place is not rebuilt. It says whether it did.
+// still holds, from the maker's state, and always puts it in the session's book: a child the
+// record names is never dropped for being unusable, and none is left with no handle.
 //
-// A child the maker reports as working was left by a process that crashed: nobody holds
-// it now, so the maker is asked to rest it first, and it is rebuilt only if that
-// succeeded. A child that cannot be rebuilt (a bad hash, a handle taken or malformed, no
-// Made, a rest that failed) is NOT dropped: the record names it, so it is kept by the
-// maker and listed as kept (keepChild).
-func (s *session) restoreChild(ctx context.Context, pm peerMaker, e keptPeer, d workspace.DerivedChild, next int) bool {
+//   - resting (or working, which nobody holds now, so the maker is asked to rest it first) is
+//     openable with its token; held is bring-able; brought can be brought again; an offered
+//     one nobody opened stays offered.
+//   - A child with no usable hash (an old record, a hash that is not one, a hash two children
+//     share) has none and opens only after reissue.
+//   - A child that cannot be made one of those (it was never opened and the record has not the
+//     statement its first opening needs, or the maker could not rest it) is in the state
+//     "kept": the maker holds it, this process cannot open it, and drop ends it.
+//   - A handle that is not p<n> or is taken goes to the next free one, and the statement says
+//     so (renamed).
+func (s *session) restoreChild(ctx context.Context, pm peerMaker, e keptPeer, d workspace.DerivedChild, next int) {
 	var hash [sha256.Size]byte
-	// No hash is a child that opens only after reissue (see loadPeers).
 	hashed := e.Hash != ""
 	if hashed {
 		raw, err := hex.DecodeString(e.Hash)
 		if err != nil || len(raw) != sha256.Size {
-			return false
+			hashed = false
+		} else {
+			copy(hash[:], raw)
 		}
-		copy(hash[:], raw)
 	}
-	state, hasSecret := "", false
+	state, hasSecret := peerKept, false
 	var made workspace.Made
 	switch d.State {
 	case workspace.StateHeld:
 		state = peerHeld
+	case workspace.StateBrought:
+		state = peerBrought
 	case workspace.StateResting, workspace.StateWorking:
 		state, hasSecret = peerResting, hashed
-		if e.State == peerOffered && !e.Opened {
+		if !e.Opened && (e.State == peerOffered || e.State == peerKept) {
 			if len(e.Made) == 0 || json.Unmarshal(e.Made, &made) != nil || made.ID != e.ID {
-				return false
+				state, hasSecret = peerKept, false
+				made = workspace.Made{}
+			} else if e.State == peerOffered {
+				state = peerOffered
 			}
-			state = peerOffered
 		}
-	default:
-		return false
-	}
-	if d.State == workspace.StateWorking {
-		if s.handleTaken(e.Handle) {
-			return false
-		}
-		if err := pm.places.Rest(ctx, e.ID); err != nil {
-			return false
+		if d.State == workspace.StateWorking {
+			if err := pm.places.Rest(ctx, e.ID); err != nil {
+				state, hasSecret = peerKept, false
+			}
 		}
 	}
-	if !s.insertChild(&child{handle: e.Handle, id: e.ID, made: made, hash: hash, state: state, opened: e.Opened || state != peerOffered, derivedAt: e.DerivedAt, hasSecret: hasSecret}, next) {
-		return false
-	}
-	return true
+	s.insertChild(&child{handle: e.Handle, id: e.ID, made: made, hash: hash, state: state, opened: e.Opened || state == peerResting || state == peerHeld, derivedAt: e.DerivedAt, hasSecret: hasSecret, reason: map[bool]string{true: keptReason}[state == peerKept]}, next)
 }
 
-// keptReason is what derived says of a child the record names and this process cannot open.
-const keptReason = "kept by the maker; this process cannot open it"
+// keptReason is what derived says of a child the maker holds and this process cannot open.
+const keptReason = "kept by the maker; this process cannot open it: drop it"
 
 // peerKept is the state of such a child.
 const peerKept = "kept"
-
-// keptKid is a child the record names that was not rebuilt: it stays in the record and is
-// listed under its recorded handle, or "?" when that cannot be used.
-type keptKid struct {
-	e      keptPeer
-	handle string
-}
-
-// handleTaken says whether the handle is of no use for a rebuilt child: not p<n>, or held
-// by a child of this session's book or by an earlier kept one.
-func (s *session) handleTaken(h string) bool {
-	n, err := strconv.Atoi(strings.TrimPrefix(h, "p"))
-	if err != nil || !strings.HasPrefix(h, "p") || n < 1 {
-		return true
-	}
-	b := s.book()
-	reg := s.srv.peerReg
-	reg.mu.Lock()
-	_, taken := b.children[h]
-	reg.mu.Unlock()
-	if taken {
-		return true
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, k := range s.keptKids {
-		if k.handle == h {
-			return true
-		}
-	}
-	return false
-}
-
-// keepChild lists a named child that could not be rebuilt, and keeps its record entry.
-func (s *session) keepChild(e keptPeer, next int) {
-	h := e.Handle
-	if s.handleTaken(h) {
-		h = "?"
-	} else {
-		n, _ := strconv.Atoi(strings.TrimPrefix(h, "p"))
-		b := s.book()
-		s.srv.peerReg.mu.Lock()
-		b.next = max(b.next, n, next)
-		s.srv.peerReg.mu.Unlock()
-	}
-	s.mu.Lock()
-	s.keptKids = append(s.keptKids, keptKid{e: e, handle: h})
-	s.mu.Unlock()
-}
 
 // restoreGone lists a child the record names and the maker lost.
 func (s *session) restoreGone(e keptPeer, next int) {
@@ -363,16 +305,26 @@ func (s *session) restoreGone(e keptPeer, next int) {
 // in the registry (with its verifier when it has one). A handle taken, or not of the form
 // p<n>, is refused.
 func (s *session) insertChild(c *child, next int) bool {
-	n, err := strconv.Atoi(strings.TrimPrefix(c.handle, "p"))
-	if err != nil || !strings.HasPrefix(c.handle, "p") || n < 1 {
-		return false
-	}
 	reg := s.srv.peerReg
 	b := s.book()
 	reg.mu.Lock()
-	if _, taken := b.children[c.handle]; taken {
-		reg.mu.Unlock()
-		return false
+	n, err := strconv.Atoi(strings.TrimPrefix(c.handle, "p"))
+	_, taken := b.children[c.handle]
+	if err != nil || !strings.HasPrefix(c.handle, "p") || n < 1 || taken {
+		// A handle of no use takes the next free one.
+		was := c.handle
+		b.next = max(b.next, next)
+		for {
+			b.next++
+			if _, used := b.children["p"+strconv.Itoa(b.next)]; !used {
+				break
+			}
+		}
+		c.handle = "p" + strconv.Itoa(b.next)
+		n = b.next
+		s.mu.Lock()
+		s.renamed = append(s.renamed, oneToken(was)+" is now "+c.handle)
+		s.mu.Unlock()
 	}
 	c.reg, c.parent = reg, s
 	b.children[c.handle] = c
@@ -399,18 +351,4 @@ func (s *session) insertChild(c *child, next int) bool {
 	s.issued[c.id] = c.handle
 	s.mu.Unlock()
 	return true
-}
-
-// keptNext is the highest handle number of the kept children, so the numbering of a
-// record written with no book goes on after it.
-func (s *session) keptNext() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for _, k := range s.keptKids {
-		if v, err := strconv.Atoi(strings.TrimPrefix(k.e.Handle, "p")); err == nil {
-			n = max(n, v)
-		}
-	}
-	return n
 }
