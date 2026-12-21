@@ -181,7 +181,7 @@ until it is switched to this one.
 - `bundle`: the standard tools but `background` as a toolbundle `Bundle`
   named `workspace-mcp`, run one call per process in the current
   directory. Nothing in it is pre-approved; keep it so.
-- `command`: the command as a package (`InProcess` opens what `serve` offers for the same flags as a `connect.Remote` over an in-memory connection: `serve` and it share one assembly, `assemble`, so a harness has no local mode of its own), for a program that offers it under
+- `command`: the command as a package (`InProcess` takes a `ServeOptions`, which is what `serve`'s flags fill plus the child `Env` and the local workspace options only a Go caller can give, and opens what `serve` offers as a `connect.Remote` over an in-memory connection: both check the struct with `validate` and share one assembly, `assemble`, so a harness has no local mode of its own; its context and `Close` end the session, the language servers and the workspace), for a program that offers it under
   a name of its own (`Main`, `Serve`, `Box`, with its name, version, tool
   sets and the words that reach it, in `Options`): `serve`, which serves a
   directory's sets over MCP on standard input and output, with the MCP
