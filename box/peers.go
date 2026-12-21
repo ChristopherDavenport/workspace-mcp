@@ -1110,6 +1110,10 @@ func (s *session) reclaimOrphans(ctx context.Context, m workspace.Made) {
 			continue
 		}
 		if _, err := pm.places.Drop(ctx, d.ID); err != nil && !errors.Is(err, workspace.ErrPlaceGone) {
+			// The maker could not drop it and nothing names it: it is put in the book under a
+			// new handle, so that derived lists it and drop can try again.
+			s.restoreChild(ctx, pm, keptPeer{ID: d.ID, State: peerKept, DerivedAt: s.srv.o.Peers.now()}, d, kept.Next)
+			adopted++
 			continue
 		}
 		dropped++

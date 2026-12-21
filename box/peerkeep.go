@@ -322,9 +322,11 @@ func (s *session) insertChild(c *child, next int) bool {
 		}
 		c.handle = "p" + strconv.Itoa(b.next)
 		n = b.next
-		s.mu.Lock()
-		s.renamed = append(s.renamed, oneToken(was)+" is now "+c.handle)
-		s.mu.Unlock()
+		if was != "" {
+			s.mu.Lock()
+			s.renamed = append(s.renamed, oneToken(was)+" is now "+c.handle)
+			s.mu.Unlock()
+		}
 	}
 	c.reg, c.parent = reg, s
 	b.children[c.handle] = c

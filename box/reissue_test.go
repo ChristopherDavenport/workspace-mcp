@@ -4,7 +4,10 @@ package box
 // version.
 
 import (
+	"errors"
+
 	"encoding/json"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -436,4 +439,53 @@ func TestDropOfEachStateOfAChild(t *testing.T) {
 		t.Error("the dropped working peer still works")
 	}
 	_ = offered
+}
+
+// derived lists every child of the session the maker holds for it: the ones it restored, the ones
+// left behind after a client took a fresh place, and one no record names that the maker could
+// not drop at the find (it is put in the book, under a new handle, where drop can try again).
+func TestDerivedListsEveryChildTheMakerHoldsForTheParent(t *testing.T) {
+	k := newProcKit(t, func(o *Options) { o.Peers.Max = 8 })
+	a := k.parent()
+	// A client's earlier place, left resting after it took a fresh one.
+	k.restingChild(a, "old.txt")
+	fresh := k.derive(a)
+	k.open(fresh.Secret).must("write", `{"path":"new.txt","content":"x"}`)
+	k.close(a)
+	// A third child no record names (the file lost it).
+	k.editWholeRecord(func(rec map[string]any) {
+		rec["peers"] = rec["peers"].([]any)[:1]
+	})
+	k.m.dropErr = errors.New("the maker could not drop it")
+	k.restart()
+	b := k.session()
+	b.must("make", `{"persistent":true}`)
+	views := k.views(b)
+	if len(views) != 2 {
+		t.Fatalf("derived lists %d children, the maker holds 2 for this parent: %+v", len(views), views)
+	}
+	held := 0
+	for _, id := range k.m.ids() {
+		if kid := k.m.kid(id); kid != nil && kid.state != workspace.StateGone {
+			held++
+		}
+	}
+	if held != 2 {
+		t.Fatalf("the maker holds %d", held)
+	}
+	// Each child listed has a road: drop ends it and frees its slot.
+	k.m.dropErr = nil
+	for h := range views {
+		b.must("drop", `{"handle":"`+h+`"}`)
+	}
+	for _, v := range k.views(b) {
+		if v.State != "gone" {
+			t.Errorf("after the drops: %+v", v)
+		}
+	}
+	for _, id := range k.m.ids() {
+		if kid := k.m.kid(id); kid != nil && kid.state != workspace.StateGone {
+			t.Errorf("the maker still holds %s", id)
+		}
+	}
 }

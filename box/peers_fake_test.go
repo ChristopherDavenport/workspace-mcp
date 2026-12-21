@@ -30,6 +30,7 @@ type peerFake struct {
 	oid      string
 	rested   []string
 	restErr  error // Rest fails with it, when set
+	dropErr  error // Drop fails with it, when set
 	reopened []string
 
 	// returnGate and returnEntered hold a child's Return once it has begun, to force an
@@ -164,6 +165,9 @@ func (m *peerFake) Drop(_ context.Context, id string) (workspace.Dropped, error)
 	k := m.kids[id]
 	if k == nil || k.state == workspace.StateGone {
 		return workspace.Dropped{}, workspace.ErrPlaceGone
+	}
+	if m.dropErr != nil {
+		return workspace.Dropped{}, m.dropErr
 	}
 	d := workspace.Dropped{ID: id, State: k.state, Held: k.held}
 	k.state, k.reason, k.held = workspace.StateGone, "dropped", nil
