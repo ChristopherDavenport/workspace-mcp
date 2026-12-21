@@ -612,50 +612,21 @@ process holds them all, so a peer's place can be opened by a connection of anoth
 
 A Go program serves the same over its own listener with `box.Server.HTTPHandler`.
 
-### One connection, several places (`place_argument`)
+### A peer's place is reached through a session of its own
 
-For a host whose sub-agents share the parent's one MCP connection and cannot open a connection each.
-With `"place_argument": true` in the box config (`box.Options.PlaceArgument`; off by default, with every
-schema as it was) a parent's session gives its relayed tools (`read`, `write`, `edit`, `glob`, `grep`,
-`ls`, `bash`, `background` and the language tools) and `check`, `check_status`, `check_output` and
-`return` an optional `place`: a handle from `derive` (such as `p1`). The call then acts in that derived
-place instead of the session's own. The box opens the place on first use, inside the same process, as a
-session of its own that holds it as a peer's connection would, and a call without `place` is unchanged.
+There is no `place` argument (it was `place_argument` in the box config): a call acts in the place of the
+session it is made in, and a parent reaches a peer's place only through `bring`, after the peer returned. The
+one road into a derived place is a session of its own, opened with the place's token (a bearer over `--listen`,
+or `Server.ConnectDerived`). A client that has one connection holds no peer places; its sub-agents share its
+place. A derived place has the parent's checks that were fixed from the person's tree at the parent's make (the
+ecosystem-derived ones, and the project's own from `workspace.md`, which carry an origin saying where they
+come from; for a found persistent parent, as recorded at its first make); its statement shows the parent's
+project text and project notes, and a check added to the parent's engine later is the parent's alone. A run is
+over the peer's own place, with the person's tests restored from the pin.
 
-- It is focus, not isolation: any handle this session derived may be named by any call on the
-  connection. A harness that wants isolation gives each sub-agent its own connection (`--listen`) and
-  its own place token.
-- A call's claim is the place's own with the subject `place:<handle>` (the handle, never the place id), so
-  a policy can allow or ask by place.
-- `return` with `place` hands that place's work over as the peer's own `return` does: the place is held,
-  `derived` shows it, and `bring <handle>` brings it. A place open in this session shows as `working (open in
-  this session)` in `derived`, and its secret opens nothing while the parent holds it (and the other way:
-  a place a peer opened is refused, saying it is open through another connection). When the parent's
-  session ends, each such place rests, and its secret opens it again.
-- A derived place has the parent's checks that were fixed from the person's tree at the parent's make (the
-  ecosystem-derived ones, and the project's own from `workspace.md`, which carry an origin saying where they
-  come from; for a found persistent parent, as recorded at its first make), however it is opened (by a
-  secret, or through `place`); its statement shows the parent's project text and project notes, and a
-  check added to the parent's engine later is the parent's alone. A run is over the peer's own place, and
-  a `check` with `place` runs over that peer's place, with the person's tests restored from the pin.
-- The other tools do not take `place` (a `place` key is refused, naming it): `make`, `abandon`, `status`,
-  `discards`, `fetch`, `sweep`, `derive`, `drop`, `bring`, `derived`; the service tools say they act on the
-  session's own place.
-- Limits: the file and process methods of the offering that are not tools stay on the session's own
-  place. A task that was started with `place` is found again by trying this session's place and then each
-  open place, so two places that use the same task id may be confused. Each open place is one more
-  connection to a place's program, and counts for the parent's idle tracking (`--session-idle`) while a task
-  or process runs in it. A peer's own connection over `--listen` lists the plain schemas (its bearer
-  is read at initialize, before any tool list); a `ConnectDerived` session lists them too. Either way a call that names `place` there is
-  not routed (a peer's session acts in its own place only), and a key spelt `Place` or `PLACE` is refused.
-- Computing a routed call's claim opens the place: the claim comes from the place's own program, so it
-  cannot be had without the place. Naming a handle in a call that is only claimed (a policy asking
-  first) therefore opens it too.
-- An open place is released when nothing uses it: no call in flight, and no task or process in it (the
-  same activity an HTTP session's idle tracking counts), for `place_idle_seconds` (default 300; when given
-  it must be above zero). It ends as a peer's connection ends: the place rests, its token can open it
-  from another connection, and the next routed call opens it again. One sweeper serves every parent, over
-  stdio as over `--listen`. A parent's `return` or `abandon` ends them at once.
+For this release a config that still names `place_argument` or `place_idle_seconds` loads, whatever their
+value, and the box says once on standard error that they are gone and do nothing; the release after refuses
+them as unknown members.
 
 ### Services
 

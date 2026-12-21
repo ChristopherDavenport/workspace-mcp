@@ -377,3 +377,32 @@ func TestBoxEndsWhileAUnitStarts(t *testing.T) {
 		})
 	}
 }
+
+// A config that still names place_argument or place_idle_seconds loads and serves, and the
+// box says once on standard error that the members are gone; one that names nothing of the
+// kind says nothing, and a member that never existed is refused.
+func TestABoxWhoseConfigNamesAGoneMemberServesAndSaysSo(t *testing.T) {
+	for _, tc := range []struct {
+		name, more string
+		said       bool
+	}{
+		{"place_argument", `, "place_argument": true`, true},
+		{"place_idle_seconds", `, "place_idle_seconds": 30`, true},
+		{"neither", ``, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			lockDirOf(t, root)
+			b := startBox(t, root, tc.more, &fakeDocker{})
+			waitFor(t, "the box to serve", func() bool { return b.session != nil })
+			got := strings.Count(b.stderr.String(), goneMemberNote)
+			if (got == 1) != tc.said || got > 1 {
+				t.Errorf("the sentence was printed %d times; stderr: %s", got, b.stderr)
+			}
+			if tc.said && !strings.Contains(b.stderr.String(), "a peer's place is reached through a session of its own") {
+				t.Errorf("stderr: %s", b.stderr)
+			}
+			b.session.Close()
+		})
+	}
+}

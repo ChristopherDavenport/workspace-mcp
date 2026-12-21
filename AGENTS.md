@@ -160,9 +160,7 @@ until it is switched to this one.
   whose hash is a verifier; the session is bound to it, any other bearer is 403 and an unknown one waits a second, at most eight
   at once, then 429; in process `Server.ConnectDerived` takes the token as a Go argument), loopback Host and no Origin; `command`'s `listen.go` holds
   `--listen`'s flags, the token file, the unix socket and the serving loop.
-  With `Options.PlaceArgument` (`placearg.go`, `placetools.go`) a parent's relayed tools, check tools and `return`
-  take an optional `place` (a handle): the call goes to an embedded session of that derived place, opened by handle
-  through `openDerivedWith` (no secret), kept in the parent's `table`, released when idle (`Options.EmbeddedIdle`, one sweeper per server) and ended with the parent.
+  There is no `place` argument: the one road into a derived place is a session of its own, opened with the place's token by its hash (`openDerived`); the box config members `place_argument` and `place_idle_seconds` are accepted and ignored for one release, with a note at start.
   The parent's session knows a child by its handle alone: every result of the parent's session
   has the children's place ids taken out (`clean`), and no secret is in any result.
   Services (`services.go`, machine 4): `Options.Services` has a `ServiceReader` (the host program reads the

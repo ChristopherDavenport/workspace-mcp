@@ -94,9 +94,6 @@ type lazy struct {
 	// unavailable says a tool cannot be served from the place (its program does not
 	// serve it), at claim time as at call time: an error, or nil.
 	unavailable func(tool string) error
-	// router is the parent session whose calls may name a derived place (place_argument);
-	// nil when the option is off and in an embedded session.
-	router *session
 }
 
 var (
@@ -106,19 +103,7 @@ var (
 )
 
 // lazy is a new executor over the relay's tools.
-func (r *relay) lazy() *lazy { return r.lazyWith(false) }
-
-// lazyWith is a new executor over the relay's tools; with placeArg each tool's schema, in
-// a copy, also takes the optional place argument. The relay's own records stay as they were.
-func (r *relay) lazyWith(placeArg bool) *lazy {
-	l := &lazy{tools: slices.Clone(r.tools)}
-	if placeArg {
-		for i := range l.tools {
-			l.tools[i] = withPlaceProperty(l.tools[i])
-		}
-	}
-	return l
-}
+func (r *relay) lazy() *lazy { return &lazy{tools: slices.Clone(r.tools)} }
 
 // attach gives l the place's executor. A second attach is an error, even
 // after detach: a session makes one place.
@@ -160,22 +145,6 @@ func (l *lazy) Tools(context.Context) ([]bind.Tool, error) {
 
 // Facts is the place's claim for the call, or errNoPlace.
 func (l *lazy) Facts(ctx context.Context, c bind.Call) (agenttool.Facts, error) {
-	if tl, h, c2, routed, done, err := l.route(ctx, c); routed {
-		defer done()
-		if err != nil {
-			return agenttool.Facts{}, err
-		}
-		f, err := tl.Facts(ctx, c2)
-		if err != nil {
-			return f, l.router.cleanErr(err)
-		}
-		f = withPlaceSubject(f, h, c2.Args)
-		if f.Rewrite != nil {
-			// The rewritten arguments are what the call is made with: they name the place.
-			f.Rewrite = withPlaceKey(f.Rewrite, h)
-		}
-		return f, nil
-	}
 	if l.unavailable != nil {
 		if err := l.unavailable(c.Tool); err != nil {
 			return agenttool.Facts{}, err
@@ -190,13 +159,6 @@ func (l *lazy) Facts(ctx context.Context, c bind.Call) (agenttool.Facts, error) 
 
 // Replay is the place's replay claim for the call, or ReplayUnknown.
 func (l *lazy) Replay(ctx context.Context, c bind.Call) agenttool.Replay {
-	if tl, _, c2, routed, done, err := l.route(ctx, c); routed {
-		defer done()
-		if err != nil {
-			return agenttool.ReplayUnknown
-		}
-		return tl.Replay(ctx, c2)
-	}
 	x, err := l.place()
 	if err != nil {
 		return agenttool.ReplayUnknown
@@ -206,15 +168,6 @@ func (l *lazy) Replay(ctx context.Context, c bind.Call) agenttool.Replay {
 
 // Call runs the call in the place, or fails with errNoPlace.
 func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) {
-	if tl, _, c2, routed, done, err := l.route(ctx, c); routed {
-		defer done()
-		if err != nil {
-			return failed(err, nil)
-		}
-		// The routed session's guard and place, not this one's; what it says of the child's
-		// place id is said with the parent's handle.
-		return l.router.cleanEnd(tl.Call(ctx, c2))
-	}
 	// A refusal is told before the lack of a place: a session whose place is over has
 	// none, and says why.
 	if l.guard != nil {
@@ -233,14 +186,6 @@ func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) 
 // place is a Batcher, and one by one otherwise. Without a place, the
 // request's error blocks every call.
 func (l *lazy) BatchFacts(ctx context.Context, calls []bind.Call) ([]agenttool.Facts, []error, error) {
-	if l.router != nil && slices.ContainsFunc(calls, mentionsPlace) {
-		// One by one: a routed call's claim is its place's, and the others' are this one's.
-		facts, errs := make([]agenttool.Facts, len(calls)), make([]error, len(calls))
-		for i, c := range calls {
-			facts[i], errs[i] = l.Facts(ctx, c)
-		}
-		return facts, errs, nil
-	}
 	x, err := l.place()
 	if err != nil {
 		return nil, nil, err
@@ -258,9 +203,6 @@ func (l *lazy) BatchFacts(ctx context.Context, calls []bind.Call) ([]agenttool.F
 // ResumeTask finds the tool's task again in the place. Without a place, or
 // with a place that does not find tasks again, the task is lost.
 func (l *lazy) ResumeTask(ctx context.Context, tool string, started agenttool.Background) (agenttool.Task, error) {
-	if l.router != nil {
-		return l.resumeAcross(ctx, tool, started)
-	}
 	return l.resumeHere(ctx, tool, started)
 }
 

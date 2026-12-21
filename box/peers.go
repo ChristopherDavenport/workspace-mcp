@@ -626,7 +626,6 @@ func (s *session) drop(ctx context.Context, handle string) (agenttool.Result, er
 		return failed(s.cleanErr(err), nil)
 	}
 	s.endChild(c, "dropped")
-	s.dropEmbedded(handle)
 	res := DropResult{Handle: handle, Was: state, Heads: headRepos(dropped.Held)}
 	if res.Was == peerWorking && !c.openedOnce() {
 		res.Was = peerOffered
@@ -725,14 +724,10 @@ func (r *Server) expireChild(c *child) {
 // openDerived opens the derived place whose verifier is sum, in this new session,
 // from offered or resting. A token that opens nothing is refused in one sentence,
 // whatever the reason.
+//
+// This is the only road into a derived place: a place is opened by the hash of its
+// token, never by a handle.
 func (s *session) openDerived(ctx context.Context, sum [sha256.Size]byte) (agenttool.Result, error) {
-	return s.openDerivedWith(ctx, func(reg *peerRegistry) *child { return reg.secrets[sum] })
-}
-
-// openDerivedWith opens the child that pick names, called with the registry's lock held.
-// The token path picks by the hash; a parent's embedded session (place_argument) picks
-// by handle, with no token, and takes the child as holder the same way.
-func (s *session) openDerivedWith(ctx context.Context, pick func(reg *peerRegistry) *child) (agenttool.Result, error) {
 	refuse := func() (agenttool.Result, error) { return failed(errors.New(secretOpens), nil) }
 	pm, ok := newPeerMaker(s.srv.o.Maker)
 	if !ok {
@@ -753,7 +748,7 @@ func (s *session) openDerivedWith(ctx context.Context, pick func(reg *peerRegist
 	}
 	reg := s.srv.peerReg
 	reg.mu.Lock()
-	c := pick(reg)
+	c := reg.secrets[sum]
 	// One session at a time per secret; only an offered or a resting place opens.
 	if c == nil || c.id == "" || c.holder != nil || (c.state != peerOffered && c.state != peerResting) {
 		reg.mu.Unlock()
@@ -1221,12 +1216,8 @@ func (s *session) parentEnded(kind string, ret workspace.Returned) []DerivedEnd 
 			end.Reason = "parent " + kind
 		}
 		s.endChild(c, end.Reason)
-		s.dropEmbedded(h)
 		out = append(out, end)
 	}
-	// An embedded session whose child was gone already (so skipped above) goes too: the
-	// tool path leaves none for the session's end to rest in a place the maker removed.
-	s.dropAllEmbedded()
 	return out
 }
 
@@ -1416,14 +1407,6 @@ func (s *session) derivedList(ctx context.Context) (agenttool.Result, error) {
 	if views == nil {
 		views = []PeerView{}
 	}
-	// A place this session acts in through the place argument is marked: its work is going on here.
-	s.mu.Lock()
-	for i, v := range views {
-		if e := s.table[v.Handle]; e != nil && v.State == peerWorking {
-			views[i].State = peerWorking + " (open in this session)"
-		}
-	}
-	s.mu.Unlock()
 	return done(map[string]any{"derived": views}, nil)
 }
 
@@ -1504,9 +1487,6 @@ func (s *session) peerNotes() []workspace.Note {
 	nkept := len(s.keptKids)
 	s.mu.Unlock()
 	notes := s.peerNotesBase()
-	if s.srv.o.PlaceArgument && s.child == nil {
-		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: "tools that act in the place take an optional `place` naming a derived place's handle; without it they act here"})
-	}
 	s.mu.Lock()
 	refused := s.keptRefused
 	s.mu.Unlock()

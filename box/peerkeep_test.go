@@ -380,7 +380,7 @@ func TestAFoundPersistentParentsLaterChildrenInheritTheKeptProjectChecks(t *test
 	files := map[string]string{"go.mod": "module m\n", "workspace.md": projectMD}
 	pk := &persistentKit{}
 	var op *Options
-	pl := newPlaceKitWith(t, true, files, func(o *Options) {
+	pl := newPlaceKitWith(t, files, func(o *Options) {
 		o.EcosystemChecks = EcosystemChecks{Enabled: []string{"go"}}
 		o.Allow.Persistent = true
 		o.StateDir = t.TempDir()
