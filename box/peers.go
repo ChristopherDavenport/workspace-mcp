@@ -316,18 +316,18 @@ var emptyTokenHash = sha256.Sum256(nil)
 func parseVerifier(v string) ([sha256.Size]byte, error) {
 	var h [sha256.Size]byte
 	if len(v) != 2*sha256.Size {
-		return h, errors.New(verifierMalformed)
+		return h, withReason(ReasonVerifierMalformed, errors.New(verifierMalformed))
 	}
 	for i := 0; i < len(v); i++ {
 		if c := v[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return h, errors.New(verifierMalformed)
+			return h, withReason(ReasonVerifierMalformed, errors.New(verifierMalformed))
 		}
 	}
 	if _, err := hex.Decode(h[:], []byte(v)); err != nil {
-		return h, errors.New(verifierMalformed)
+		return h, withReason(ReasonVerifierMalformed, errors.New(verifierMalformed))
 	}
 	if h == emptyTokenHash {
-		return h, errors.New(verifierEmpty)
+		return h, withReason(ReasonVerifierEmpty, errors.New(verifierEmpty))
 	}
 	return h, nil
 }
@@ -406,20 +406,26 @@ func (s *session) reissue(handle, verifier string) (agenttool.Result, error) {
 	defer reg.mu.Unlock()
 	c, ok := b.children[handle]
 	if !ok || c.id == "" {
-		return failed(fmt.Errorf("there is no derived place with the handle %q in this session", oneToken(handle)), nil)
+		return failed(unknownHandle(handle), nil)
 	}
 	switch {
-	case c.state == peerGone || c.state == peerBrought:
-		return failed(errors.New(reissueGone), nil)
-	case c.holder != nil || (c.state != peerOffered && c.state != peerResting):
-		return failed(errors.New(reissueHeld), nil)
+	case c.state == peerGone:
+		return failed(withReason(ReasonGone, errors.New(reissueGone)), nil)
+	case c.state == peerBrought:
+		return failed(withReason(ReasonBrought, errors.New(reissueGone)), nil)
+	case c.state == peerHeld:
+		return failed(withReason(ReasonHeld, errors.New(reissueHeld)), nil)
+	case c.holder != nil || c.state == peerWorking:
+		return failed(withReason(ReasonInUse, errors.New(reissueHeld)), nil)
+	case c.state != peerOffered && c.state != peerResting:
+		return failed(withReason(ReasonHeld, errors.New(reissueHeld)), nil)
 	}
 	if _, taken := reg.secrets[hash]; taken {
-		return failed(errors.New(verifierTaken), nil)
+		return failed(withReason(ReasonVerifierTaken, errors.New(verifierTaken)), nil)
 	}
 	if persist {
 		if writeKept(path, r.snapshot(st, c, hash)) != nil {
-			return failed(errors.New(reissueWrite), nil)
+			return failed(withReason(ReasonRecordWriteFailed, errors.New(reissueWrite)), nil)
 		}
 	}
 	if c.hasSecret {
@@ -470,7 +476,7 @@ func oneToken(h string) string {
 func (s *session) peerMaker() (peerMaker, error) {
 	pm, ok := newPeerMaker(s.srv.o.Maker)
 	if !ok {
-		return peerMaker{}, errors.New("this server's maker keeps no peers' places: derive is not available")
+		return peerMaker{}, withReason(ReasonNotServed, errors.New("this server's maker keeps no peers' places: derive is not available"))
 	}
 	return pm, nil
 }
@@ -490,7 +496,7 @@ func (s *session) derive(ctx context.Context, verifier string) (agenttool.Result
 		return failed(err, nil)
 	}
 	if s.child != nil {
-		return failed(errors.New("a derived place derives nothing"), nil)
+		return failed(withReason(ReasonNotDerivable, errors.New("a derived place derives nothing")), nil)
 	}
 	reg := s.srv.peerReg
 	s.srv.expireOffered(ctx)
@@ -499,7 +505,7 @@ func (s *session) derive(ctx context.Context, verifier string) (agenttool.Result
 	reg.mu.Lock()
 	if b.next >= maxDerives {
 		reg.mu.Unlock()
-		return failed(fmt.Errorf("this session has derived %d places, the most it may in all: end the session and make another", maxDerives), nil)
+		return failed(withReason(ReasonCap, fmt.Errorf("this session has derived %d places, the most it may in all: end the session and make another", maxDerives)), nil)
 	}
 	// A place holds a slot until it is over or brought: an offered, a working, a resting
 	// and a held one (whose work waits for bring or drop).
@@ -511,13 +517,13 @@ func (s *session) derive(ctx context.Context, verifier string) (agenttool.Result
 	}
 	if len(holding) >= s.srv.o.Peers.max() {
 		reg.mu.Unlock()
-		return failed(fmt.Errorf("this place already holds %d derived places, the most it may (%s): bring a held one, or drop one", len(holding), strings.Join(holding, ", ")), nil)
+		return failed(withReason(ReasonCap, fmt.Errorf("this place already holds %d derived places, the most it may (%s): bring a held one, or drop one", len(holding), strings.Join(holding, ", "))), nil)
 	}
 	// The verifier is held at once, with no place id yet (such a child opens for no
 	// one), so two derives of one verifier at once cannot both pass.
 	if _, taken := reg.secrets[hash]; taken {
 		reg.mu.Unlock()
-		return failed(errors.New(verifierTaken), nil)
+		return failed(withReason(ReasonVerifierTaken, errors.New(verifierTaken)), nil)
 	}
 	b.next++
 	handle := "p" + strconv.Itoa(b.next)
@@ -573,13 +579,13 @@ func (s *session) deriveErr(err error) error {
 	}
 	switch {
 	case errors.Is(err, workspace.ErrDerivedDerives):
-		return errors.New("a derived place derives nothing")
+		return withReason(ReasonNotDerivable, errors.New("a derived place derives nothing"))
 	case errors.Is(err, workspace.ErrTooManyPlaces):
-		return errors.New("the maker holds as many places as it may: end one, and derive again")
+		return withReason(ReasonCap, errors.New("the maker holds as many places as it may: end one, and derive again"))
 	case errors.Is(err, workspace.ErrWider):
-		return errors.New("the derived place may not be wider than this one")
+		return withReason(ReasonNotDerivable, errors.New("the derived place may not be wider than this one"))
 	case errors.Is(err, workspace.ErrNotDerivable):
-		return errors.New("this place cannot be derived from (it is in mode rw, itself derived, not running, or made before pins were kept)")
+		return withReason(ReasonNotDerivable, errors.New("this place cannot be derived from (it is in mode rw, itself derived, not running, or made before pins were kept)"))
 	}
 	return s.cleanErr(err)
 }
@@ -614,7 +620,7 @@ func (s *session) drop(ctx context.Context, handle string) (agenttool.Result, er
 	state, holder := c.state, c.holder
 	if state == peerGone {
 		reg.mu.Unlock()
-		return failed(fmt.Errorf("%s is gone already (%s)", handle, c.reason), nil)
+		return failed(withReason(ReasonGone, fmt.Errorf("%s is gone already (%s)", handle, c.reason)), nil)
 	}
 	reg.mu.Unlock()
 	// The peer's session is cut off first, so that nothing holds the place.
@@ -640,6 +646,11 @@ func (c *child) openedOnce() bool {
 	return c.opened
 }
 
+// unknownHandle is the refusal of a handle no child of this session has, whoever's it is.
+func unknownHandle(handle string) error {
+	return withReason(ReasonUnknownHandle, fmt.Errorf("there is no derived place with the handle %q in this session", oneToken(handle)))
+}
+
 // childOf is the child with the handle in this session's book, or the refusal.
 func (s *session) childOf(handle string) (*child, error) {
 	b := s.book()
@@ -648,7 +659,7 @@ func (s *session) childOf(handle string) (*child, error) {
 	defer reg.mu.Unlock()
 	c, ok := b.children[handle]
 	if !ok {
-		return nil, fmt.Errorf("there is no derived place with the handle %q in this session", oneToken(handle))
+		return nil, unknownHandle(handle)
 	}
 	return c, nil
 }
@@ -728,10 +739,14 @@ func (r *Server) expireChild(c *child) {
 // This is the only road into a derived place: a place is opened by the hash of its
 // token, never by a handle.
 func (s *session) openDerived(ctx context.Context, sum [sha256.Size]byte) (agenttool.Result, error) {
-	refuse := func() (agenttool.Result, error) { return failed(errors.New(secretOpens), nil) }
+	// A token that opens nothing is always the one sentence, and an error that is ErrSecret;
+	// its reason says why, to the holder of a token the server knows.
+	refuse := func(code string) (agenttool.Result, error) {
+		return failed(withReason(code, ErrSecret), nil)
+	}
 	pm, ok := newPeerMaker(s.srv.o.Maker)
 	if !ok {
-		return refuse()
+		return refuse(ReasonNotServed)
 	}
 	s.srv.expireOffered(ctx)
 	s.mu.Lock()
@@ -751,9 +766,23 @@ func (s *session) openDerived(ctx context.Context, sum [sha256.Size]byte) (agent
 	c := reg.secrets[sum]
 	// One session at a time per token; only an offered or a resting place opens.
 	if c == nil || c.id == "" || c.holder != nil || (c.state != peerOffered && c.state != peerResting) {
+		code := ReasonUnknownToken
+		switch {
+		case c == nil || c.id == "":
+		case c.state == peerGone:
+			code = ReasonGone
+		case c.state == peerBrought:
+			code = ReasonBrought
+		case c.state == peerHeld:
+			code = ReasonHeld
+		case c.state == peerKept:
+			code = ReasonKept
+		default:
+			code = ReasonInUse
+		}
 		reg.mu.Unlock()
 		unmake()
-		return refuse()
+		return refuse(code)
 	}
 	c.holder = s
 	first := c.state == peerOffered
@@ -777,10 +806,13 @@ func (s *session) openDerived(ctx context.Context, sum [sha256.Size]byte) (agent
 			var pe *workspace.ParentEndedError
 			if errors.As(err, &pe) {
 				s.parentDeadReason(c, pe.Kind)
-				return refuse()
+				return refuse(ReasonGone)
 			}
-			if errors.Is(err, workspace.ErrPlaceGone) || errors.Is(err, workspace.ErrNotResting) {
-				return refuse()
+			if errors.Is(err, workspace.ErrPlaceGone) {
+				return refuse(ReasonGone)
+			}
+			if errors.Is(err, workspace.ErrNotResting) {
+				return refuse(ReasonInUse)
 			}
 			if text, ok := check.ServiceSentences(err, nil, false); ok {
 				return failed(&safeError{"the derived place could not be opened again: " + text, err}, nil)
@@ -1451,9 +1483,11 @@ func (s *session) bring(ctx context.Context, handle string) (agenttool.Result, e
 	switch state {
 	case peerHeld, peerBrought:
 	case peerGone:
-		return failed(fmt.Errorf("%s is gone (%s): nothing is held", handle, reason), nil)
+		return failed(withReason(ReasonGone, fmt.Errorf("%s is gone (%s): nothing is held", handle, reason)), nil)
+	case peerWorking:
+		return failed(withReason(ReasonInUse, fmt.Errorf("%s is %s: nothing is held yet; its peer has not returned", handle, state)), nil)
 	default:
-		return failed(fmt.Errorf("%s is %s: nothing is held yet; its peer has not returned", handle, state), nil)
+		return failed(withReason(ReasonNotReturned, fmt.Errorf("%s is %s: nothing is held yet; its peer has not returned", handle, state)), nil)
 	}
 	// The maker writes the refs under the handle itself: no name it holds for the derived
 	// place reaches this one.

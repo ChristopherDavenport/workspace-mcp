@@ -612,6 +612,18 @@ process holds them all, so a peer's place can be opened by a connection of anoth
 
 A Go program serves the same over its own listener with `box.Server.HTTPHandler`.
 
+### Why a peer-place call was refused
+
+A refusal of `derive`, `reissue`, `drop` and `bring` carries a fixed reason code beside its sentence, so a client does
+not match text: `unknown-handle` (another session's handle too), `held` (the work waits to be brought), `in-use` (a
+session holds the place), `gone`, `brought`, `verifier-taken`, `verifier-malformed`, `verifier-empty`,
+`record-write-failed` (nothing was changed), `cap`, `not-served` (the maker keeps no peers' places), `not-derivable`,
+`not-returned` (bring before the peer returned) and `kept` (see below). It is the `reason` member of the result's
+failure record: `connect.Reason(err)` reads it from an executor's error, over the wire or in process. A place token that
+opens nothing is `box.ErrSecret` from `Server.ConnectDerived`, which also answers `errors.Is` for the sentinel of its
+reason (`box.ErrInUse`, `ErrGone`, ...), and over HTTP a 403 with the reason in `X-Workspace-Reason`. Once a place was
+returned, brought or dropped its token is forgotten, and its reason is `unknown-token`: `derived` says the state.
+
 ### A peer's place is reached through a session of its own
 
 There is no `place` argument (it was `place_argument` in the box config): a call acts in the place of the

@@ -157,7 +157,7 @@ func (h *connHandler) classify(got string, ok bool) (kind int, sum [sha256.Size]
 
 // delayed answers a request that holds no valid credential: after the fixed second,
 // with code and body, and at most maxWrongPending at once (429 at once beyond that).
-func (h *connHandler) delayed(w http.ResponseWriter, r *http.Request, code int, body string) {
+func (h *connHandler) delayed(w http.ResponseWriter, r *http.Request, code int, body, reason string) {
 	h.mu.Lock()
 	if h.waiting >= maxWrongPending {
 		h.mu.Unlock()
@@ -174,6 +174,9 @@ func (h *connHandler) delayed(w http.ResponseWriter, r *http.Request, code int, 
 	h.sleep(r.Context(), h.wrongDelay)
 	if code == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
+	}
+	if reason != "" {
+		w.Header().Set(ReasonHeader, reason)
 	}
 	if body == "" {
 		w.WriteHeader(code)
@@ -205,10 +208,11 @@ func (h *connHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	bound := a != nil && a.boundTo(kind, sum)
 	if !bound && kind == kindUnknown {
-		h.delayed(w, r, http.StatusUnauthorized, "")
+		h.delayed(w, r, http.StatusUnauthorized, "", "")
 		return
 	}
 	if a != nil && !bound {
+		w.Header().Set(ReasonHeader, ReasonWrongBearer)
 		http.Error(w, sessionBearer, http.StatusForbidden)
 		return
 	}
@@ -269,7 +273,7 @@ func (h *connHandler) start(w http.ResponseWriter, r *http.Request, kind int, su
 		if err := conn.redeem(r.Context(), sum); err != nil {
 			conn.Release()
 			if errors.Is(err, ErrSecret) {
-				h.delayed(w, r, http.StatusForbidden, secretOpens)
+				h.delayed(w, r, http.StatusForbidden, secretOpens, reasonOf(err))
 				return
 			}
 			http.Error(w, redeemFailed, http.StatusBadGateway)

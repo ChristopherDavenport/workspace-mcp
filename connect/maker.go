@@ -64,6 +64,7 @@ func checkMakerSet(x Executor) error {
 type makerFailure struct {
 	ModeUnsupported bool            `json:"mode_unsupported,omitempty"`
 	Partial         json.RawMessage `json:"partial,omitempty"`
+	Reason          string          `json:"reason,omitempty"`
 }
 
 // Maker is the client of the maker offering x serves: a workspace.Maker
