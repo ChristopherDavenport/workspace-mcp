@@ -125,6 +125,7 @@ type Server struct {
 	// tools' place (ServeOptions.ServerStatements), by name.
 	servers []serverStatement
 
+	stop     chan struct{} // closed by Close
 	mu       sync.Mutex
 	middle   []sdk.Middleware
 	sessions map[*sdk.ServerSession]*sessionTools
@@ -192,7 +193,7 @@ func NewServer(o ServeOptions, env toolset.Env, sets ...toolset.Builder) (*Serve
 		// One Files for every session, so that they share the write lock.
 		env.Files = tools.NewFiles(env.Workspace)
 	}
-	s := &Server{o: o, sets: sets, env: env, ceiling: o.MaxReadBytes, sessions: map[*sdk.ServerSession]*sessionTools{}}
+	s := &Server{o: o, sets: sets, env: env, ceiling: o.MaxReadBytes, sessions: map[*sdk.ServerSession]*sessionTools{}, stop: make(chan struct{})}
 	if s.ceiling == 0 {
 		s.ceiling = tools.DefaultMaxRead
 	}
@@ -236,7 +237,12 @@ func NewServer(o ServeOptions, env toolset.Env, sets ...toolset.Builder) (*Serve
 		s.procs = mcpworkspace.NewProcesses(env.Workspace)
 		if o.Done != nil {
 			go func(procs *mcpworkspace.Processes) {
-				<-o.Done
+				// Ends with the server's Close as well as with Done, so that a server whose Done
+				// never closes leaves no goroutine behind.
+				select {
+				case <-o.Done:
+				case <-s.stop:
+				}
 				procs.Close()
 			}(s.procs)
 		}
@@ -491,6 +497,9 @@ func (s *Server) endSession(ss *sdk.ServerSession) {
 // closes the workspace after it.
 func (s *Server) Close() error {
 	s.mu.Lock()
+	if !s.closed {
+		close(s.stop)
+	}
 	s.closed = true
 	open := slices.Collect(maps.Values(s.sessions))
 	clear(s.sessions)
