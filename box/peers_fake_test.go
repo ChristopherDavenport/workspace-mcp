@@ -31,7 +31,9 @@ type peerFake struct {
 	rested   []string
 	restErr  error // Rest fails with it, when set
 	dropErr  error // Drop fails with it, when set
+	listErr  error // Derived fails with it, when set
 	reopened []string
+	swept    []workspace.Swept // what Sweep answers
 
 	// returnGate and returnEntered hold a child's Return once it has begun, to force an
 	// interleaving: the Return sends on returnEntered, then waits for returnGate.
@@ -178,6 +180,9 @@ func (m *peerFake) Drop(_ context.Context, id string) (workspace.Dropped, error)
 func (m *peerFake) Derived(_ context.Context, parent string) ([]workspace.DerivedChild, error) {
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
 	var out []workspace.DerivedChild
 	for _, id := range m.order {
 		if k := m.kids[id]; k.parent == parent {
@@ -185,6 +190,12 @@ func (m *peerFake) Derived(_ context.Context, parent string) ([]workspace.Derive
 		}
 	}
 	return out, nil
+}
+
+func (m *peerFake) Sweep(context.Context) ([]workspace.Swept, error) {
+	m.pmu.Lock()
+	defer m.pmu.Unlock()
+	return m.swept, nil
 }
 
 // Return of a child holds its heads; of a parent, ends its children.

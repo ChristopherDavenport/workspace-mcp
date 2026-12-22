@@ -214,10 +214,18 @@ const maxDerives = 256
 
 // book is a parent session's record of its handles.
 type book struct {
+	// next is the number of the last handle given, by this session or by one before it
+	// that held the same persistent place; derived counts this session's derives alone,
+	// which is what maxDerives bounds.
 	next     int
+	derived  int
 	children map[string]*child
 	order    []string
 	ended    []string // the handles of gone children, oldest first
+	// unchecked are the children the record names that this session could not check, since
+	// the maker could not list the place's derived places: not in children, and written
+	// through (snapshot) for a later session.
+	unchecked []keptPeer
 }
 
 func (s *session) book() *book {
@@ -368,6 +376,7 @@ const (
 	reissueKept  = "this derived place is kept by the maker and this process cannot open it, so it cannot be reissued: drop it"
 	reissueGone  = "this derived place is over, so it cannot be reissued"
 	reissueWrite = "the record of the derived places could not be written, so nothing was changed"
+	deriveWrite  = "the record of the derived places could not be written, so no place was derived"
 )
 
 func (s *session) reissueTool() agenttool.Tool {
@@ -427,7 +436,7 @@ func (s *session) reissue(handle, verifier string) (agenttool.Result, error) {
 		return failed(withReason(ReasonVerifierTaken, errors.New(verifierTaken)), nil)
 	}
 	if persist {
-		if writeKept(path, r.snapshot(st, c, hash)) != nil {
+		if r.writeRecord(path, r.snapshot(st, c, hash)) != nil {
 			return failed(withReason(ReasonRecordWriteFailed, errors.New(reissueWrite)), nil)
 		}
 	}
@@ -506,7 +515,7 @@ func (s *session) derive(ctx context.Context, verifier string) (agenttool.Result
 	b := s.book()
 	// A slot is taken before the maker is asked, so two derives at once do not pass the cap.
 	reg.mu.Lock()
-	if b.next >= maxDerives {
+	if b.derived >= maxDerives {
 		reg.mu.Unlock()
 		return failed(withReason(ReasonCap, fmt.Errorf("this session has derived %d places, the most it may in all: end the session and make another", maxDerives)), nil)
 	}
@@ -529,6 +538,7 @@ func (s *session) derive(ctx context.Context, verifier string) (agenttool.Result
 		return failed(withReason(ReasonVerifierTaken, errors.New(verifierTaken)), nil)
 	}
 	b.next++
+	b.derived++
 	handle := "p" + strconv.Itoa(b.next)
 	c := &child{reg: reg, parent: s, handle: handle, state: peerOffered, derivedAt: s.srv.o.Peers.now(), hash: hash, hasSecret: true}
 	reg.secrets[hash] = c
@@ -568,7 +578,25 @@ func (s *session) derive(ctx context.Context, verifier string) (agenttool.Result
 		c.timer = time.AfterFunc(s.srv.o.Peers.age(), func() { s.srv.expireChild(c) })
 	}
 	reg.mu.Unlock()
-	s.srv.persistPeers(s)
+	// The handle is answered only once its number is on disk: a later process would give it
+	// again otherwise. next stays raised, so this process does not give it again either.
+	if s.srv.persistPeers(s) != nil {
+		reg.mu.Lock()
+		// Gone, so that an open of it in flight takes nothing.
+		c.state, c.reason = peerGone, deriveWrite
+		holder := c.holder
+		reg.mu.Unlock()
+		if holder != nil {
+			holder.markGone(errors.New(deriveWrite))
+		}
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.srv.returnTimeout())
+		// A place the maker cannot drop is in no book and no record: the parent's end, or the
+		// next find, ends it.
+		_, _ = pm.places.Drop(dctx, made.ID)
+		cancel()
+		giveUp()
+		return failed(withReason(ReasonRecordWriteFailed, errors.New(deriveWrite)), nil)
+	}
 	return done(DeriveResult{Handle: handle, Tree: tree, OfferedFor: s.srv.o.Peers.age().String(), Connect: s.srv.connectInfo()}, nil)
 }
 
@@ -809,6 +837,7 @@ func (s *session) openDerived(ctx context.Context, sum [sha256.Size]byte) (agent
 			var pe *workspace.ParentEndedError
 			if errors.As(err, &pe) {
 				s.parentDeadReason(c, pe.Kind)
+				s.srv.forgetPeers(pe.Parent)
 				return refuse(ReasonGone)
 			}
 			if errors.Is(err, workspace.ErrPlaceGone) {
@@ -922,6 +951,7 @@ func (s *session) childFinished(name string, err error) {
 		if errors.As(err, &pe) {
 			s.markGone(fmt.Errorf("the parent place ended (%s), so this place is over", pe.Kind))
 			c.reg.parentOf(c).endChild(c, "parent "+pe.Kind)
+			s.srv.forgetPeers(pe.Parent)
 		}
 		return
 	}
@@ -967,6 +997,7 @@ func (s *session) settleChild(m workspace.Made) error {
 		var pe *workspace.ParentEndedError
 		if errors.As(err, &pe) {
 			c.reg.parentOf(c).endChild(c, "parent "+pe.Kind)
+			s.srv.forgetPeers(pe.Parent)
 			return nil
 		}
 		reg.mu.Lock()
@@ -991,7 +1022,9 @@ func (s *session) settleChild(m workspace.Made) error {
 // whose work would be lost: an offered, working or resting one (a peer's unreturned
 // work), or a held one that was not brought (the heads it holds). The refusal lists
 // each handle with its state and, for a held one, its heads, and says how to end the
-// place anyway (drop_peers). A brought or gone place never blocks.
+// place anyway (drop_peers). A brought or gone place never blocks. A child the record
+// names that this session could not check (uncheckedLive) blocks too, named by its handle:
+// the maker would end it with the parent.
 func (s *session) peersBlockEnd(ctx context.Context, name string, drop bool) error {
 	if drop || s.child != nil {
 		return nil
@@ -1000,20 +1033,31 @@ func (s *session) peersBlockEnd(ctx context.Context, name string, drop bool) err
 	if !ok {
 		return nil
 	}
+	// Counted first: a session with unchecked children may have none in its book, and a
+	// listing that still fails must not let them through.
+	unchecked := s.uncheckedPeers()
 	s.mu.Lock()
 	has := s.peers != nil && len(s.peers.children) > 0
 	s.mu.Unlock()
-	if !has {
+	if !has && len(unchecked) == 0 {
 		return nil
 	}
 	m, err := s.livePlace()
 	if err != nil {
 		return nil
 	}
-	views, err := s.peerViews(ctx, pm, m)
-	if err != nil {
-		return nil
+	var views []PeerView
+	if has {
+		views, err = s.peerViews(ctx, pm, m)
+		if err != nil {
+			if len(unchecked) == 0 {
+				return nil
+			}
+			// The book's own word of each, so that one refusal names both kinds.
+			views = s.bookViews()
+		}
 	}
+	unchecked = uncheckedLive(ctx, pm, m, unchecked)
 	var lost []string
 	for _, v := range views {
 		switch v.State {
@@ -1035,10 +1079,72 @@ func (s *session) peersBlockEnd(ctx context.Context, name string, drop bool) err
 			lost = append(lost, v.Handle+" is held, not brought: its heads ("+strings.Join(heads, ", ")+") are dropped")
 		}
 	}
+	listed := len(lost)
+	if len(unchecked) > 0 {
+		handles := make([]string, len(unchecked))
+		for i, e := range unchecked {
+			handles[i] = oneToken(e.Handle)
+		}
+		lost = append(lost, fmt.Sprintf("%d that its record names could not be checked, since the maker could not list them (%s): their work may be lost", len(unchecked), strings.Join(handles, ", ")))
+	}
 	if len(lost) == 0 {
 		return nil
 	}
-	return s.cleanErr(fmt.Errorf("%s is not done: this place still holds derived places that would be lost: %s. Bring the held ones and wait for or drop the others, or call %s again with drop_peers set to drop them all. If this session closes with them live instead, the place is kept and their work is dropped with it after Peers.LeftMaxAge (an hour)", name, strings.Join(lost, "; "), name))
+	// Only a persistent place found again has unchecked children, so making it again is a
+	// way out for them.
+	var ways string
+	switch {
+	case len(unchecked) == 0:
+		ways = fmt.Sprintf("Bring the held ones and wait for or drop the others, or call %s again with drop_peers set to drop them all. If this session closes with them live instead, the place is kept and their work is dropped with it after Peers.LeftMaxAge (an hour)", name)
+	case listed == 0:
+		ways = fmt.Sprintf("End this session and make the place again to have them listed, or call %s again with drop_peers set to drop them all", name)
+	default:
+		ways = fmt.Sprintf("Bring the held ones and wait for or drop the others; end this session and make the place again to have the unchecked ones listed; or call %s again with drop_peers set to drop them all", name)
+	}
+	return s.cleanErr(fmt.Errorf("%s is not done: this place still holds derived places that would be lost: %s. %s", name, strings.Join(lost, "; "), ways))
+}
+
+// uncheckedPeers is a copy of the record's children this session could not check.
+func (s *session) uncheckedPeers() []keptPeer {
+	b := s.book()
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	return slices.Clone(b.unchecked)
+}
+
+// uncheckedLive is those of the unchecked children that may still hold work: all of them
+// while the maker cannot list the place's derived places, else those it reports neither
+// gone nor brought.
+func uncheckedLive(ctx context.Context, pm peerMaker, m workspace.Made, unchecked []keptPeer) []keptPeer {
+	if len(unchecked) == 0 {
+		return nil
+	}
+	list, err := pm.places.Derived(ctx, m.ID)
+	if err != nil {
+		return unchecked
+	}
+	held := map[string]bool{}
+	for _, d := range list {
+		held[d.ID] = d.State != workspace.StateGone && d.State != workspace.StateBrought
+	}
+	return slices.DeleteFunc(unchecked, func(e keptPeer) bool { return !held[e.ID] })
+}
+
+// bookViews is the book's children as this session last knew them, for when the maker
+// cannot be asked.
+func (s *session) bookViews() []PeerView {
+	b := s.book()
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	var out []PeerView
+	for _, h := range b.order {
+		if c := b.children[h]; c != nil {
+			out = append(out, PeerView{Handle: h, State: c.state})
+		}
+	}
+	return out
 }
 
 // short is an oid as the refusal shows it.
@@ -1061,15 +1167,17 @@ func (s *session) reclaimOrphans(ctx context.Context, m workspace.Made) {
 	if !ok {
 		return
 	}
-	list, err := pm.places.Derived(ctx, m.ID)
-	if err != nil {
-		return
-	}
 	reg := s.srv.peerReg
-	adopted, dropped := 0, 0
 	// What an earlier process recorded of this place's children: those the maker still
 	// holds are rebuilt, with their secrets, and not dropped.
 	kept, readable := s.srv.loadPeers(m.ID)
+	// The numbering goes on from the record's, whether a child is left or not and whatever
+	// its version, and it is taken before the maker is asked, so a listing that fails does
+	// not start it over.
+	b := s.book()
+	reg.mu.Lock()
+	b.next = max(b.next, kept.Next)
+	reg.mu.Unlock()
 	if !readable {
 		// A record of a later version: nothing is adopted or dropped from it, and the
 		// file is never rewritten by this session.
@@ -1078,6 +1186,12 @@ func (s *session) reclaimOrphans(ctx context.Context, m workspace.Made) {
 		s.mu.Unlock()
 		return
 	}
+	list, err := pm.places.Derived(ctx, m.ID)
+	if err != nil {
+		s.keepUnchecked(kept)
+		return
+	}
+	adopted, dropped := 0, 0
 	restored := map[string]bool{}
 	for _, d := range list {
 		if d.State == workspace.StateGone {
@@ -1128,6 +1242,40 @@ func (s *session) reclaimOrphans(ctx context.Context, m workspace.Made) {
 	s.srv.persistPeers(s)
 	s.mu.Lock()
 	s.adopted, s.orphans = adopted, dropped
+	s.mu.Unlock()
+}
+
+// keepUnchecked is what a session does with the record's children when the maker could not
+// list the place's derived places. Those this server holds are adopted, which asks the maker
+// nothing. The others are kept as the record has them and written through, so that a later
+// session restores them: were they left out of the next write, a later find would drop them
+// as orphans.
+func (s *session) keepUnchecked(kept keptPeers) {
+	reg := s.srv.peerReg
+	var unchecked []keptPeer
+	adopted := 0
+	for _, e := range kept.Peers {
+		reg.mu.Lock()
+		var known *child
+		for c := range reg.all {
+			if c.id == e.ID && c.state != peerGone {
+				known = c
+			}
+		}
+		reg.mu.Unlock()
+		if known == nil {
+			unchecked = append(unchecked, e)
+			continue
+		}
+		s.adopt(known)
+		adopted++
+	}
+	b := s.book()
+	reg.mu.Lock()
+	b.unchecked = unchecked
+	reg.mu.Unlock()
+	s.mu.Lock()
+	s.adopted = adopted
 	s.mu.Unlock()
 }
 
@@ -1529,6 +1677,9 @@ func (s *session) peerNotes() []workspace.Note {
 	if s.child == nil && refused {
 		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: "the record of this place's derived places is of a version this server does not read: none was adopted or dropped, and the record was left as it is"})
 	}
+	if n := s.uncheckedCount(); s.child == nil && n > 0 {
+		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("the maker could not list this place's derived places: %d that the record names are not listed here, and the record keeps them for a later session", n)})
+	}
 	if s.child == nil && nkept > 0 {
 		notes = append(notes, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("%d derived places the maker still holds could not be opened by this process: derived lists them as kept, and none was dropped; drop ends one", nkept)})
 	}
@@ -1635,6 +1786,15 @@ func (r *Server) endLeft(ctx context.Context) {
 			r.record(fmt.Errorf("the left place was not returned: %w", err))
 		}
 	}
+}
+
+// uncheckedCount is how many children of the record the session could not check.
+func (s *session) uncheckedCount() int {
+	b := s.book()
+	reg := s.srv.peerReg
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	return len(b.unchecked)
 }
 
 // keptCount is how many of the session's children are in the state kept.

@@ -27,7 +27,7 @@ const (
 	// ReasonVerifierEmpty: the verifier is the hash of an empty token.
 	ReasonVerifierEmpty = "verifier-empty"
 	// ReasonRecordWriteFailed: the record of the parent's children could not be written,
-	// so nothing was changed.
+	// so nothing was changed (reissue) or no place was derived (derive).
 	ReasonRecordWriteFailed = "record-write-failed"
 	// ReasonCap: the session holds as many derived places as it may.
 	ReasonCap = "cap"

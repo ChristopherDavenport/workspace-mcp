@@ -407,7 +407,12 @@ func TestDropEndsARestingChildThatCannotBeReissuedAndFreesItsSlot(t *testing.T) 
 			if len(k.m.dropped) != 1 {
 				t.Errorf("the maker dropped %v", k.m.dropped)
 			}
-			p.must("derive", `{"verifier":"`+v+`"}`) // the slot is free
+			// The slot is free. The record is made writable again first: a derive that cannot
+			// be recorded fails.
+			if err := os.RemoveAll(k.peersFile() + ".tmp"); err != nil {
+				t.Fatal(err)
+			}
+			p.must("derive", `{"verifier":"`+v+`"}`)
 		})
 	}
 }
