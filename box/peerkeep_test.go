@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ChristopherDavenport/workspace-mcp/connect"
+
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 )
 
@@ -227,15 +229,23 @@ func (k *procKit) editRecord(edit func(map[string]any)) {
 	}
 }
 
-// A child the record names is never dropped for being unusable: it is listed as kept
-// (under its recorded handle, or "?"), the statement says so, and the record keeps it.
-func TestAChildTheRecordNamesIsKeptWhenItCannotBeRebuilt(t *testing.T) {
+// A child the record names is never dropped for being unusable, and none is left with no handle:
+// a hash that is not one means the child has none (it needs reissue), a handle of no use goes to
+// the next free one, and a child this process cannot open is kept, in the book, where drop
+// ends it.
+func TestAChildTheRecordNamesIsRebuiltWhateverIsWrongWithItsEntry(t *testing.T) {
 	for _, tc := range []struct {
-		name, handle string
-		edit         func(map[string]any)
+		name, handle, state string
+		edit                func(map[string]any)
+		note                string
 	}{
-		{"a bad hash", "p1", func(e map[string]any) { e["hash"] = "zz" }},
-		{"a malformed handle", "?", func(e map[string]any) { e["handle"] = "x1" }},
+		{"a bad hash", "p1", "resting", func(e map[string]any) { e["hash"] = "zz" }, ""},
+		{"a malformed handle", "p2", "resting", func(e map[string]any) { e["handle"] = "x1" }, "handles renumbered"},
+		{"an unopened child with no statement to open it by", "p1", "kept", func(e map[string]any) {
+			e["state"] = "offered"
+			delete(e, "opened")
+			delete(e, "made")
+		}, "could not be opened by this process"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := newProcKit(t)
@@ -252,19 +262,37 @@ func TestAChildTheRecordNamesIsKeptWhenItCannotBeRebuilt(t *testing.T) {
 				t.Errorf("the maker dropped %v; a named child is never dropped", k.m.dropped)
 			}
 			v := k.views(b)[tc.handle]
-			if v.State != "kept" || v.Reason != keptReason {
+			if v.State != tc.state {
 				t.Errorf("the child as derived lists it: %+v", v)
 			}
-			if !strings.Contains(statement, "could not be opened by this process") {
+			if tc.state == "kept" && v.Reason != keptReason {
+				t.Errorf("reason %q", v.Reason)
+			}
+			if tc.note != "" && !strings.Contains(statement, tc.note) {
 				t.Errorf("the statement says nothing of it: %s", statement)
 			}
 			raw, err := os.ReadFile(k.peersFile())
 			if err != nil || !strings.Contains(string(raw), k.m.order[0]) {
 				t.Errorf("the record no longer names the child: %s, %v", raw, err)
 			}
+			// Whatever it is, the child has a road: reissue (a resting one) or drop (any).
+			_, nv := mintToken(t)
+			if tc.state == "resting" {
+				b.must("reissue", reissueArgsFor(tc.handle, nv))
+			} else if text, isErr := b.do("reissue", reissueArgsFor(tc.handle, nv)); !isErr || reasonSentence(text) != reissueKept {
+				t.Errorf("reissue of a kept child: %q, %v", text, isErr)
+			}
+			if got := decodeAs[DropResult](t, b.must("drop", `{"handle":"`+tc.handle+`"}`)); got.Handle != tc.handle {
+				t.Errorf("drop: %+v", got)
+			}
+			if len(k.m.dropped) != 1 {
+				t.Errorf("the maker dropped %v", k.m.dropped)
+			}
 		})
 	}
 }
+
+func reasonSentence(text string) string { return text }
 
 // A child the maker reports as working at find was left by a crashed process: it is
 // rested first and the old secret opens it. If the rest fails it is kept, not dropped.
@@ -289,7 +317,7 @@ func TestAWorkingChildAtFindIsRestedFirst(t *testing.T) {
 		k.open(d.Secret).must("status", `{}`)
 	})
 	t.Run("a rest that fails keeps the child", func(t *testing.T) {
-		k := newProcKit(t)
+		k := newProcKit(t, func(o *Options) { o.Peers.Max = 1 })
 		a := k.parent()
 		k.derive(a)
 		k.close(a)
@@ -302,6 +330,32 @@ func TestAWorkingChildAtFindIsRestedFirst(t *testing.T) {
 		}
 		if v := k.views(b)["p1"]; v.State != "kept" {
 			t.Errorf("p1: %+v", v)
+		}
+		// It holds a slot against the cap, bring and reissue refuse it by reason, a new process
+		// still finds it kept (the record names it), and drop ends it.
+		_, nv := mintToken(t)
+		for tool, args := range map[string]string{"reissue": reissueArgsFor("p1", nv), "bring": `{"handle":"p1"}`} {
+			res, err := b.r.Call(bounded(t), call(tool, args))
+			_ = res
+			if connect.Reason(err) != ReasonKept {
+				t.Errorf("%s of a kept child: %v", tool, err)
+			}
+		}
+		if res, err := b.r.Call(bounded(t), call("derive", `{"verifier":"`+nv+`"}`)); connect.Reason(err) != ReasonCap {
+			t.Errorf("a kept child holds no slot: %v %v", res, err)
+		}
+		k.restart()
+		c := k.session()
+		c.must("make", `{"persistent":true}`)
+		if v := k.views(c)["p1"]; v.State != "kept" {
+			t.Errorf("p1 after another restart: %+v", v)
+		}
+		k.m.restErr = nil
+		if got := decodeAs[DropResult](t, c.must("drop", `{"handle":"p1"}`)); got.Was != "kept" {
+			t.Errorf("drop: %+v", got)
+		}
+		if v := k.views(c)["p1"]; v.State != "gone" {
+			t.Errorf("p1 after drop: %+v", v)
 		}
 	})
 }

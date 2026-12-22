@@ -4,8 +4,11 @@ package box
 // verifier; the bearer of a connection names its principal and binds its session.
 
 import (
+	"os"
+
 	"context"
 	"encoding/json"
+	"github.com/ChristopherDavenport/workspace-mcp/connect"
 	"io"
 	"net/http"
 	"strings"
@@ -345,5 +348,20 @@ func TestABrowsersRequestIsRefusedAtOnceAndTakesNoDelayedSlot(t *testing.T) {
 	close(release)
 	if code := <-answered; code != http.StatusUnauthorized {
 		t.Errorf("an unknown bearer after the browsers': %d, want 401", code)
+	}
+}
+
+// deriveOver derives over the remote r with a minted token.
+func (k *peerKit) deriveOver(r *connect.Remote) derivedPlace {
+	k.t.Helper()
+	p := &psession{cli: cli{t: k.t, r: r}}
+	return k.derive(p)
+}
+
+// mkdirTmp makes a directory at path: a file name taken, so a write to it fails.
+func mkdirTmp(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
 	}
 }

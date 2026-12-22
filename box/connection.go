@@ -136,9 +136,7 @@ func (c *Conn) redeem(ctx context.Context, sum [sha256.Size]byte) error {
 	defer c.s.ends.Done()
 	_, err := c.sess.openDerived(ctx, sum)
 	if err != nil {
-		if err.Error() == secretOpens {
-			return ErrSecret
-		}
+		// A refusal is ErrSecret (errors.Is) with the reason of why, Err... of the reasons.
 		return err
 	}
 	c.sess.mu.Lock()

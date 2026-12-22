@@ -375,6 +375,9 @@ func partialOf(v any) json.RawMessage {
 type failure struct {
 	ModeUnsupported bool            `json:"mode_unsupported,omitempty"`
 	Partial         json.RawMessage `json:"partial,omitempty"`
+	// Reason is the stable code of a refusal of the peer-place tools (Reason...), "" for
+	// any other error.
+	Reason string `json:"reason,omitempty"`
 }
 
 // RecordNS names the record's namespace (agenttool.Recordable).
@@ -384,8 +387,8 @@ func (failure) RecordNS() string { return maker.RecordNS }
 // partial result and the mode flag when there is either.
 func failed(err error, partial json.RawMessage) (agenttool.Result, error) {
 	res := agenttool.Text(err.Error())
-	f := failure{Partial: partial, ModeUnsupported: errors.Is(err, workspace.ErrModeUnsupported)}
-	if f.Partial != nil || f.ModeUnsupported {
+	f := failure{Partial: partial, ModeUnsupported: errors.Is(err, workspace.ErrModeUnsupported), Reason: reasonOf(err)}
+	if f.Partial != nil || f.ModeUnsupported || f.Reason != "" {
 		res.Details = f
 	}
 	return res, err

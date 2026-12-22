@@ -829,6 +829,9 @@ func (r *Remote) Call(ctx context.Context, c Call) (agenttool.Result, error) {
 		return agenttool.Result{}, err
 	}
 	res, err := t.Execute(ctx, c.Call)
+	if err != nil {
+		err = withReason(res.Details, err)
+	}
 	// A tool's own error comes with its result's details; the
 	// connection's comes with none.
 	if err != nil && res.Details == nil && ctx.Err() == nil && r.lostUnder(cn, err) {

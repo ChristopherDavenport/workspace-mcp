@@ -75,7 +75,6 @@ type session struct {
 	renamed       []string                // the adopted handles that were renumbered
 	orphans       int                     // the derived places dropped when this session took its place over
 	keptRefused   bool                    // the record is of a version this server does not read: it is left as it is
-	keptKids      []keptKid               // children the record names that this process could not rebuild; never dropped
 	issued        map[string]string       // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
 	child         *child                  // the derived place this session opened, when it did
 	goneErr       error                   // why every tool is refused: the place is over (dropped, or its parent ended)
