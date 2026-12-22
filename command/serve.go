@@ -39,7 +39,7 @@ var kinds = []string{workspace.KindLocal, workspace.KindContainer, workspace.Kin
 
 // parseServe is serve's flags, checked and turned into the directory and the options the
 // server takes; code is -1 to go on, or the exit status of a usage error or of -h.
-func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int) {
+func parseServe(args []string, std Stdio, o Options) (so ServeOptions, vso serveOptions, code int) {
 	name := o.name() + " serve"
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(std.Err)
@@ -70,31 +70,31 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 	})
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return ServeOptions{}, 0
+			return ServeOptions{}, serveOptions{}, 0
 		}
-		return ServeOptions{}, 2
+		return ServeOptions{}, serveOptions{}, 2
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(std.Err, "%s: unexpected argument %q\n", name, fs.Arg(0))
-		return ServeOptions{}, 2
+		return ServeOptions{}, serveOptions{}, 2
 	}
 	if *maxRead < 0 {
 		fmt.Fprintf(std.Err, "%s: --max-read %d is negative\n", name, *maxRead)
-		return ServeOptions{}, 2
+		return ServeOptions{}, serveOptions{}, 2
 	}
 	if !slices.Contains(kinds, *kind) {
 		fmt.Fprintf(std.Err, "%s: --kind %q: want one of %s\n", name, *kind, strings.Join(kinds, ", "))
-		return ServeOptions{}, 2
+		return ServeOptions{}, serveOptions{}, 2
 	}
 	for _, f := range []struct{ flag, value string }{{"--ref", *ref}, {"--instance", *instance}, {"--project", *project}} {
 		if hasControl(f.value) {
 			fmt.Fprintf(std.Err, "%s: %s %q: want no control character, since it lands in session files a program may publish\n", name, f.flag, f.value)
-			return ServeOptions{}, 2
+			return ServeOptions{}, serveOptions{}, 2
 		}
 	}
 	if *kind == workspace.KindLocal && *ref != "" {
 		fmt.Fprintf(std.Err, "%s: --ref %q: a local workspace has no ref; --ref goes with --kind container or remote\n", name, *ref)
-		return ServeOptions{}, 2
+		return ServeOptions{}, serveOptions{}, 2
 	}
 	if *kind == workspace.KindContainer && !imageDigest.MatchString(*ref) {
 		// A container's ref is its image's digest, and the container and
@@ -104,11 +104,11 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 			got = fmt.Sprintf("%q", *ref)
 		}
 		fmt.Fprintf(std.Err, "%s: --kind container needs --ref, the digest of the container's image (sha256:<64 hex>, as docker inspect -f '{{.Image}}' <container> prints it), not %s; the container's ID goes in --instance, and a name that outlives the container in --project\n", name, got)
-		return ServeOptions{}, 2
+		return ServeOptions{}, serveOptions{}, 2
 	}
 	if hasControl(*host) || strings.ContainsFunc(*host, func(r rune) bool { return r == '@' || unicode.IsSpace(r) }) {
 		fmt.Fprintf(std.Err, "%s: --host %q: want a host name or ssh alias, with no @, white space or control character, since it lands in session files a program may publish\n", name, *host)
-		return ServeOptions{}, 2
+		return ServeOptions{}, serveOptions{}, 2
 	}
 	if *kind == workspace.KindRemote && *ref == "" {
 		if h, err := os.Hostname(); err == nil {
@@ -117,14 +117,14 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 	}
 	if *placeFile != "" && *placeJSON != "" {
 		fmt.Fprintf(std.Err, "%s: --place and --place-json both give the made part; give one\n", name)
-		return ServeOptions{}, 2
+		return ServeOptions{}, serveOptions{}, 2
 	}
 	var made *workspace.Place
 	if *placeJSON != "" {
 		p, err := parsePlace([]byte(*placeJSON))
 		if err != nil {
 			fmt.Fprintf(std.Err, "%s: --place-json: %v\n", name, err)
-			return ServeOptions{}, 2
+			return ServeOptions{}, serveOptions{}, 2
 		}
 		made = p
 	}
@@ -134,12 +134,12 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 				err = errors.New("the made part must be outside the served directory, where the tools cannot rewrite it")
 			}
 			fmt.Fprintf(std.Err, "%s: --place %s: %v\n", name, *placeFile, err)
-			return ServeOptions{}, 2
+			return ServeOptions{}, serveOptions{}, 2
 		}
 		p, err := loadPlace(*placeFile)
 		if err != nil {
 			fmt.Fprintf(std.Err, "%s: --place %s: %v\n", name, *placeFile, err)
-			return ServeOptions{}, 2
+			return ServeOptions{}, serveOptions{}, 2
 		}
 		made = p
 	}
@@ -150,7 +150,7 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 	if *serversFile != "" {
 		if !*processes {
 			fmt.Fprintf(std.Err, "%s: --servers needs --processes, through which a client starts a server\n", name)
-			return ServeOptions{}, 2
+			return ServeOptions{}, serveOptions{}, 2
 		}
 		s, err := loadServers(*serversFile, *dirFlag)
 		if err == nil {
@@ -158,13 +158,13 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 		}
 		if err != nil {
 			fmt.Fprintf(std.Err, "%s: --servers %s: %v\n", name, *serversFile, err)
-			return ServeOptions{}, 2
+			return ServeOptions{}, serveOptions{}, 2
 		}
 		servers = s
 	}
 	if *languageMax < 0 {
 		fmt.Fprintf(std.Err, "%s: --language-servers-max %d is negative\n", name, *languageMax)
-		return ServeOptions{}, 2
+		return ServeOptions{}, serveOptions{}, 2
 	}
 	checks := o.Checks
 	checkKept, checkClip := o.CheckKeptRuns, o.CheckClipBytes
@@ -176,12 +176,12 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 				err = errors.New("it must be outside the served directory, where the tools could rewrite it")
 			}
 			fmt.Fprintf(std.Err, "%s: --checks %s: %v\n", name, *checksFile, err)
-			return ServeOptions{}, 2
+			return ServeOptions{}, serveOptions{}, 2
 		}
 		f, err := loadChecks(*checksFile)
 		if err != nil {
 			fmt.Fprintf(std.Err, "%s: --checks %s: %v\n", name, *checksFile, err)
-			return ServeOptions{}, 2
+			return ServeOptions{}, serveOptions{}, 2
 		}
 		merged := map[string]check.Check{}
 		for n, c := range o.Checks {
@@ -190,7 +190,7 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 		for n, c := range f.Checks {
 			if _, dup := merged[n]; dup {
 				fmt.Fprintf(std.Err, "%s: --checks %s: the check %q is also given by the program's own options\n", name, *checksFile, n)
-				return ServeOptions{}, 2
+				return ServeOptions{}, serveOptions{}, 2
 			}
 			merged[n] = c
 		}
@@ -209,7 +209,7 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 			n = strings.TrimSpace(n)
 			if _, ok := ecosystemShipped()[n]; !ok && n != "all" {
 				fmt.Fprintf(std.Err, "%s: --ecosystem-checks: no checks are shipped for %q: want all or one of %s\n", name, n, strings.Join(slices.Sorted(maps.Keys(ecosystemShipped())), ", "))
-				return ServeOptions{}, 2
+				return ServeOptions{}, serveOptions{}, 2
 			}
 			ecosystem = append(ecosystem, n)
 		}
@@ -217,28 +217,25 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 	if len(checks) > 0 {
 		if err := check.ValidateInPlace(checks); err != nil {
 			fmt.Fprintf(std.Err, "%s: checks: %v\n", name, err)
-			return ServeOptions{}, 2
+			return ServeOptions{}, serveOptions{}, 2
 		}
 		if checkKept < 0 || checkClip < 0 {
 			fmt.Fprintf(std.Err, "%s: checks: check_kept_runs and check_clip_bytes are not negative\n", name)
-			return ServeOptions{}, 2
+			return ServeOptions{}, serveOptions{}, 2
 		}
 	}
 	if *projectFile != "on" && *projectFile != "off" {
 		fmt.Fprintf(std.Err, "%s: --project-file %q: want on or off\n", name, *projectFile)
-		return ServeOptions{}, 2
+		return ServeOptions{}, serveOptions{}, 2
 	}
 	var language []string
 	if *languageServers != "" {
 		if _, err := lang.Resolve(strings.Split(*languageServers, ",")); err != nil {
 			fmt.Fprintf(std.Err, "%s: --language-servers: %v\n", name, err)
-			return ServeOptions{}, 2
+			return ServeOptions{}, serveOptions{}, 2
 		}
 		language = strings.Split(*languageServers, ",")
 	}
-	_ = checks
-	_ = checkKept
-	_ = checkClip
 	so = ServeOptions{
 		Dir: *dirFlag, Processes: *processes, MaxRead: *maxRead, Place: made, Observe: *observe, Env: env,
 		Kind: *kind, Ref: *ref, Host: *host, Instance: *instance, Project: *project,
@@ -247,11 +244,12 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 		ProjectFile: *projectFile == "on", Stderr: std.Err,
 	}
 	// The flags' own messages above come first; this is the one check Serve and InProcess share.
-	if _, err := so.validate(o); err != nil {
+	vso, err := so.validate(o)
+	if err != nil {
 		fmt.Fprintf(std.Err, "%s: %v\n", name, err)
-		return ServeOptions{}, 2
+		return ServeOptions{}, serveOptions{}, 2
 	}
-	return so, -1
+	return so, vso, -1
 }
 
 // Serve is the serve command: it parses its flags and serves the directory
@@ -259,7 +257,7 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, code int)
 // returns the exit status: 0 for success, 1 for a failure to serve and 2
 // for a usage error.
 func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
-	so, code := parseServe(args, std, o)
+	so, vso, code := parseServe(args, std, o)
 	if code >= 0 {
 		return code
 	}
@@ -268,11 +266,7 @@ func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
 	// writer is not closed with the connection, so standard output stays
 	// open for the process's end.
 	t := &sdk.IOTransport{Reader: io.NopCloser(std.In), Writer: nopCloser{std.Out}}
-	vso, err := so.validate(o)
-	if err == nil {
-		err = serveDir(ctx, t, dir, o, vso)
-	}
-	if err != nil {
+	if err := serveDir(ctx, t, dir, o, vso); err != nil {
 		fmt.Fprintf(std.Err, "%s: %v\n", o.name(), err)
 		return 1
 	}
@@ -315,12 +309,12 @@ type ServeOptions struct {
 	EcosystemChecks []string
 	// ProjectFile reads the directory's workspace.md files: the checks they declare and their text.
 	ProjectFile bool
-	// Env is what the tools' processes start with. nil is tools.DefaultEnv(nil), the default
-	// heuristic that drops what looks like a credential; a harness that knows which variables
-	// are secret gives its own, built with tools.ChildEnv or tools.DefaultEnv, so that nothing the
-	// heuristic misses reaches a command a model runs.
+	// Env is what the tools' processes start with, and InProcess refuses nil (a silent default
+	// is a credential road by omission): give tools.DefaultEnv(pass...) or a list built with
+	// tools.ChildEnv; an empty non-nil value starts them with nothing. serve fills it from --pass-env.
 	Env []string
 	// Local are options of the local workspace (workspace.WithFollowLinks, WithReadRoots, WithHost).
+	// serve has no flag for them: parity with the command holds for what both can express.
 	Local []workspace.LocalOption
 	// Stderr is where what a result does not show is logged; nil is nowhere.
 	Stderr io.Writer

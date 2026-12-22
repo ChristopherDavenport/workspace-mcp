@@ -128,7 +128,7 @@ func TestInProcessIsExactlyWhatServeOffers(t *testing.T) {
 			if tc.co != nil {
 				tc.co(&co)
 			}
-			local, err := InProcess(ctx, tc.opts(dir), tc.program, co)
+			local, err := InProcess(ctx, withEnv(tc.opts(dir)), tc.program, co)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -264,7 +264,7 @@ func goroutinesSettle(t *testing.T, before int) {
 func TestInProcessCloseEndsWhatItStarted(t *testing.T) {
 	ctx := context.Background()
 	before := runtime.NumGoroutine()
-	local, err := InProcess(ctx, ServeOptions{Dir: t.TempDir(), Processes: true, Language: []string{"go"}}, Options{}, connect.ConnectOptions{Name: "t", Version: "1"})
+	local, err := InProcess(ctx, ServeOptions{Env: tools.DefaultEnv(nil), Dir: t.TempDir(), Processes: true, Language: []string{"go"}}, Options{}, connect.ConnectOptions{Name: "t", Version: "1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestInProcessCancelsARunningCallWithItsContextAndItsClose(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			dir := t.TempDir()
-			local, err := InProcess(ctx, ServeOptions{Dir: dir, Processes: true}, Options{}, connect.ConnectOptions{Name: "t", Version: "1"})
+			local, err := InProcess(ctx, ServeOptions{Env: tools.DefaultEnv(nil), Dir: dir, Processes: true}, Options{}, connect.ConnectOptions{Name: "t", Version: "1"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -339,7 +339,7 @@ func TestInProcessHonoursTheCallersEnvAndWorkspaceOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	// With the default environment the heuristic misses X (its name looks like nothing).
-	def, err := InProcess(ctx, ServeOptions{Dir: dir, Processes: true}, Options{}, connect.ConnectOptions{Name: "t", Version: "1"})
+	def, err := InProcess(ctx, ServeOptions{Env: tools.DefaultEnv(nil), Dir: dir, Processes: true}, Options{}, connect.ConnectOptions{Name: "t", Version: "1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,9 +384,25 @@ func TestInProcessRefusesWhatServeRefusesWithItsMessage(t *testing.T) {
 		"a negative language max":    {Dir: dir, LanguageMax: -1},
 		"a host with an @":           {Dir: dir, Host: "me@host"},
 	} {
+		so.Env = tools.DefaultEnv(nil)
 		_, err := InProcess(context.Background(), so, Options{}, connect.ConnectOptions{})
 		if err == nil || !strings.HasPrefix(err.Error(), "serve options: ") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+}
+
+func withEnv(so ServeOptions) ServeOptions { so.Env = tools.DefaultEnv(nil); return so }
+
+// A nil Env is refused with its fixed words; an empty one is accepted and means nothing.
+func TestInProcessRefusesANilEnv(t *testing.T) {
+	_, err := InProcess(context.Background(), ServeOptions{Dir: t.TempDir()}, Options{}, connect.ConnectOptions{})
+	if err == nil || err.Error() != "serve options: Env: give the tools' environment, e.g. tools.DefaultEnv(pass...)" {
+		t.Fatalf("%v", err)
+	}
+	x, err := InProcess(context.Background(), ServeOptions{Dir: t.TempDir(), Env: []string{}}, Options{}, connect.ConnectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.Close()
 }

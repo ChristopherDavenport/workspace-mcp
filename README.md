@@ -1109,7 +1109,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md). Development is in
 returns the offering of `serve` for those options in this process as a `connect.Remote`: the same sets, tools, statement,
 instructions and results as a `serve` in another process, since both are built over one assembly and `serve`'s flags only fill
 the same struct. A harness binds sets by the IDs `Remote.Sets` gives and asks for harness sets in `ConnectOptions.Sets`; it
-gives the environment of the tools' processes in `ServeOptions.Env` (so that no variable it knows to be secret reaches a command
+gives the environment of the tools' processes in `ServeOptions.Env` (required; nil is refused) (so that no variable it knows to be secret reaches a command
 a model runs) and the local workspace's options in `ServeOptions.Local`. `ctx` ends the offering; `Close` ends it, waits, and
 closes the language servers and the workspace.
 

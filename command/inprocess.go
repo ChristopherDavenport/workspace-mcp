@@ -39,6 +39,9 @@ type Offered struct {
 // ctx is the offering's lifetime as serve's is: when it ends, the processes the server started end
 // (a running bash call is cancelled) and the offering is closed, as Close closes it.
 func InProcess(ctx context.Context, so ServeOptions, o Options, co connect.ConnectOptions) (*Offered, error) {
+	if so.Env == nil {
+		return nil, errors.New("serve options: Env: give the tools' environment, e.g. tools.DefaultEnv(pass...)")
+	}
 	vso, err := so.validate(o)
 	if err != nil {
 		return nil, err
