@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.21 - 2026-12-22
 
 - Fixed: a persistent parent place could give a peer's handle a second time after the box server restarted: once no child was left (all brought or dropped) the kept-peers file was removed, and the numbering with it, so the next `derive` answered `p1` again and a harness holding the old `p1` would name another peer's place. The file now keeps the number with no child in it for as long as the place lives, and goes when the place is returned, abandoned, found over by a sweep or reported ended to a child. With a `state_dir` and `PlaceExists`, which the box command sets, the peers record of a place that still exists is no longer pruned after 7 days or past 256 records. The 256 derives of a session count that session's own, not the number it took over. A write never lowers the file's number, and the number is read from a record of a later version too.
 - Fixed: for a persistent parent, work of peers could be lost after one failed listing: when the maker could not list the place's derived places as the place was found again, the next write left the recorded children out of the file, and a later server dropped them as children no record named. They now stay in the file for a later session, the place statement says so, and `return` and `abandon` without `drop_peers` are refused while they may hold work.
