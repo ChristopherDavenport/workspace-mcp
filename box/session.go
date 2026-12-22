@@ -277,6 +277,8 @@ func (s *session) start(ctx context.Context, m workspace.Made) (*connect.Remote,
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's offering: %w", err)
 	}
+	// Without QuestionsAsResults: the box is a relay, so a question passes through to its own
+	// client, and sameListing compares the definitions exactly.
 	r, err := connect.Connect(context.WithoutCancel(ctx), t, connect.ConnectOptions{
 		Name: o.Name, Version: o.Version, MaxReadBytes: o.MaxReadBytes,
 	})

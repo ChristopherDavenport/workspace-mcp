@@ -91,7 +91,8 @@ until it is switched to this one.
   maker offering (`maker.go`), which calls the tools by name through the
   executor and does not import `maker`. A client names the harness sets it asks for
   (`ConnectOptions.Sets`, `InProcessAsking`, `MakerSetID`), and `Remote.Serves` answers from
-  the filtered offering. Its `set.go` and `executor.go`
+  the filtered offering. A server's question goes to the call's elicitor, or, with
+  `ConnectOptions.QuestionsAsResults` (never for a relay such as `box`), is the call's result. Its `set.go` and `executor.go`
   re-export the binding in `internal/bind`. `SSH` is a `Dialer` over ssh
   that provisions the remote: the URL (`sshurl.go`), the command line and
   its quoting (`sshcmd.go`), running ssh and its errors (`sshrun.go`), the
@@ -120,6 +121,9 @@ until it is switched to this one.
   `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool
   tools whose calls go through the executor (`executor.go`, `set.go`). Only
   this module may import it.
+- `internal/taskwrap`: a wrapper of a task with exactly the optional interfaces of the task it
+  wraps (`TaskAnswerer`, `TaskOutput`, `TaskNotifier`), for `connect`'s tracked tasks and
+  `box`'s cleaned ones.
 - `check`: machine 1 of agentworkspace's `docs/proposals/behaviours.md`: the
   engine of the checks and their three tools (`check`, `check_status`,
   `check_output`, the set `workspace-mcp/check`), over a `Source` that runs a

@@ -7,6 +7,8 @@ import (
 	"sync"
 
 	"github.com/ChristopherDavenport/agenttool"
+
+	"github.com/ChristopherDavenport/workspace-mcp/internal/taskwrap"
 )
 
 // errTaskConnLost is the end of a task whose connection to the executor
@@ -20,17 +22,24 @@ var errTaskConnLost = fmt.Errorf("%w: the executor connection was lost", agentto
 // which the executor's task cannot say (its session is gone, and its
 // handle is detached); or as cancelled, session closed, when the Remote
 // closes, with the task cancelled at the executor first. What the executor's
-// task offers beyond agenttool.Task (TaskAnswerer, TaskOutput) it offers
-// too, through track's wrappers.
+// task offers beyond agenttool.Task (TaskAnswerer, TaskOutput, TaskNotifier)
+// it offers too (taskwrap).
 type connTask struct {
 	r     *Remote
 	cn    *conn
 	inner agenttool.Task
 	done  chan struct{}
+	// kick tells watch that next is a channel to wait on.
+	kick chan struct{}
 
 	mu    sync.Mutex
 	ended bool
 	st    agenttool.TaskState // the end, once ended
+	// changed is the channel Changed gave that nothing has closed yet, nil
+	// without one; next is the inner task's, taken with it, whose close
+	// closes changed. The end closes changed too.
+	changed chan struct{}
+	next    <-chan struct{}
 }
 
 var _ agenttool.Task = (*connTask)(nil)
@@ -38,7 +47,7 @@ var _ agenttool.Task = (*connTask)(nil)
 // track returns t, a task of cn, as the Remote hands it out: a connTask
 // that watches it until it ends, with the optional interfaces t has.
 func (r *Remote) track(cn *conn, t agenttool.Task) agenttool.Task {
-	w := &connTask{r: r, cn: cn, inner: t, done: make(chan struct{})}
+	w := &connTask{r: r, cn: cn, inner: t, done: make(chan struct{}), kick: make(chan struct{}, 1)}
 	r.mu.Lock()
 	if r.tasks == nil {
 		r.tasks = map[*connTask]struct{}{}
@@ -46,43 +55,63 @@ func (r *Remote) track(cn *conn, t agenttool.Task) agenttool.Task {
 	r.tasks[w] = struct{}{}
 	r.mu.Unlock()
 	go w.watch()
-	_, answers := t.(agenttool.TaskAnswerer)
-	_, output := t.(agenttool.TaskOutput)
-	switch {
-	case answers && output:
-		return answerOutputTask{w}
-	case answers:
-		return answerTask{w}
-	case output:
-		return outputTask{w}
+	answers, _ := t.(agenttool.TaskAnswerer)
+	output, _ := t.(agenttool.TaskOutput)
+	var notifies agenttool.TaskNotifier
+	if _, ok := t.(agenttool.TaskNotifier); ok {
+		// Not t's own: w can end while t has not changed.
+		notifies = connNotifier{w}
 	}
-	return w
+	return taskwrap.With(w, answers, output, notifies)
 }
 
-// The connTask with the optional interfaces its executor's task has: a
-// type for each combination, since a type cannot have a method only some
-// of its values have.
-type (
-	answerTask       struct{ *connTask }
-	outputTask       struct{ *connTask }
-	answerOutputTask struct{ *connTask }
-)
+// connNotifier is a connTask's agenttool.TaskNotifier, for one whose inner
+// task is one.
+type connNotifier struct{ w *connTask }
 
-func (a answerTask) Answer(ctx context.Context, key string, ans agenttool.Answer) error {
-	return a.inner.(agenttool.TaskAnswerer).Answer(ctx, key, ans)
+// closedChanged is what Changed gives once the task has ended.
+var closedChanged = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
+
+// Changed is closed when the inner task's state changes, and when w ends.
+// It starts no goroutine: watch waits on the inner task's channel.
+func (n connNotifier) Changed() <-chan struct{} {
+	w := n.w
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ended {
+		return closedChanged
+	}
+	if w.changed == nil {
+		w.changed = make(chan struct{})
+		w.next = w.inner.(agenttool.TaskNotifier).Changed()
+		select {
+		case w.kick <- struct{}{}:
+		default: // watch has a kick to take, and reads next then
+		}
+	}
+	return w.changed
 }
 
-func (o outputTask) Output(ctx context.Context, since int64) ([]byte, int64, error) {
-	return o.inner.(agenttool.TaskOutput).Output(ctx, since)
+// wake closes the channel Changed gave, if any.
+func (w *connTask) wake() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.wakeLocked()
 }
 
-func (a answerOutputTask) Answer(ctx context.Context, key string, ans agenttool.Answer) error {
-	return a.inner.(agenttool.TaskAnswerer).Answer(ctx, key, ans)
+func (w *connTask) wakeLocked() {
+	if w.changed != nil {
+		close(w.changed)
+		w.changed, w.next = nil, nil
+	}
 }
 
-func (o answerOutputTask) Output(ctx context.Context, since int64) ([]byte, int64, error) {
-	return o.inner.(agenttool.TaskOutput).Output(ctx, since)
-}
+// Wrapper is the Remote that handed w out (taskwrap.Task).
+func (w *connTask) Wrapper() any { return w.r }
 
 // untrack forgets w, which has ended.
 func (r *Remote) untrack(w *connTask) {
@@ -125,15 +154,35 @@ func (r *Remote) dropConn(cn *conn) {
 }
 
 // watch waits for w to end, or for the connection that holds it, or the
-// Remote, to end first.
+// Remote, to end first; and, while a channel of Changed's is open, for the
+// inner task to change.
 func (w *connTask) watch() {
-	select {
-	case <-w.inner.Done():
-		w.innerEnded()
-	case <-w.cn.ended:
-		w.lost()
-	case <-w.r.ctx.Done():
-		w.closeEnd()
+	var changed <-chan struct{}
+	for {
+		select {
+		case <-w.inner.Done():
+			w.innerEnded()
+			return
+		case <-w.cn.ended:
+			w.lost()
+			return
+		case <-w.r.ctx.Done():
+			w.closeEnd()
+			return
+		case <-w.kick:
+			w.mu.Lock()
+			changed = w.next
+			w.mu.Unlock()
+		case <-changed:
+			changed = nil
+			// A change that is the inner task's end is told by w's end,
+			// which may be another: a detached task is a connection lost.
+			select {
+			case <-w.inner.Done():
+			default:
+				w.wake()
+			}
+		}
 	}
 }
 
@@ -206,6 +255,7 @@ func (w *connTask) end(st agenttool.TaskState) {
 	}
 	w.ended, w.st = true, st
 	close(w.done)
+	w.wakeLocked()
 	w.mu.Unlock()
 	w.r.untrack(w)
 }

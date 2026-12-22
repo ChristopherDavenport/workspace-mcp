@@ -80,6 +80,65 @@ type ConnectOptions struct {
 	// is 30 seconds. A Dialer that may have much to do, as SSH's has when
 	// it must copy its program again, needs longer.
 	RedialTimeout time.Duration
+	// QuestionsAsResults makes a question the executor asks in a call (MCP
+	// 2026-07-28's multi round-trip request) the model's to answer
+	// (mcpclient.WithQuestionsAsResults, which says its limits): the call
+	// completes, not as an error, with the questions as its result, and the
+	// model's next call of the tool, with the same arguments, answers them in
+	// the argument mcpclient.ContinueArgument ("mcp_continue"). No elicitor
+	// is asked then; only form questions are offered to the executor. Without
+	// it the elicitor in a call's context is asked.
+	//
+	// It adds mcp_continue to every tool's definition, so a relay leaves it
+	// off: the question then passes through to the relay's own client, and the
+	// definitions stay the executor's. A tool given the argument is not marked
+	// strict here, since a strict schema may not have an optional property;
+	// the executor still checks its arguments. A tool with an argument of its
+	// own of that name keeps its definition, and its questions are answered
+	// cancel. So is the question of a call that runs as a task, which the
+	// task's message notes.
+	//
+	// It works only on a connection of MCP 2026-07-28 or later: a command's,
+	// ssh's or an in-memory one. Over streamable HTTP (HTTPTransport) the
+	// protocol is older and the executor asks in the middle of the call, so
+	// every question is answered cancel, and no elicitor is asked there
+	// either. The call's result says what was asked when the question can be
+	// tied to the call, which over HTTP is when it is the only tool call in
+	// flight on the Remote; otherwise nothing says it was asked.
+	//
+	// A question waiting when the connection is lost is gone after a redial,
+	// which makes a new mcpclient.Remote: the call that answers it returns an
+	// error that says the question is no longer waiting.
+	QuestionsAsResults bool
+	// RefuseQuestions, with QuestionsAsResults, is asked about each form
+	// question before the model sees it (mcpclient.RefuseQuestions): true
+	// answers the executor decline, and the call's result says the harness
+	// refused it. It is for what the harness knows must not be asked, such as
+	// a password. Set without QuestionsAsResults it is an error of Connect and
+	// Dial.
+	RefuseQuestions func(context.Context, agenttool.Elicitation) bool
+}
+
+// check is the error of options that contradict each other, told before
+// anything is dialed.
+func (o ConnectOptions) check() error {
+	if o.RefuseQuestions != nil && !o.QuestionsAsResults {
+		return errors.New("executor: ConnectOptions.RefuseQuestions is set without QuestionsAsResults")
+	}
+	return nil
+}
+
+// questions is how the session takes the executor's questions: the elicitor
+// in a call's context, or the call's result (QuestionsAsResults).
+func (o ConnectOptions) questions() mcpclient.Option {
+	if !o.QuestionsAsResults {
+		return mcpclient.WithElicitation()
+	}
+	var opts []mcpclient.QuestionOption
+	if o.RefuseQuestions != nil {
+		opts = append(opts, mcpclient.RefuseQuestions(o.RefuseQuestions))
+	}
+	return mcpclient.WithQuestionsAsResults(opts...)
 }
 
 // Dialer makes a new transport to the executor, for each connection a
@@ -211,12 +270,18 @@ var (
 // connection Connect makes is its only one: once it is lost, every
 // request fails. Dial reconnects.
 func Connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*Remote, error) {
+	if err := o.check(); err != nil {
+		return nil, err
+	}
 	return connectWith(ctx, nil, t, o)
 }
 
 // Dial is Connect over a transport dial makes, and again over a new one
 // whenever the connection is lost (see Remote).
 func Dial(ctx context.Context, dial Dialer, o ConnectOptions) (*Remote, error) {
+	if err := o.check(); err != nil {
+		return nil, err
+	}
 	t, err := dial(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("executor: %w", err)
@@ -245,13 +310,14 @@ func connectWith(ctx context.Context, dial Dialer, t sdk.Transport, o ConnectOpt
 func connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*conn, shape, error) {
 	opts := []mcpclient.Option{
 		mcpclient.WithClaims(),
-		mcpclient.WithElicitation(),
+		o.questions(),
 		mcpclient.WithClientInfo(o.Name, o.Version),
 		mcpclient.WithClientOptions(sdk.ClientOptions{
 			KeepAlive: o.KeepAlive,
 			// What the session asks of the executor, the same on every
 			// connection. The executor uses no other capability of a
-			// client's but the elicitation mcpclient adds.
+			// client's but the elicitation mcpclient adds (by form and URL,
+			// or by form alone with QuestionsAsResults).
 			Capabilities: &sdk.ClientCapabilities{Experimental: handshake.WithAsked(nil,
 				handshake.Asked{MaxReadBytes: o.MaxReadBytes, Box: o.Box, Sets: o.Sets})},
 		}),
@@ -277,7 +343,7 @@ func connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*conn, sha
 	if err != nil {
 		return nil, shape{}, fmt.Errorf("executor: %w", err)
 	}
-	cn, sh, err := remoteOf(c)
+	cn, sh, err := remoteOf(c, o.QuestionsAsResults)
 	if err != nil {
 		c.Close()
 		return nil, shape{}, err
@@ -304,8 +370,9 @@ func overHTTP(t sdk.Transport) bool {
 var errNotExecutor = errors.New("not a workspace-mcp server")
 
 // remoteOf checks what c's server said at initialize and listed, and
-// builds the tools in the offering's order.
-func remoteOf(c *mcpclient.Remote) (*conn, shape, error) {
+// builds the tools in the offering's order. questions says c was made to
+// take the server's questions as results, so its tools take mcp_continue.
+func remoteOf(c *mcpclient.Remote, questions bool) (*conn, shape, error) {
 	server := c.ServerInfo()
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("executor (%s %s): %w: %s", server.Name, server.Version, errNotExecutor, fmt.Sprintf(format, args...))
@@ -385,7 +452,9 @@ func remoteOf(c *mcpclient.Remote) (*conn, shape, error) {
 			return nil, shape{}, refuse("%q is listed with a facts claim its offering does not name", ct.Name)
 		}
 		tl := bind.ToolOf(ct.Set, t, ct.ReadOnly)
-		if ct.Strict {
+		// A strict schema may not have an optional property, which
+		// mcp_continue is.
+		if ct.Strict && !(questions && optionalContinue(tl.Definition.Parameters)) {
 			strict := true
 			tl.Definition.Strict = &strict
 		}
@@ -398,6 +467,21 @@ func remoteOf(c *mcpclient.Remote) (*conn, shape, error) {
 		}
 	}
 	return cn, sh, nil
+}
+
+// optionalContinue says params has the property mcpclient.ContinueArgument
+// and does not require it: the one mcpclient added. A server's own strict
+// tool requires every property it has.
+func optionalContinue(params json.RawMessage) bool {
+	var schema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	if json.Unmarshal(params, &schema) != nil {
+		return false
+	}
+	_, ok := schema.Properties[mcpclient.ContinueArgument]
+	return ok && !slices.Contains(schema.Required, mcpclient.ContinueArgument)
 }
 
 // differs says how o, a later connection's executor, is not s, the
@@ -820,11 +904,12 @@ func (r *Remote) Replay(ctx context.Context, c Call) agenttool.Replay {
 	return replay
 }
 
-// Call runs the call in the executor. Its progress and its questions
-// come back over the connection: the call's OnUpdate and the elicitor
-// in ctx are the session's. A call is sent once: when the connection
-// is lost while it is in flight, its error says so, and it is not sent
-// again, since it may have run.
+// Call runs the call in the executor. Its progress comes back over the
+// connection to the call's OnUpdate, and its questions to the elicitor in
+// ctx, both the session's; with ConnectOptions.QuestionsAsResults a
+// question is the call's result instead. A call is sent once: when the
+// connection is lost while it is in flight, its error says so, and it is
+// not sent again, since it may have run.
 func (r *Remote) Call(ctx context.Context, c Call) (agenttool.Result, error) {
 	if !r.has(c.Tool) {
 		return agenttool.Result{}, fmt.Errorf("no tool named %q", c.Tool)
@@ -842,8 +927,12 @@ func (r *Remote) Call(ctx context.Context, c Call) (agenttool.Result, error) {
 		err = withReason(res.Details, err)
 	}
 	// A tool's own error comes with its result's details; the
-	// connection's comes with none.
-	if err != nil && res.Details == nil && ctx.Err() == nil && r.lostUnder(cn, err) {
+	// connection's comes with none. One flagged IsError with none is not
+	// the connection's either: mcpclient's refusal of a call that answers a
+	// question, which was not sent; its stop of one the executor kept
+	// asking; or the error a task ended with. Those are returned as they
+	// are, and the connection is not probed.
+	if err != nil && res.Details == nil && !res.IsError && ctx.Err() == nil && r.lostUnder(cn, err) {
 		return res, fmt.Errorf("executor: the connection was lost while the call was in flight, so it may or may not have run; it is not sent again, and the next call reconnects: %w", err)
 	}
 	if err == nil && res.Task != nil {

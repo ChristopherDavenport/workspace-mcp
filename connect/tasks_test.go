@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/ChristopherDavenport/agenttool"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/internal/taskwrap"
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/tools/taskguide"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
@@ -460,32 +463,196 @@ func waitGone(t *testing.T, pid int) {
 }
 
 // A task's wrapper keeps the optional interfaces of the task it wraps,
-// and no others.
+// and no others: all eight combinations.
 func TestAWrappedTaskKeepsTheOptionalInterfacesOfItsTask(t *testing.T) {
-	for _, c := range []struct {
-		name         string
-		inner        agenttool.Task
-		answers, out bool
-	}{
-		{name: "plain", inner: plainTask{id: "p"}},
-		{name: "answers", inner: answerTaskOf{plainTask{id: "a"}}, answers: true},
-		{name: "output", inner: outputTaskOf{plainTask{id: "o"}}, out: true},
-		{name: "both", inner: bothTaskOf{plainTask{id: "b"}}, answers: true, out: true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
+	for bits := range 8 {
+		answers, out, notifies := bits&1 != 0, bits&2 != 0, bits&4 != 0
+		t.Run(fmt.Sprintf("answers=%v,output=%v,notifies=%v", answers, out, notifies), func(t *testing.T) {
 			r := &Remote{}
 			r.ctx, r.cancel = context.WithCancel(context.Background())
 			t.Cleanup(r.cancel)
-			got := r.track(&conn{ended: make(chan struct{})}, c.inner)
-			_, answers := got.(agenttool.TaskAnswerer)
-			_, out := got.(agenttool.TaskOutput)
-			if answers != c.answers || out != c.out {
-				t.Errorf("answers %v, output %v; want %v, %v", answers, out, c.answers, c.out)
+			inner := taskOf(plainTask{id: "t"}, answers, out, notifies)
+			got := r.track(&conn{ended: make(chan struct{})}, inner)
+			_, a := got.(agenttool.TaskAnswerer)
+			_, o := got.(agenttool.TaskOutput)
+			_, n := got.(agenttool.TaskNotifier)
+			if a != answers || o != out || n != notifies {
+				t.Errorf("answers %v, output %v, notifies %v; want %v, %v, %v", a, o, n, answers, out, notifies)
 			}
-			if got.ID() != c.inner.ID() {
-				t.Errorf("ID %q, want %q", got.ID(), c.inner.ID())
+			if got.ID() != "t" {
+				t.Errorf("ID %q", got.ID())
 			}
 		})
+	}
+}
+
+// taskOf is base with the optional interfaces asked for.
+func taskOf(base plainTask, answers, out, notifies bool) agenttool.Task {
+	var (
+		a agenttool.TaskAnswerer
+		o agenttool.TaskOutput
+		n agenttool.TaskNotifier
+	)
+	if answers {
+		a = answerTaskOf{base}
+	}
+	if out {
+		o = outputTaskOf{base}
+	}
+	if notifies {
+		n = newChangingTask()
+	}
+	return taskwrap.With(fakeBase{base}, a, o, n)
+}
+
+// fakeBase is a plainTask as taskwrap takes it.
+type fakeBase struct{ plainTask }
+
+func (fakeBase) Wrapper() any { return nil }
+
+// changingTask is a task that says when it changes, as the test makes it.
+type changingTask struct {
+	mu      sync.Mutex
+	changed chan struct{}
+	done    chan struct{}
+	st      agenttool.TaskState
+	reads   int
+}
+
+func newChangingTask() *changingTask {
+	return &changingTask{changed: make(chan struct{}), done: make(chan struct{}), st: agenttool.TaskState{ID: "c", Status: agenttool.TaskWorking}}
+}
+
+func (c *changingTask) ID() string                   { return "c" }
+func (c *changingTask) Done() <-chan struct{}        { return c.done }
+func (c *changingTask) Cancel(context.Context) error { return nil }
+
+func (c *changingTask) State(context.Context) (agenttool.TaskState, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reads++
+	return c.st, nil
+}
+
+func (c *changingTask) Changed() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.changed
+}
+
+// change sets the message, and ends the task with end.
+func (c *changingTask) change(message string, end bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.st.Message = message
+	if end {
+		c.st.Status = agenttool.TaskCompleted
+		close(c.done)
+		close(c.changed)
+		return
+	}
+	close(c.changed)
+	c.changed = make(chan struct{})
+}
+
+// woken waits for ch to close, failing the test after 10 seconds.
+func woken(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watcher was not woken")
+	}
+}
+
+// open fails the test if ch is closed.
+func open(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+		t.Fatal("the channel is closed and nothing changed")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+// A watcher of a Remote's task is woken by the executor's task's changes and
+// end, without reading the state, and by what ends the task here alone: the
+// Remote closing and the connection lost.
+func TestAWatcherOfATaskIsWoken(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		wake   func(r *Remote, b *pipeBox, inner *changingTask)
+		status agenttool.TaskStatus
+		ends   bool
+	}{
+		{name: "a change", wake: func(_ *Remote, _ *pipeBox, inner *changingTask) { inner.change("half", false) }, status: agenttool.TaskWorking},
+		{name: "the task ends", wake: func(_ *Remote, _ *pipeBox, inner *changingTask) { inner.change("done", true) }, status: agenttool.TaskCompleted, ends: true},
+		{name: "the Remote closes", wake: func(r *Remote, _ *pipeBox, _ *changingTask) { r.Close() }, status: agenttool.TaskCancelled, ends: true},
+		{name: "the connection is lost", wake: func(_ *Remote, b *pipeBox, _ *changingTask) { b.cut(0) }, status: agenttool.TaskFailed, ends: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, _, _ := testBox(t)
+			r, _ := dialBox(t, b)
+			inner := newChangingTask()
+			task := r.track(currentOf(t, r), inner)
+			n := task.(agenttool.TaskNotifier)
+			ch := n.Changed()
+			if again := n.Changed(); again != ch {
+				t.Error("two watchers before a change got two channels")
+			}
+			open(t, ch)
+			if inner.reads != 0 {
+				t.Errorf("%d reads of the state before anything changed", inner.reads)
+			}
+			c.wake(r, b, inner)
+			woken(t, ch)
+			st, err := task.State(context.Background())
+			if err != nil || st.Status != c.status {
+				t.Fatalf("state %+v, %v; want %s", st, err, c.status)
+			}
+			next := n.Changed()
+			if c.ends {
+				woken(t, next)
+				woken(t, task.Done())
+				return
+			}
+			open(t, next)
+			// The next change wakes too.
+			inner.change("more", false)
+			woken(t, next)
+		})
+	}
+}
+
+// A watcher of an executor's background task, which gets a channel, reads the
+// state and waits, with no timer of its own, is woken for the task's end.
+func TestAWatcherOfABackgroundTaskNeedNotPoll(t *testing.T) {
+	ctx := context.Background()
+	s := newServer(t)
+	r, _ := s.remote(t)
+	task := startBackground(t, r, "sleep 2; echo finished")
+	n, ok := task.(agenttool.TaskNotifier)
+	if !ok {
+		t.Fatal("a Remote's task is not a TaskNotifier")
+	}
+	deadline := time.After(30 * time.Second)
+	for {
+		ch := n.Changed()
+		st, err := task.State(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Status.Terminal() {
+			if st.Status != agenttool.TaskCompleted {
+				t.Errorf("state %+v", st)
+			}
+			return
+		}
+		select {
+		case <-ch:
+		case <-deadline:
+			t.Fatal("no wake for the task's end")
+		}
 	}
 }
 
@@ -507,11 +674,6 @@ func (answerTaskOf) Answer(context.Context, string, agenttool.Answer) error { re
 type outputTaskOf struct{ plainTask }
 
 func (outputTaskOf) Output(context.Context, int64) ([]byte, int64, error) { return nil, 0, nil }
-
-type bothTaskOf struct{ plainTask }
-
-func (bothTaskOf) Answer(context.Context, string, agenttool.Answer) error { return nil }
-func (bothTaskOf) Output(context.Context, int64) ([]byte, int64, error)   { return nil, 0, nil }
 
 // A bash command that fails is an error result on the wire too: the
 // same text as a good end, isError set, over the MCP round trip.

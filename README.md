@@ -1114,5 +1114,26 @@ a model runs) and the local workspace's options in `ServeOptions.Local`. `ctx` e
 closes the language servers and the workspace.
 
 What does not cross it, as it does not cross any MCP connection: values a caller puts in a call's context (its deadline and
-cancellation, the elicitor and progress callbacks do), the Go type of an error a tool returned (it is its text; the peer-place
+cancellation, the elicitor and progress callbacks do; the elicitor not with `QuestionsAsResults`, below), the Go type of an error a tool returned (it is its text; the peer-place
 refusals have `connect.Reason`), and the typed details of a result beyond the failure record.
+
+## A server's questions
+
+A question a server asks in a call goes to the elicitor in the call's context. A harness may have the model answer it
+instead, with `connect.ConnectOptions.QuestionsAsResults` (agenttool's `mcpclient.WithQuestionsAsResults`, which says its
+limits). It is off by default. The call then completes, not as an error, with the server's questions and a token as its
+result, and no elicitor is asked. The model's next call of the tool, with the same arguments, answers them in the argument
+`mcp_continue`. Only form questions are offered to the server. `RefuseQuestions` is asked about each question first: true
+answers it decline, for what a server must not ask, such as a password. Setting it without `QuestionsAsResults` is an error.
+
+- The option adds `mcp_continue` to every tool's definition. A relay leaves it off, so a question passes through to its own
+  client and the definitions stay the server's. `box` does.
+- A tool given `mcp_continue` is not marked strict by the client, since a strict schema may not have an optional property.
+  The server still checks its arguments.
+- A question of a call that runs as a task is answered cancel, and the task's message says so.
+- It needs a connection of MCP 2026-07-28: a command's, ssh's or an in-memory one. Over streamable HTTP
+  (`connect.HTTPTransport`, so `box --listen` too) the protocol is older and a server asks in the middle of the call.
+  Every question is then answered cancel. The call's result says what was asked when the question can be tied to the
+  call, which over HTTP is when it is the only tool call in flight on the connection; otherwise nothing says it was asked.
+- A question waiting when the connection is lost is gone after a redial. The call that answers it gets an error saying
+  the question is no longer waiting.

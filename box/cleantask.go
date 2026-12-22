@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 
 	"github.com/ChristopherDavenport/agenttool"
+
+	"github.com/ChristopherDavenport/workspace-mcp/internal/taskwrap"
 )
 
 // cleanTask is t as the parent's client reads it: every text its state carries, as it changes
@@ -14,76 +16,32 @@ import (
 // it was, and TaskOutput's bytes (what the work prints) are forwarded untouched.
 //
 // The wrapper has exactly the optional interfaces the wrapped task has, which agenttool and the
-// connect package type-assert on: TaskAnswerer (Answer) and TaskOutput (Output); TaskResumer is a
-// tool's, not a task's. A type has no method only some of its values have, so there is a type for
-// each combination, chosen by the same assertions. A task the box already wraps is not wrapped again.
+// connect package type-assert on: TaskAnswerer (Answer), TaskOutput (Output) and TaskNotifier
+// (Changed), each the wrapped task's own (taskwrap); TaskResumer is a tool's, not a task's. A task
+// this session already wraps is not wrapped again.
 func (s *session) cleanTask(t agenttool.Task) agenttool.Task {
 	if t == nil {
 		return nil
 	}
-	switch t.(type) {
-	case cleanedTask, cleanedAnswerTask, cleanedOutputTask, cleanedAnswerOutputTask:
-		if sameCleaner(t, s) {
-			return t
-		}
+	if w, ok := t.(taskwrap.Task); ok && w.Wrapper() == s {
+		return t
 	}
-	w := &cleanedBase{Task: t, s: s}
-	_, answers := t.(agenttool.TaskAnswerer)
-	_, output := t.(agenttool.TaskOutput)
-	switch {
-	case answers && output:
-		return cleanedAnswerOutputTask{w}
-	case answers:
-		return cleanedAnswerTask{w}
-	case output:
-		return cleanedOutputTask{w}
-	}
-	return cleanedTask{w}
+	answers, _ := t.(agenttool.TaskAnswerer)
+	output, _ := t.(agenttool.TaskOutput)
+	notifies, _ := t.(agenttool.TaskNotifier)
+	return taskwrap.With(&cleaned{Task: t, s: s}, answers, output, notifies)
 }
 
-func sameCleaner(t agenttool.Task, s *session) bool {
-	switch x := t.(type) {
-	case cleanedTask:
-		return x.s == s
-	case cleanedAnswerTask:
-		return x.s == s
-	case cleanedOutputTask:
-		return x.s == s
-	case cleanedAnswerOutputTask:
-		return x.s == s
-	}
-	return false
-}
-
-type cleanedBase struct {
+// cleaned is a task whose state is cleaned for the session s.
+type cleaned struct {
 	agenttool.Task
 	s *session
 }
 
-type (
-	cleanedTask             struct{ *cleanedBase }
-	cleanedAnswerTask       struct{ *cleanedBase }
-	cleanedOutputTask       struct{ *cleanedBase }
-	cleanedAnswerOutputTask struct{ *cleanedBase }
-)
+// Wrapper is the session c cleans for (taskwrap.Task).
+func (c *cleaned) Wrapper() any { return c.s }
 
-func (a cleanedAnswerTask) Answer(ctx context.Context, key string, ans agenttool.Answer) error {
-	return a.Task.(agenttool.TaskAnswerer).Answer(ctx, key, ans)
-}
-
-func (o cleanedOutputTask) Output(ctx context.Context, since int64) ([]byte, int64, error) {
-	return o.Task.(agenttool.TaskOutput).Output(ctx, since)
-}
-
-func (a cleanedAnswerOutputTask) Answer(ctx context.Context, key string, ans agenttool.Answer) error {
-	return a.Task.(agenttool.TaskAnswerer).Answer(ctx, key, ans)
-}
-
-func (o cleanedAnswerOutputTask) Output(ctx context.Context, since int64) ([]byte, int64, error) {
-	return o.Task.(agenttool.TaskOutput).Output(ctx, since)
-}
-
-func (c *cleanedBase) State(ctx context.Context) (agenttool.TaskState, error) {
+func (c *cleaned) State(ctx context.Context) (agenttool.TaskState, error) {
 	st, err := c.Task.State(ctx)
 	st.Message = c.s.clean(st.Message)
 	if st.Result != nil {
