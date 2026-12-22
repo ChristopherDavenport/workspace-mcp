@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.20 - 2026-12-22
 
 - Added: `connect.ConnectOptions.QuestionsAsResults`, off by default. A question a server asks in a call completes the call, not as an error, with the question as its result, and the model's next call of the tool, with the same arguments, answers it in `mcp_continue` (`mcpclient.WithQuestionsAsResults`). No elicitor is asked then. Every tool's definition gains `mcp_continue`, and a tool given it is not marked strict by the client, since a strict schema may not have an optional property; the server still checks its arguments. The question of a call that runs as a task is answered cancel. So is every question over streamable HTTP (`HTTPTransport`), whose protocol is older than 2026-07-28; the call's result says what was asked when the question can be tied to the call, which there is when it is the only tool call in flight. A question waiting when the connection is lost is gone after a redial, and the call that answers it gets an error saying the question is no longer waiting. A relay leaves the option off (`box` does).
 - Added: `connect.ConnectOptions.RefuseQuestions`, asked about each question before the model sees it (`mcpclient.RefuseQuestions`). Setting it without `QuestionsAsResults` is an error of `Connect` and `Dial`.
