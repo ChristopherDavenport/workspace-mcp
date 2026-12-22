@@ -119,7 +119,10 @@ type Options struct {
 	// PlaceExists says whether the maker still has a place's directory in StateDir. When
 	// set, the box removes from its kept records (box-kept/<id>.json and
 	// <id>.peers.json) those of a place that is gone, at its start and at each sweep. nil
-	// keeps them until they age out. A place whose record is being written exists.
+	// keeps them until they age out (past 7 days unwritten, or beyond 256): a persistent
+	// place that still lives then loses the numbering of its derived places' handles, which
+	// are given again, and what was recorded of its children. When set, the peers record of
+	// a place that exists is not pruned. A place whose record is being written exists.
 	PlaceExists func(id string) bool
 	// Peers bound the derived places a parent's session holds, when the maker keeps
 	// them (workspace.Deriver, PeerPlaces and Bringer): how many at once, and how long
@@ -180,8 +183,11 @@ type Server struct {
 	lastEngine *check.Engine         // the check engine of the session that made last
 	// peerReg holds the verifiers of the place tokens and the derived places of every session.
 	peerReg *peerRegistry
-	// peersFileMu orders the writes of a persistent parent's record of its children.
+	// peersFileMu orders the writes of a persistent parent's record of its children, and
+	// guards records: the records of the persistent places this server attached, true once
+	// the place ended, after which the record is not written again.
 	peersFileMu sync.Mutex
+	records     map[string]bool
 	// checks are the validated checks; nil when none is offered.
 	checks  *checks
 	mu      sync.Mutex

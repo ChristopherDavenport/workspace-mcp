@@ -284,7 +284,7 @@ again, the box remembers the derived checks of its first make, with the tests ea
 that list, not to what the files list after earlier sessions' deletions; a list too large to keep, over 256 KiB, is kept as a count and
 hash and the guard is off for the found place, with a note), in memory and under `<state_dir>/box-kept` when the
 config has a `state_dir`; the record goes when the place is returned, abandoned or found over by a sweep, and records older
-than 7 days or beyond 256 are pruned when the server starts; one that has gone (the model deleted `go.mod`) is said in the statement and appears in the
+than 7 days or beyond 256 are pruned when the server starts (but not the peers record of a persistent place that still has its directory under `state_dir`); one that has gone (the model deleted `go.mod`) is said in the statement and appears in the
 return's checks with state `missing`. In `serve`, a derived check's program is resolved at start to an absolute path on this
 machine's `PATH` (serve is local, so the host's lookup is the one the commands use), the description says which program it
 runs, and a program that resolves inside the served directory, or is not found, leaves that check out with a note.
@@ -435,7 +435,8 @@ and the parent cannot read the copy. It needs a maker that keeps peers' places
 Without them `derive` says the maker keeps none and the peer set is not offered.
 A peer can run the checks over its own place, with the person's tests restored from the pin.
 
-A `derive` gives two names. The **handle** (`p1`, `p2`, never reused in the session) is
+A `derive` gives two names. The **handle** (`p1`, `p2`, never reused in the session, nor, for a
+persistent parent with a `state_dir`, while its place lives) is
 public and means something only in the parent's session. The **place token** is made by the
 harness (32 random bytes, base64url) and kept by it; `derive` is given only its **verifier**, the
 lowercase hex SHA-256 of the token, and the box keeps that hash. The box never holds a token, so
@@ -527,12 +528,19 @@ process that finds the parent again (`make` with `persistent`) rebuilds the chil
 holds: a resting one (a place nobody holds) opens with its token and has its work; a held one is
 brought with `bring <handle>`; an offered one that nobody opened stays offered. A child the record
 names and the maker lost is listed `gone` ("no longer held"); a child the maker holds and the record
-does not name is dropped; a brought one is not kept. A throwaway parent writes no record, and its
+does not name is dropped; a brought one is not kept. The record also holds the number of the last
+handle given: with no child left it stays, holding that number alone, so that a later process does not
+give a handle again. A parent that never derived writes none, and the record goes when the parent place
+is returned, abandoned, found over by a sweep or reported ended to a child's session. If the maker cannot list the
+place's derived places when it is found again, those the record names and this server does not hold are not listed by
+`derived` in that session, and the record keeps them for a later one; while it may hold work, the parent's `return`
+and `abandon` are refused without `drop_peers`. A `derive` for a persistent parent fails while the state directory
+cannot be written. A throwaway parent writes no record, and its
 children end with the process. The record is never in a result, and no token is in it. A record with no `version` (written before place
 tokens) is still read, but none of its hashes is: each child it names is loaded with no hash, invisible to the
 bearer lookup, and opens only after `reissue` (so a token from an old session record or export opens nothing); so
 are both children of a record that gives two the same hash. The next write is in the current format. A record of a
-later version is not read: nothing is adopted or dropped from it, the statement says so, and the file is left as it is.
+later version is not read but for that number: nothing is adopted or dropped from it, the statement says so, and the file is left as it is.
 
 One server process holds a parent and its children, because a place has one holder. A place's token
 is presented at the server that made it, in a session of that server: `box.Server.Connect` once
@@ -625,7 +633,8 @@ whose hash is gone, or was never usable, is `resting` and opens after `reissue`.
 A refusal of `derive`, `reissue`, `drop` and `bring` carries a fixed reason code beside its sentence, so a client does
 not match text: `unknown-handle` (another session's handle too), `held` (the work waits to be brought), `in-use` (a
 session holds the place), `gone`, `brought`, `verifier-taken`, `verifier-malformed`, `verifier-empty`,
-`record-write-failed` (nothing was changed), `cap`, `not-served` (the maker keeps no peers' places), `not-derivable`,
+`record-write-failed` (`reissue`: nothing was changed; `derive`: no place was derived, since a persistent parent's
+handle is answered only once it is recorded), `cap`, `not-served` (the maker keeps no peers' places), `not-derivable`,
 `not-returned` (bring before the peer returned) and `kept`. It is the `reason` member of the result's
 failure record: `connect.Reason(err)` reads it from an executor's error, over the wire or in process. A place token that
 opens nothing is `box.ErrSecret` from `Server.ConnectDerived`, which also answers `errors.Is` for the sentinel of its

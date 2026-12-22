@@ -231,6 +231,9 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 	if err != nil {
 		return refuse(err, nil, true)
 	}
+	if a.Persistent {
+		s.srv.noteRecord(made.ID)
+	}
 	s.mu.Lock()
 	s.svcNotes = svcNotes
 	s.made, s.m, s.persist, s.remote = true, made, a.Persistent, remote

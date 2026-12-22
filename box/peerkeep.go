@@ -13,8 +13,11 @@ package box
 // A crash between the maker's derive and the record write leaves a child the record does
 // not name. The next find drops it (reclaimOrphans): no work can be lost, since nobody ever
 // opened it and no token for it was ever made. A child the record names is never
-// dropped, only kept (restoreChild). A record whose place directory is gone is removed at
-// start and at each sweep (pruneKept, Options.PlaceExists).
+// dropped, only kept (restoreChild). The record also holds the number of the last handle
+// given, so it stays with no child in it until the parent place ends (forgetPeers): a
+// handle is not given again while the place lives. A record whose place directory is gone
+// is removed at start and at each sweep, and one whose directory is there is not pruned by
+// age (pruneKept, Options.PlaceExists).
 
 import (
 	"context"
@@ -131,14 +134,69 @@ func (r *Server) snapshot(st recordState, with *child, hash [sha256.Size]byte) k
 			}
 			rec.Peers = append(rec.Peers, e)
 		}
+		// What the record named and this session could not check is written through as it
+		// was, unless the book holds a child of that place after all.
+		for _, e := range b.unchecked {
+			held := false
+			for _, c := range b.children {
+				held = held || c.id == e.ID
+			}
+			if !held {
+				rec.Peers = append(rec.Peers, e)
+			}
+		}
 	}
 	return rec
 }
 
-// writeKept writes the record atomically (a temporary file, then a rename), mode 0600; a
-// record with no children removes the file.
+// writeRecord is writeKept, unless the record's place has ended (forgetPeers), when nothing
+// is written: a late change of a child must not bring the file back. It never lowers the
+// number: the larger of the file's next and the record's is written. That holds among the
+// writes of this server alone (the caller holds peersFileMu); reading and writing are not
+// atomic between two server processes.
+func (r *Server) writeRecord(path string, rec keptPeers) error {
+	if r.records[path] {
+		return nil
+	}
+	if data, err := os.ReadFile(path); err == nil {
+		rec.Next = max(rec.Next, nextOf(data))
+	}
+	return writeKept(path, rec)
+}
+
+// nextOf is the member next of a record, read alone, so that it is had from a record of any
+// version; absent or not a number it is 0.
+func nextOf(data []byte) int {
+	var rec struct {
+		Next json.RawMessage `json:"next"`
+	}
+	var n int
+	if json.Unmarshal(data, &rec) != nil || json.Unmarshal(rec.Next, &n) != nil {
+		return 0
+	}
+	return max(n, 0)
+}
+
+// noteRecord remembers that this server attached the persistent place, the only kind that
+// has a record, so that the place's end can stop later writes of it.
+func (r *Server) noteRecord(id string) {
+	if r.o.StateDir == "" || !placeIDRE.MatchString(id) {
+		return
+	}
+	r.peersFileMu.Lock()
+	defer r.peersFileMu.Unlock()
+	if r.records == nil {
+		r.records = map[string]bool{}
+	}
+	// A place being attached lives, also one that was once reported gone by mistake.
+	r.records[r.peersPath(id)] = false
+}
+
+// writeKept writes the record atomically (a temporary file, then a rename), mode 0600. A
+// record with no children keeps the numbering's high mark, so that a handle is not given
+// again by a later process; one with no children and no handle ever given removes the file.
 func writeKept(path string, rec keptPeers) error {
-	if len(rec.Peers) == 0 {
+	if len(rec.Peers) == 0 && rec.Next == 0 {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -162,15 +220,18 @@ func writeKept(path string, rec keptPeers) error {
 	return nil
 }
 
-// persistPeers writes the parent session's live children, when the session holds a
-// persistent place and the box has a state directory; with none to write it removes the
-// file. A throwaway parent writes nothing. The latest state wins: the snapshot is taken
-// under the file's lock. A failed write is not reported: the next change writes again
-// (reissue, which must not change memory unless the file says so, writes by itself).
-func (r *Server) persistPeers(p *session) {
+// persistPeers writes the parent session's live children and the numbering of its handles,
+// when the session holds a persistent place and the box has a state directory. With no
+// child left the file keeps the numbering alone; a parent that never derived has no file,
+// and a place that has ended has none again. A throwaway parent writes nothing. The latest
+// state wins: the snapshot is taken under the file's lock. A failed write is not reported:
+// the next change writes again, and most callers ignore the error. derive does not, since a
+// handle is answered only once its number is on disk; reissue, which must not change memory
+// unless the file says so, writes by itself.
+func (r *Server) persistPeers(p *session) error {
 	path, ok := r.keptTarget(p)
 	if !ok {
-		return
+		return nil
 	}
 	r.peersFileMu.Lock()
 	defer r.peersFileMu.Unlock()
@@ -179,12 +240,13 @@ func (r *Server) persistPeers(p *session) {
 	reg.mu.Lock()
 	rec := r.snapshot(st, nil, [sha256.Size]byte{})
 	reg.mu.Unlock()
-	_ = writeKept(path, rec)
+	return r.writeRecord(path, rec)
 }
 
 // loadPeers reads what an earlier process recorded of the place's children. The second
-// result is false for a record of a version this server does not know: it is not read, and
-// the caller leaves every place and the file as they are.
+// result is false for a record of a version this server does not know: nothing of it is read
+// but next (nextOf), so that the numbering goes on, and the caller leaves every place and
+// the file as they are.
 //
 // A record of the old format (no version) has its hashes dropped: they were of secrets the
 // box gave out, and such a secret must not open a place any more, so the child is loaded
@@ -200,7 +262,7 @@ func (r *Server) loadPeers(id string) (keptPeers, bool) {
 		return keptPeers{}, true
 	}
 	if rec.Version > keptPeersVersion {
-		return keptPeers{}, false
+		return keptPeers{Next: nextOf(b)}, false
 	}
 	if rec.Version < keptPeersVersion {
 		for i := range rec.Peers {
@@ -222,11 +284,20 @@ func (r *Server) loadPeers(id string) (keptPeers, bool) {
 	return rec, true
 }
 
-// forgetPeers removes the file when the parent place has ended.
+// forgetPeers removes the file when the parent place has ended, and lets nothing write it
+// again in this process.
 func (r *Server) forgetPeers(id string) {
-	if r.o.StateDir != "" && placeIDRE.MatchString(id) {
-		_ = os.Remove(r.peersPath(id))
+	if r.o.StateDir == "" || !placeIDRE.MatchString(id) {
+		return
 	}
+	r.peersFileMu.Lock()
+	defer r.peersFileMu.Unlock()
+	path := r.peersPath(id)
+	// A place this server never attached as persistent has no writer here to stop.
+	if _, ok := r.records[path]; ok {
+		r.records[path] = true
+	}
+	_ = os.Remove(path)
 }
 
 // peerHas says whether the registry holds a live child with the place id.

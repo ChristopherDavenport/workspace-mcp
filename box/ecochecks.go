@@ -224,7 +224,9 @@ var keptFileRE = regexp.MustCompile(`^([0-9a-f]{12})(\.peers)?\.json$`)
 // pruneKept removes the records older than a week, and the oldest past 256: a place that
 // ended without the box seeing it leaves its record behind. With Options.PlaceExists set,
 // it also removes the records (both kinds: a place's checks and its peers) of a place that
-// no longer exists, which the maker's own sweep removed or a crash left behind.
+// no longer exists, which the maker's own sweep removed or a crash left behind; and then
+// the peers record of a place that does exist is never pruned by age or number, since it
+// holds the numbering of the place's handles and its children's verifiers.
 func (r *Server) pruneKept() {
 	if r.o.StateDir == "" {
 		return
@@ -244,9 +246,14 @@ func (r *Server) pruneKept() {
 		if err != nil || !fi.Mode().IsRegular() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		if m := keptFileRE.FindStringSubmatch(e.Name()); m != nil && r.o.PlaceExists != nil && !r.o.PlaceExists(m[1]) {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
-			continue
+		if m := keptFileRE.FindStringSubmatch(e.Name()); m != nil && r.o.PlaceExists != nil {
+			if !r.o.PlaceExists(m[1]) {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+				continue
+			}
+			if m[2] != "" {
+				continue
+			}
 		}
 		if time.Since(fi.ModTime()) > maxKeptAge {
 			_ = os.Remove(filepath.Join(dir, e.Name()))

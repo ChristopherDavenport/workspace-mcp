@@ -184,15 +184,15 @@ func TestAPersistentParentsPeersSurviveANewProcess(t *testing.T) {
 		}
 	})
 
-	t.Run("a brought child is not rebuilt, and the record empties", func(t *testing.T) {
+	t.Run("a brought child is not rebuilt, and the record names no child", func(t *testing.T) {
 		k := newProcKit(t)
 		a := k.parent()
 		d := k.derive(a)
 		k.open(d.Secret).must("return", `{}`)
 		a.must("bring", `{"handle":"p1"}`)
 		k.close(a)
-		if _, err := os.Stat(k.peersFile()); err == nil {
-			t.Errorf("a record is kept of a brought child")
+		if rec := k.record(); len(rec.Peers) != 0 || rec.Next != 1 {
+			t.Errorf("the record of a parent whose child was brought: %+v", rec)
 		}
 	})
 }
