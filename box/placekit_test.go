@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ChristopherDavenport/workspace-mcp/internal/taskwrap"
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
@@ -182,10 +184,6 @@ func (outputTaskFake) Output(context.Context, int64) ([]byte, int64, error) {
 	return []byte("out"), 3, nil
 }
 
-type bothTaskFake struct{ answerTaskFake }
-
-func (bothTaskFake) Output(context.Context, int64) ([]byte, int64, error) { return nil, 0, nil }
-
 type questionTask struct {
 	idTask
 	id string
@@ -197,40 +195,131 @@ func (q *questionTask) State(context.Context) (agenttool.TaskState, error) {
 	}}, nil
 }
 
+// notifyFake says when it changes.
+type notifyFake struct{ changed chan struct{} }
+
+func (n notifyFake) Changed() <-chan struct{} { return n.changed }
+
+// fakeBase is a task as taskwrap takes it.
+type fakeBase struct{ agenttool.Task }
+
+func (fakeBase) Wrapper() any { return nil }
+
+// The cleaned task has exactly the optional interfaces of the task it wraps, in all eight
+// combinations, each reaching the task, and is not wrapped twice.
 func TestAWrappedTaskHasExactlyTheOptionalInterfacesOfTheTaskItWraps(t *testing.T) {
 	pk := newPlaceKitWith(t, nil)
 	s := pk.sess()
 	pk.deriveIn(s)
 	id := "abcdef012301"
-	base := idTask{id: id, done: make(chan struct{})}
-	ans := &answerTaskFake{idTask: base}
-	both := &bothTaskFake{answerTaskFake: *ans}
-	for _, tc := range []struct {
-		name            string
-		task            agenttool.Task
-		answers, output bool
-	}{
-		{"plain", &plainTask{base}, false, false},
-		{"answers", ans, true, false},
-		{"output", &outputTaskFake{base}, false, true},
-		{"both", both, true, true},
-	} {
-		w := s.cleanTask(tc.task)
-		_, a := w.(agenttool.TaskAnswerer)
-		_, o := w.(agenttool.TaskOutput)
-		if a != tc.answers || o != tc.output {
-			t.Errorf("%s: answerer %v output %v, want %v %v", tc.name, a, o, tc.answers, tc.output)
+	for bits := range 8 {
+		answers, output, notifies := bits&1 != 0, bits&2 != 0, bits&4 != 0
+		name := fmt.Sprintf("answers=%v,output=%v,notifies=%v", answers, output, notifies)
+		base := idTask{id: id, done: make(chan struct{})}
+		ans := &answerTaskFake{idTask: base}
+		notify := notifyFake{changed: make(chan struct{})}
+		var (
+			a agenttool.TaskAnswerer
+			o agenttool.TaskOutput
+			n agenttool.TaskNotifier
+		)
+		if answers {
+			a = ans
+		}
+		if output {
+			o = &outputTaskFake{base}
+		}
+		if notifies {
+			n = notify
+		}
+		w := s.cleanTask(taskwrap.With(fakeBase{&plainTask{base}}, a, o, n))
+		ga, hasA := w.(agenttool.TaskAnswerer)
+		go_, hasO := w.(agenttool.TaskOutput)
+		gn, hasN := w.(agenttool.TaskNotifier)
+		if hasA != answers || hasO != output || hasN != notifies {
+			t.Errorf("%s: answerer %v output %v notifier %v", name, hasA, hasO, hasN)
+			continue
 		}
 		if again := s.cleanTask(w); again != w {
-			t.Errorf("%s: wrapped twice", tc.name)
+			t.Errorf("%s: wrapped twice", name)
+		}
+		if st, _ := w.State(context.Background()); strings.Contains(st.Message, id) {
+			t.Errorf("%s: the state names the place: %q", name, st.Message)
+		}
+		if hasA {
+			if err := ga.Answer(context.Background(), "k1", agenttool.Answer{}); err != nil || !slices.Equal(ans.got, []string{"k1"}) {
+				t.Errorf("%s: Answer did not reach the task: %v %v", name, err, ans.got)
+			}
+		}
+		if hasO {
+			if text, at, err := go_.Output(context.Background(), 0); err != nil || string(text) != "out" || at != 3 {
+				t.Errorf("%s: Output: %q %d %v", name, text, at, err)
+			}
+		}
+		if hasN {
+			ch := gn.Changed()
+			close(notify.changed)
+			select {
+			case <-ch:
+			default:
+				t.Errorf("%s: Changed is not the task's", name)
+			}
 		}
 	}
-	w := s.cleanTask(ans).(agenttool.TaskAnswerer)
-	if err := w.Answer(context.Background(), "k1", agenttool.Answer{}); err != nil || len(ans.got) != 1 || ans.got[0] != "k1" {
-		t.Errorf("Answer did not reach the task: %v %v", err, ans.got)
-	}
-	if text, n, err := s.cleanTask(&outputTaskFake{base}).(agenttool.TaskOutput).Output(context.Background(), 0); err != nil || string(text) != "out" || n != 3 {
-		t.Errorf("Output: %q %d %v", text, n, err)
+}
+
+// A watcher of a task of the place as the box relays it (the place's client's task, cleaned) is
+// woken without a timer of its own: by the task's end, and by the client of the place closing.
+func TestAWatcherOfARelayedTaskIsWoken(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		closes        bool
+		want          agenttool.TaskStatus
+	}{
+		{"the task ends", "sleep 2; echo finished", false, agenttool.TaskCompleted},
+		{"the place's client closes", "sleep 30", true, agenttool.TaskCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newPlaceKitWith(t, nil).sess()
+			inner := connectIn(t, newFakeMaker(t).inner)
+			ctx := agenttool.ContextWithTasks(bounded(t), &agenttool.LocalTasks{})
+			res, err := inner.Call(ctx, call("background", `{"action":"start","command":"`+tc.command+`"}`))
+			if err != nil || res.Task == nil {
+				t.Fatalf("background = %q, %v; want a task", res.Output.String(), err)
+			}
+			task := s.cleanTask(res.Task)
+			n, ok := task.(agenttool.TaskNotifier)
+			if !ok {
+				t.Fatal("the relayed task is not a TaskNotifier")
+			}
+			ch := n.Changed()
+			if tc.closes {
+				inner.Close()
+			}
+			for {
+				st, err := task.State(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if st.Status.Terminal() {
+					if st.Status != tc.want {
+						t.Errorf("state %+v, want %s", st, tc.want)
+					}
+					break
+				}
+				select {
+				case <-ch:
+				case <-bounded(t).Done():
+					t.Fatal("no wake for the task's end")
+				}
+				ch = n.Changed()
+			}
+			select {
+			case <-ch:
+			case <-bounded(t).Done():
+				t.Fatal("the channel of an ended task is open")
+			}
+		})
 	}
 }
 

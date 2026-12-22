@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -246,30 +247,67 @@ func TestAQuestionIsTheCallsResult(t *testing.T) {
 
 // Over streamable HTTP the session's protocol is before 2026-07-28, so a
 // server asks in the middle of the call, which a result cannot answer: with
-// QuestionsAsResults the question is answered cancel and the result says
-// what was asked. No elicitor is asked.
+// QuestionsAsResults the question is answered cancel, and no elicitor is
+// asked. The result says what was asked when the question can be tied to the
+// call, which is when no other call is in flight.
 func TestOverHTTPAQuestionIsCancelled(t *testing.T) {
-	a := &asker{}
-	srv, _ := askingServer(t, a)
-	done := make(chan struct{})
-	ts := httptest.NewServer(offer.Handler(srv, done))
-	t.Cleanup(func() {
-		close(done)
-		ts.CloseClientConnections()
-		ts.Close()
-	})
-	r, err := Connect(context.Background(), HTTPTransport(ts.URL), ConnectOptions{Name: "workspace-mcp", Version: "test", QuestionsAsResults: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { r.Close() })
-	res, err := r.Call(noElicitor(t, context.Background()), callWith("ask", `{}`))
-	out := res.Output.String()
-	if err != nil || !strings.Contains(out, "could not be answered in it") || !strings.Contains(out, "Which?") || tokenRE.MatchString(out) {
-		t.Errorf("ask = %q, %v", out, err)
-	}
-	if got := a.answered(); !slices.Equal(got, []string{"cancel"}) {
-		t.Errorf("the tool saw %q, want cancel", got)
+	for _, tc := range []struct {
+		name  string
+		other bool // another call is in flight
+		says  bool
+	}{{"the only call", false, true}, {"beside another call", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &asker{}
+			started, release := make(chan struct{}), make(chan struct{})
+			set := func(toolset.Env) (toolset.Set, error) {
+				return toolset.Set{ID: acmeSet, Version: "1", Tools: []agenttool.Tool{
+					a.asking("ask", `{"type":"object"}`),
+					agenttool.NewFunc("hold", "Wait.", json.RawMessage(`{"type":"object"}`), func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
+						close(started)
+						// Over HTTP a session's close waits for this call, which
+						// nothing cancels, so the test releases it.
+						select {
+						case <-release:
+						case <-ctx.Done():
+						}
+						return agenttool.Text("held"), nil
+					}),
+				}}, nil
+			}
+			srv := serverOver(t, t.TempDir(), testDescriptor, set)
+			done := make(chan struct{})
+			ts := httptest.NewServer(offer.Handler(srv, done))
+			t.Cleanup(func() {
+				close(done)
+				ts.CloseClientConnections()
+				ts.Close()
+			})
+			r, err := Connect(context.Background(), HTTPTransport(ts.URL), ConnectOptions{Name: "workspace-mcp", Version: "test", QuestionsAsResults: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { r.Close() })
+			if tc.other {
+				ended := make(chan struct{})
+				go func() {
+					defer close(ended)
+					r.Call(context.Background(), callWith("hold", `{}`))
+				}()
+				t.Cleanup(func() { close(release); <-ended })
+				woken(t, started)
+			}
+			res, err := r.Call(noElicitor(t, context.Background()), callWith("ask", `{}`))
+			out := res.Output.String()
+			if err != nil || tokenRE.MatchString(out) || !strings.Contains(out, "ask was told cancel") {
+				t.Errorf("ask = %q, %v", out, err)
+			}
+			if says := strings.Contains(out, "could not be answered in it") && strings.Contains(out, "Which?"); says != tc.says {
+				t.Errorf("the result says what was asked: %v, want %v: %q", says, tc.says, out)
+			}
+			if got := a.answered(); !slices.Equal(got, []string{"cancel"}) {
+				t.Errorf("the tool saw %q, want cancel", got)
+			}
+		})
 	}
 }
 
@@ -541,4 +579,118 @@ func TestAQuestionDoesNotOutliveItsConnection(t *testing.T) {
 	}
 	res, err = r.Call(ctx, callWith("ask", `{}`))
 	tokenOf(t, res, err)
+}
+
+// A call that answers a question and that mcpclient refuses is not sent, so
+// it is returned as it is: the connection is not probed, and one that would
+// fail the probe does not make it a call that may have run. So is the stop of
+// a call the server kept asking.
+func TestARefusedAnswerIsReturnedAsItIs(t *testing.T) {
+	nag := func(a *asker) toolset.Builder {
+		return func(toolset.Env) (toolset.Set, error) {
+			return toolset.Set{ID: acmeSet, Version: "1", Tools: []agenttool.Tool{
+				a.asking("ask", `{"type":"object","properties":{"target":{"type":"string"}}}`),
+				agenttool.NewFunc("nag", "Ask for ever.", json.RawMessage(`{"type":"object"}`), func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
+					for {
+						got, err := a.ask(ctx)
+						if err != nil || got.Action != agenttool.ActionAccept {
+							return agenttool.Text("stopped"), err
+						}
+					}
+				}),
+			}}, nil
+		}
+	}
+	for _, tc := range []struct {
+		name, args, want string
+	}{
+		{"an unknown token", `{"mcp_continue":{"request":"0000","answers":{}}}`, "no longer waiting"},
+		{"changed arguments", `{"target":"prod","mcp_continue":{"request":"%s","answers":{}}}`, "must be the same as the first call's"},
+		{"bad answers", `{"mcp_continue":{"request":"%s","answers":{"nothing":{"action":"accept"}}}}`, "the answers were not sent"},
+		{"asked too often", "", "the server kept asking for input"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &asker{}
+			srv := serverOver(t, t.TempDir(), testDescriptor, nag(a))
+			var gone atomic.Bool
+			var pings atomic.Int32
+			srv.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+				return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+					if method == "ping" && gone.Load() {
+						pings.Add(1)
+						return nil, errors.New("gone")
+					}
+					return next(ctx, method, req)
+				}
+			})
+			r := askingRemote(t, srv, ConnectOptions{QuestionsAsResults: true})
+			ctx := noElicitor(t, context.Background())
+			var res agenttool.Result
+			var err error
+			if tc.args == "" {
+				res, err = r.Call(ctx, callWith("nag", `{}`))
+				for i := 0; err == nil && i < 20; i++ {
+					gone.Store(i >= 7) // the eighth answer is the one that is stopped
+					res, err = r.Call(ctx, callWith("nag", with(t, `{}`, mcpclient.ContinueArgument, answering(t, res, err, `{"action":"accept"}`))))
+				}
+			} else {
+				first, ferr := r.Call(ctx, callWith("ask", `{}`))
+				args := tc.args
+				if strings.Contains(args, "%s") {
+					args = fmt.Sprintf(args, tokenOf(t, first, ferr))
+				}
+				gone.Store(true)
+				res, err = r.Call(ctx, callWith("ask", args))
+			}
+			if err == nil || !res.IsError || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "may or may not have run") {
+				t.Errorf("the refused call: %+v, %v", res, err)
+			}
+			if n := pings.Load(); n != 0 {
+				t.Errorf("the connection was probed %d times", n)
+			}
+		})
+	}
+}
+
+// An answering call in flight when the connection is lost may have run, and
+// says so: the answers were sent.
+func TestAnAnswerCutInFlightMayHaveRun(t *testing.T) {
+	started := make(chan struct{})
+	a := &asker{}
+	set := func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{ID: acmeSet, Version: "1", Tools: []agenttool.Tool{
+			agenttool.NewFunc("slowly", "Ask, then work.", json.RawMessage(`{"type":"object"}`), func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
+				if _, err := a.ask(ctx); err != nil {
+					return agenttool.Result{}, err
+				}
+				close(started)
+				<-ctx.Done()
+				return agenttool.Result{}, ctx.Err()
+			}),
+		}}, nil
+	}
+	b := &pipeBox{t: t, srvs: []connector{serverOver(t, t.TempDir(), testDescriptor, set)}}
+	ctx := context.Background()
+	r, err := Dial(ctx, b.dial, ConnectOptions{Name: "workspace-mcp", Version: "test", QuestionsAsResults: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	res, err := r.Call(ctx, callWith("slowly", `{}`))
+	answer := answering(t, res, err, `{"action":"accept"}`)
+	errc := make(chan error, 1)
+	go func() {
+		_, err := r.Call(ctx, callWith("slowly", with(t, `{}`, mcpclient.ContinueArgument, answer)))
+		errc <- err
+	}()
+	woken(t, started)
+	b.cut(0)
+	select {
+	case err := <-errc:
+		if err == nil || !strings.Contains(err.Error(), "may or may not have run") {
+			t.Errorf("the cut answering call: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the cut call did not return")
+	}
 }

@@ -1133,5 +1133,7 @@ answers it decline, for what a server must not ask, such as a password. Setting 
 - A question of a call that runs as a task is answered cancel, and the task's message says so.
 - It needs a connection of MCP 2026-07-28: a command's, ssh's or an in-memory one. Over streamable HTTP
   (`connect.HTTPTransport`, so `box --listen` too) the protocol is older and a server asks in the middle of the call.
-  Every question is then answered cancel, and the call's result says what was asked. Leave the option off there.
-- A question waiting when the connection is lost is gone after a redial. The call that answers it gets an error that says so.
+  Every question is then answered cancel. The call's result says what was asked when the question can be tied to the
+  call, which over HTTP is when it is the only tool call in flight on the connection; otherwise nothing says it was asked.
+- A question waiting when the connection is lost is gone after a redial. The call that answers it gets an error saying
+  the question is no longer waiting.

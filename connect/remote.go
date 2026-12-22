@@ -101,12 +101,14 @@ type ConnectOptions struct {
 	// It works only on a connection of MCP 2026-07-28 or later: a command's,
 	// ssh's or an in-memory one. Over streamable HTTP (HTTPTransport) the
 	// protocol is older and the executor asks in the middle of the call, so
-	// every question is answered cancel, and the call's result says what was
-	// asked. Leave it off there.
+	// every question is answered cancel, and no elicitor is asked there
+	// either. The call's result says what was asked when the question can be
+	// tied to the call, which over HTTP is when it is the only tool call in
+	// flight on the Remote; otherwise nothing says it was asked.
 	//
 	// A question waiting when the connection is lost is gone after a redial,
 	// which makes a new mcpclient.Remote: the call that answers it returns an
-	// error that says so.
+	// error that says the question is no longer waiting.
 	QuestionsAsResults bool
 	// RefuseQuestions, with QuestionsAsResults, is asked about each form
 	// question before the model sees it (mcpclient.RefuseQuestions): true
@@ -925,8 +927,12 @@ func (r *Remote) Call(ctx context.Context, c Call) (agenttool.Result, error) {
 		err = withReason(res.Details, err)
 	}
 	// A tool's own error comes with its result's details; the
-	// connection's comes with none.
-	if err != nil && res.Details == nil && ctx.Err() == nil && r.lostUnder(cn, err) {
+	// connection's comes with none. One flagged IsError with none is not
+	// the connection's either: mcpclient's refusal of a call that answers a
+	// question, which was not sent; its stop of one the executor kept
+	// asking; or the error a task ended with. Those are returned as they
+	// are, and the connection is not probed.
+	if err != nil && res.Details == nil && !res.IsError && ctx.Err() == nil && r.lostUnder(cn, err) {
 		return res, fmt.Errorf("executor: the connection was lost while the call was in flight, so it may or may not have run; it is not sent again, and the next call reconnects: %w", err)
 	}
 	if err == nil && res.Task != nil {

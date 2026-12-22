@@ -121,6 +121,9 @@ until it is switched to this one.
   `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool
   tools whose calls go through the executor (`executor.go`, `set.go`). Only
   this module may import it.
+- `internal/taskwrap`: a wrapper of a task with exactly the optional interfaces of the task it
+  wraps (`TaskAnswerer`, `TaskOutput`, `TaskNotifier`), for `connect`'s tracked tasks and
+  `box`'s cleaned ones.
 - `check`: machine 1 of agentworkspace's `docs/proposals/behaviours.md`: the
   engine of the checks and their three tools (`check`, `check_status`,
   `check_output`, the set `workspace-mcp/check`), over a `Source` that runs a
