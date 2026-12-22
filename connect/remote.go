@@ -110,6 +110,8 @@ type Remote struct {
 	// first is what the first connection said, which every later one
 	// must say too.
 	first shape
+	// instructions are the instructions the first connection's server gave at initialize.
+	instructions string
 
 	ctx    context.Context // ended by Close, which stops a redial
 	cancel context.CancelFunc
@@ -231,6 +233,9 @@ func connectWith(ctx context.Context, dial Dialer, t sdk.Transport, o ConnectOpt
 		o.Warn(line)
 	}
 	r := &Remote{dial: dial, opts: o, first: sh, cur: cn, server: cn.server}
+	if init := cn.c.Session().InitializeResult(); init != nil {
+		r.instructions = init.Instructions
+	}
 	cn.r = r
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	return r, nil
@@ -669,6 +674,10 @@ func (r *Remote) Server() (name, version string) {
 	defer r.mu.Unlock()
 	return r.server.Name, r.server.Version
 }
+
+// Instructions is the text the executor gave at initialize as its instructions (a server that
+// serves a place statement gives its text), as the first connection read it.
+func (r *Remote) Instructions() string { return r.instructions }
 
 // Sets are the tool sets the executor serves, in its order, whether or
 // not each built any tool.

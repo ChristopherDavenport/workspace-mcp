@@ -1102,3 +1102,17 @@ Three things a host must know about the offering:
 
 Changes are listed in [CHANGELOG.md](CHANGELOG.md). Development is in
 [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Reaching `serve` in process
+
+`command.InProcess(ctx, command.ServeOptions{Dir: ..., Processes: ..., Checks: ..., Env: ..., Local: ...}, opts, connect.ConnectOptions{Sets: ...})`
+returns the offering of `serve` for those options in this process as a `connect.Remote`: the same sets, tools, statement,
+instructions and results as a `serve` in another process, since both are built over one assembly and `serve`'s flags only fill
+the same struct. A harness binds sets by the IDs `Remote.Sets` gives and asks for harness sets in `ConnectOptions.Sets`; it
+gives the environment of the tools' processes in `ServeOptions.Env` (required; nil is refused) (so that no variable it knows to be secret reaches a command
+a model runs) and the local workspace's options in `ServeOptions.Local`. `ctx` ends the offering; `Close` ends it, waits, and
+closes the language servers and the workspace.
+
+What does not cross it, as it does not cross any MCP connection: values a caller puts in a call's context (its deadline and
+cancellation, the elicitor and progress callbacks do), the Go type of an error a tool returned (it is its text; the peer-place
+refusals have `connect.Reason`), and the typed details of a result beyond the failure record.
