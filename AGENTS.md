@@ -91,7 +91,8 @@ until it is switched to this one.
   maker offering (`maker.go`), which calls the tools by name through the
   executor and does not import `maker`. A client names the harness sets it asks for
   (`ConnectOptions.Sets`, `InProcessAsking`, `MakerSetID`), and `Remote.Serves` answers from
-  the filtered offering. Its `set.go` and `executor.go`
+  the filtered offering. A server's question goes to the call's elicitor, or, with
+  `ConnectOptions.QuestionsAsResults` (never for a relay such as `box`), is the call's result. Its `set.go` and `executor.go`
   re-export the binding in `internal/bind`. `SSH` is a `Dialer` over ssh
   that provisions the remote: the URL (`sshurl.go`), the command line and
   its quoting (`sshcmd.go`), running ssh and its errors (`sshrun.go`), the
