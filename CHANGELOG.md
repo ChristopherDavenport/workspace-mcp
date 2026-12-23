@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.22 - 2026-12-23
 
 - Added: the output of a command running behind a served offering (`serve`, over ssh, a box) can be read while it runs: a task's handle is an `agenttool.TaskOutput`, through a box too, whose server reads it from the place that runs the command and keeps no copy. It is let go when the task ends.
 - Changed (breaking): the end of a background process delivers the last 16 KiB of its unread output, not 4 KiB (`tools.NoticeTail`, in an `ExitNotice` and in a task's result).
