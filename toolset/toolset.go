@@ -18,7 +18,8 @@ import (
 
 // StandardID and StandardVersion identify the standard set: the tools
 // Standard builds. A change to what the set holds, or to how its tools
-// behave, changes StandardVersion.
+// behave, that a client built for the version before cannot work with
+// changes StandardVersion: a client refuses a server at another version.
 const (
 	StandardID      = "workspace-mcp/standard"
 	StandardVersion = "1"
@@ -41,16 +42,14 @@ type Env struct {
 	// tools.DefaultMaxRead.
 	MaxReadBytes int64
 	// Served is set when the tools are served over MCP to a client in
-	// another process. MCP carries no task's output, so the background
-	// tool says it is not available over the connection.
+	// another process. The standard set is the same either way.
 	Served bool
 	// NoTasks is set when the connection takes no MCP Tasks, as over HTTP:
 	// a call makes no task, so the background tool's description says so.
-	// It is read with Served, and where both are set NoTasks decides.
 	NoTasks bool
 	// Process are extra options a harness passes to the background tool,
 	// such as an exit notice or a process list. Standard appends them after
-	// the options it sets for Served and NoTasks, so they come last.
+	// the option it sets for NoTasks, so they come last.
 	Process []tools.ProcessOption
 }
 
@@ -92,8 +91,7 @@ var standardReadOnly = []string{"read", "glob", "grep", "ls", "bash"}
 
 // Standard is the standard set's Builder: read, write, edit, glob, grep,
 // ls, bash and background, in that order, built with tools.BuiltinsWith.
-// The background tool is told how its tasks are reached: WithoutTasks
-// when Env.NoTasks, and otherwise WithoutTaskOutput when Env.Served.
+// The background tool is built WithoutTasks when Env.NoTasks.
 // Its ID is StandardID and its Version StandardVersion.
 func Standard() Builder {
 	return func(e Env) (Set, error) {
@@ -105,11 +103,8 @@ func Standard() Builder {
 			f = tools.NewFiles(e.Workspace)
 		}
 		var process []tools.ProcessOption
-		switch {
-		case e.NoTasks:
+		if e.NoTasks {
 			process = append(process, tools.WithoutTasks())
-		case e.Served:
-			process = append(process, tools.WithoutTaskOutput())
 		}
 		process = append(process, e.Process...)
 		return Set{

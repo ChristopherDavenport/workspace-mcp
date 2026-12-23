@@ -128,6 +128,19 @@ func TestSSHServes(t *testing.T) {
 	r2.Close()
 }
 
+// The output of a command running on the other machine is read while it
+// runs, and its result comes when it ends.
+func TestSSHReadsARunningTasksOutput(t *testing.T) {
+	f := newFakeRemote(t)
+	project := filepath.Join(f.home, "project")
+	must(t, os.Mkdir(project, 0o755))
+	r, err := dialSSH(t, f, "ssh://box/~/project", selfProvision(t), f.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	readsItsOutputWhileItRuns(t, r, project)
+}
+
 // A redial runs the chosen program at once, and probes and copies again only
 // when it is gone.
 func TestSSHRedial(t *testing.T) {

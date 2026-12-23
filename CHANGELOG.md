@@ -5,6 +5,16 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: the output of a command running behind a served offering (`serve`, over ssh, a box) can be read while it runs: a task's handle is an `agenttool.TaskOutput`, through a box too, whose server reads it from the place that runs the command and keeps no copy. It is let go when the task ends.
+- Changed (breaking): the end of a background process delivers the last 16 KiB of its unread output, not 4 KiB (`tools.NoticeTail`, in an `ExitNotice` and in a task's result).
+- Changed (breaking): a served task is kept as long as it runs and then ten minutes for its result to be fetched, mcpserver's default, not ten years from when it was made.
+- Changed: `taskguide.OutputDesc` says output is a running task's, and an ended task's is its result. The background tool is described the same served as in process.
+- Removed (breaking): `tools.WithoutTaskOutput` and `taskguide.StartedNoOutput`, with the wording that said a task's output cannot be read over a connection. `toolset.Standard` no longer reads `Env.Served`; `WithoutTasks` is as it was.
+- Changed (breaking): requires agenttool, mcpclient and mcpserver v0.0.46 (from v0.0.44). Through v0.0.45, MCP Tasks are used only over protocol 2026-07-28 and later: over `--listen` and `offer.Handler`, whose sessions are served 2025-11-25, a client that took tasks before now has its call answered when the work ends. `connect` over HTTP never took them.
+- Fixed: the credentials of a URL in an auto-allowed background command's output are removed too where the URL is split between two writes of the command, or where output was cut inside one, in the running output, the task's message, a report and the end. An unfinished URL at the end of the output so far is held back until more is printed or the command ends.
+
 ## v0.0.21 - 2026-12-22
 
 - Fixed: a persistent parent place could give a peer's handle a second time after the box server restarted: once no child was left (all brought or dropped) the kept-peers file was removed, and the numbering with it, so the next `derive` answered `p1` again and a harness holding the old `p1` would name another peer's place. The file now keeps the number with no child in it for as long as the place lives, and goes when the place is returned, abandoned, found over by a sweep or reported ended to a child. With a `state_dir` and `PlaceExists`, which the box command sets, the peers record of a place that still exists is no longer pruned after 7 days or past 256 records. The 256 derives of a session count that session's own, not the number it took over. A write never lowers the file's number, and the number is read from a record of a later version too.

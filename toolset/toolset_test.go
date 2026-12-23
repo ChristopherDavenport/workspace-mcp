@@ -102,12 +102,11 @@ func TestStandardBackgroundDescription(t *testing.T) {
 		not  []string
 	}{
 		{name: "local", env: Env{Workspace: ws}, want: []string{"Look at its output early with task_output"}},
-		{name: "served", env: Env{Workspace: ws, Served: true}, opts: []tools.ProcessOption{tools.WithoutTaskOutput()},
-			want: []string{"shows only its status"}, not: []string{"Look at its output early"}},
+		{name: "served", env: Env{Workspace: ws, Served: true}, want: []string{"Look at its output early with task_output"}},
 		{name: "no tasks", env: Env{Workspace: ws, NoTasks: true}, opts: []tools.ProcessOption{tools.WithoutTasks()},
 			want: []string{"with no task", "nothing here lists it"}, not: []string{"task_output", "becomes a task"}},
 		{name: "served and no tasks", env: Env{Workspace: ws, Served: true, NoTasks: true}, opts: []tools.ProcessOption{tools.WithoutTasks()},
-			want: []string{"with no task"}, not: []string{"shows only its status"}},
+			want: []string{"with no task"}, not: []string{"task_output"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			set := build(t, c.env)
@@ -160,9 +159,9 @@ func TestStandardFilesAreTheWorkspaces(t *testing.T) {
 }
 
 // TestStandardAppendsProcessOptions checks the harness's Env.Process reaches
-// the background tool, after the options Standard sets for Served and
-// NoTasks: a description is the one tools.Process makes with the options in
-// that order, so a harness's option that changes the description shows.
+// the background tool, after the option Standard sets for NoTasks: a
+// description is the one tools.Process makes with the options in that
+// order, so a harness's option that changes the description shows.
 func TestStandardAppendsProcessOptions(t *testing.T) {
 	ws := local(t, t.TempDir())
 	f := tools.NewFiles(ws)
@@ -174,7 +173,7 @@ func TestStandardAppendsProcessOptions(t *testing.T) {
 		{name: "harness option alone", env: Env{Workspace: ws, Process: []tools.ProcessOption{tools.WithoutTasks()}},
 			opts: []tools.ProcessOption{tools.WithoutTasks()}},
 		{name: "after Served", env: Env{Workspace: ws, Served: true, Process: []tools.ProcessOption{tools.WithoutTasks()}},
-			opts: []tools.ProcessOption{tools.WithoutTaskOutput(), tools.WithoutTasks()}},
+			opts: []tools.ProcessOption{tools.WithoutTasks()}},
 		{name: "harness option that changes nothing", env: Env{Workspace: ws, Process: []tools.ProcessOption{tools.WithExitNotice(func(tools.ExitNotice) {})}},
 			opts: nil},
 	} {

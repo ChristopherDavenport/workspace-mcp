@@ -156,6 +156,78 @@ func TestDockerBox(t *testing.T) {
 	t.Logf("returned to %s", found)
 }
 
+// TestDockerBoxTaskOutput runs a command in a real box that prints and
+// waits: its first line is read while it runs, what follows from there, and
+// its result comes when it ends, with no output left to read.
+func TestDockerBoxTaskOutput(t *testing.T) {
+	image := os.Getenv("AGENTWORKSPACE_CHECKOUT_IMAGE")
+	if image == "" {
+		t.Skip("AGENTWORKSPACE_CHECKOUT_IMAGE is unset: name an image with sh and git to run it")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	root := t.TempDir()
+	cfg := writeConfig(t, root, os.Getenv("AGENTWORKSPACE_CHECKOUT_RUNTIME"), map[string]any{"image": image})
+	b := runBox(ctx, t, buildBox(ctx, t, root), cfg, gitRepo(ctx, t, root))
+	b.call("make", map[string]any{})
+
+	res, err := b.r.Call(agenttool.ContextWithTasks(ctx, &agenttool.LocalTasks{}), connect.Call{Tool: "background", Call: agenttool.Call{
+		ID:   "background",
+		Args: json.RawMessage(`{"action":"start","command":"while [ ! -e start ]; do sleep 0.1; done; echo one; while [ ! -e go ]; do sleep 0.1; done; echo two; while [ ! -e end ]; do sleep 0.1; done"}`),
+	}})
+	if err != nil || res.Task == nil {
+		t.Fatalf("background = %q, %v; want a task", res.Output.String(), err)
+	}
+	out, ok := res.Task.(agenttool.TaskOutput)
+	if !ok {
+		t.Fatalf("the box's task %T keeps no output", res.Task)
+	}
+	// read reads from since until there is some output.
+	read := func(since int64) (string, int64) {
+		t.Helper()
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+			text, next, err := out.Output(ctx, since)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(text) > 0 {
+				return string(text), next
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no output from %d", since)
+			}
+		}
+	}
+	b.call("write", map[string]string{"path": "start", "content": ""})
+	first, next := read(0)
+	if first != "one\n" || next != 4 {
+		t.Fatalf("while running: %q, %d", first, next)
+	}
+	b.call("write", map[string]string{"path": "go", "content": ""})
+	second, next := read(next)
+	if second != "two\n" || next != 8 {
+		t.Fatalf("from the offset: %q, %d", second, next)
+	}
+	b.call("write", map[string]string{"path": "end", "content": ""})
+	select {
+	case <-res.Task.Done():
+	case <-ctx.Done():
+		t.Fatal("the task did not end")
+	}
+	st, err := res.Task.State(ctx)
+	if err != nil || st.Status != agenttool.TaskCompleted || st.Result == nil {
+		t.Fatalf("end %+v, %v", st, err)
+	}
+	if _, unread, _ := strings.Cut(st.Result.Output.String(), "\n"); unread != "one\ntwo" {
+		t.Errorf("the result carries %q: %q", unread, st.Result.Output.String())
+	}
+	if text, after, err := out.Output(ctx, 0); err != nil || len(text) != 0 || after != 8 {
+		t.Errorf("once ended: %q, %d, %v", text, after, err)
+	}
+	b.call("return", map[string]any{})
+	b.end()
+}
+
 // TestDockerBoxFetch runs the box on real docker over a Go module that needs one
 // download. The config allows example.com through the egress proxy. The test
 // checks that make answers the place's network (allow, example.com), that fetch

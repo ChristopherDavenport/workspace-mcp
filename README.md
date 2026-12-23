@@ -60,6 +60,16 @@ the processes that call started with it. `version` prints the version the
 binary was built at, or `(devel)` for a build from a working tree. Running
 `workspace-mcp` with no arguments prints the usage and exits with status 2.
 
+A command `background` leaves running is a task, for a client that takes tasks.
+While it runs, its output can be read (agenttool's `TaskOutput`: over MCP a
+resource read from an offset, and through a box read from the place that runs
+it); only the session the command runs in has the task. The output is let go
+when the command ends, and what is delivered is the task's result: how it
+ended, and the last 16 KiB it printed that no call had shown, with how much was
+left out. A model that wants all of a long output writes it to a file. A command
+the policy auto-allowed has a URL's credentials removed from both. A task is kept as long as it
+runs, and then ten minutes for the client to fetch its result.
+
 These flags say what a client's session records of the workspace. `--kind` is
 `local` (the default), `container` or `remote`. `--ref` is what the workspace
 was made from: for `container` the image's digest (`sha256:<64 hex>`), which is

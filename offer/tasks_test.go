@@ -2,7 +2,6 @@ package offer
 
 import (
 	"testing"
-	"time"
 
 	"github.com/ChristopherDavenport/agenttool/mcpserver"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -10,10 +9,10 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
-// A served task keeps for its session's life: the TTL the server gives
-// its tasks counts from creation, and a task that runs an hour, the
-// default, would be forgotten, its end lost.
-func TestTheServedTasksKeepForTheirSession(t *testing.T) {
+// A session's tasks have their output served, to read while they run, and
+// the server's own TTL: it counts from a task's end, so no task is
+// forgotten while it runs, however long that is.
+func TestTheServedTasksKeepTheirOutputWhileTheyRun(t *testing.T) {
 	var got []mcpserver.TasksOptions
 	prev := addTasks
 	addTasks = func(s *sdk.Server, o mcpserver.TasksOptions) (*mcpserver.TaskServer, error) {
@@ -29,10 +28,7 @@ func TestTheServedTasksKeepForTheirSession(t *testing.T) {
 	if _, err := srv.session(); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].TTL != sessionTaskTTL {
-		t.Errorf("the server's tasks options = %+v, want a TTL of %v", got, sessionTaskTTL)
-	}
-	if sessionTaskTTL < 365*24*time.Hour {
-		t.Errorf("the session TTL is %v, under a year", sessionTaskTTL)
+	if want := (mcpserver.TasksOptions{KeepOutput: true}); len(got) != 1 || got[0] != want {
+		t.Errorf("the server's tasks options = %+v, want %+v", got, want)
 	}
 }
