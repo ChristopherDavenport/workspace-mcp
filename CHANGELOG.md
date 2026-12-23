@@ -19,7 +19,7 @@ versions may break the API.
 - Changed: the answers of `derive` and `reopen` leave out the maker's note that names the place a derived one came from.
 - Changed: a persistent `make` refused because the place is in use names no location and no session.
 - Changed: `Server.Close` waits for a `drop`, `bring` or `land` in flight, and one that starts after it is refused.
-- Dependencies: requires agentworkspace, compose and mcpworkspace v0.0.27 (from v0.0.26).
+- Dependencies: requires agentworkspace, compose, mcpworkspace and tunnel v0.0.28 (from v0.0.26).
 
 ## v0.0.22 - 2026-12-23
 
