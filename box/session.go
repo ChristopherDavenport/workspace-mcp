@@ -33,8 +33,8 @@ var errMadeAlready = errors.New("this session's place is made already")
 
 // session is one MCP session's box: its lazy relayed tools (l), its view of
 // the place's files and processes (v), and the two of them as one place
-// (pl). Its place is made by its make call and ended by return, abandon or
-// the session's end.
+// (pl). Its place is got by its make, derive or reopen call and ended by
+// return, abandon or the session's end.
 type session struct {
 	srv    *Server
 	l      *lazy
@@ -62,7 +62,6 @@ type session struct {
 
 	languageMissing bool // the place's program serves no language tools, though they are configured
 
-	peers         *book                   // the handles of the derived places this session's place has
 	missingChecks []string                // derived checks the place had when first made and has no more
 	ecoNotes      []string                // what deriving the ecosystem checks left out or could not read
 	projNotes     []string                // what reading the project's workspace.md files left out, or why they are not in force
@@ -71,14 +70,7 @@ type session struct {
 	preHash       string                  // that file's hash, "" when there was none
 	preFile       string                  // the services file it names
 	svcNotes      []string                // what reading the services file honoured or overrode
-	adopted       int                     // the derived places this session adopted when it took its place over
-	renamed       []string                // the adopted handles that were renumbered
-	orphans       int                     // the derived places dropped when this session took its place over
-	keptRefused   bool                    // the record is of a version this server does not read: it is left as it is
-	issued        map[string]string       // every child place id this session was issued, with its handle: used to clean what a maker says, never pruned
-	child         *child                  // the derived place this session opened, when it did
-	goneErr       error                   // why every tool is refused: the place is over (dropped, or its parent ended)
-	connPlace     bool                    // the connection was opened for a derived place (Conn.Redeem): make, drop and sweep are refused
+	rests         bool                    // the place was derived or reopened: it rests at the session's end
 
 	tasks atomic.Int64 // the tasks this session's own tools run (return, fetch, check, service_restart) that have not ended
 }
@@ -126,25 +118,17 @@ func (s *Server) newSession() (*session, error) {
 		}
 	}
 	l.guard = sess.guardWrite
-	l.unavailable = sess.unavailableTool
+	l.unavailable = sess.guardLanguage
 	return sess, nil
 }
 
 // makePlace is the make tool: the server's request with the mode and
 // persistence the call chose, which the server must allow. It makes the
-// place, starts the place's offering in it, connects and checks its tools,
-// and answers the place, found (true when the place is the location's running
-// persistent place, not one this make made) and its statement. A failure after
-// the place is made abandons it, except a found persistent place, which is only
-// let go.
+// place and arrives in it (arrive). The answer's found is true when the place
+// is the location's running persistent place, not one this make made. A failure
+// after the place is made abandons it, except a found persistent place, which is
+// only let go.
 func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, error) {
-	if s.connPlace {
-		return failed(errConnPlace, nil)
-	}
-	if err := s.srv.beginMake(); err != nil {
-		return failed(err, nil)
-	}
-	defer s.srv.ends.Done()
 	o := s.srv.o
 	mode := a.Mode
 	if mode == "" {
@@ -156,112 +140,52 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 	case a.Persistent && !o.Allow.Persistent:
 		return failed(errors.New("persistent is not allowed: this server's Options.Allow.Persistent is off"), nil)
 	}
-	s.mu.Lock()
-	busy := s.making
-	s.making = true
-	s.mu.Unlock()
-	if busy {
-		return failed(errMadeAlready, nil)
+	end, err := s.begin()
+	if err != nil {
+		return failed(err, nil)
 	}
+	defer end()
 	req := o.Request
 	req.Mode, req.Persistent = mode, a.Persistent
 	loc := req.Location
-	svcNotes := []string(nil)
-	var (
-		made  workspace.Made
-		found bool // the place is the location's running persistent place
-		held  bool // this session took the location's hold
-	)
-	// refuse ends the make as a failure. The hold is released first, whatever
-	// the abandon does. A place it made is abandoned (a found one is only let
-	// go), within the return bound; unless that fails: then the session makes
-	// no other place, since one is left behind.
-	refuse := func(cause error, partial json.RawMessage, placed bool) (agenttool.Result, error) {
-		if held {
-			s.srv.unhold(loc, s)
-		}
-		if placed && !found {
-			actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.srv.returnTimeout())
-			_, err := o.Maker.Abandon(actx, made.ID)
-			cancel()
-			if err != nil {
-				// Close reports the place left behind, whether or not the call's
-				// answer reaches anyone.
-				s.srv.record(fmt.Errorf("the place %s was left behind: %w", made.ID, err))
-				return failed(fmt.Errorf("%w; the place %s could not be abandoned, so this session makes no other place: %w", cause, made.ID, err), partial)
-			}
-		}
-		s.mu.Lock()
-		s.making = false
-		s.mu.Unlock()
-		return failed(cause, partial)
+	abandon := func(ctx context.Context, id string) error {
+		_, err := o.Maker.Abandon(ctx, id)
+		return err
 	}
+	refuse := func(cause error) (agenttool.Result, error) { return s.giveUp(ctx, "", nil, cause, nil) }
+	p := arrival{persist: a.Persistent, mode: mode, undo: abandon}
 	if a.Persistent && o.Persistent != nil {
-		p, ok, err := o.Persistent(ctx, loc)
+		m, ok, err := o.Persistent(ctx, loc)
 		if err != nil {
-			return refuse(err, nil, false)
+			return refuse(err)
 		}
 		if ok {
-			made, found = p, true
+			p.made, p.found, p.undo = m, true, nil
 		}
 	}
-	if a.Persistent {
-		if err := s.srv.hold(loc, s); err != nil {
-			return refuse(err, nil, false)
-		}
-		held = true
+	if a.Persistent && s.srv.hold(loc, s, false) != nil {
+		// The model may read this: it names no location and no other session.
+		return refuse(errors.New("this server's persistent place is in use"))
 	}
-	if !found {
-		var err error
-		if req.Services, svcNotes, err = s.readServices(ctx, mode); err != nil {
-			return refuse(err, nil, false)
+	if !p.found {
+		if req.Services, p.svcNotes, err = s.readServices(ctx, mode); err != nil {
+			return refuse(err)
 		}
-		made, err = o.Maker.Make(ctx, req)
+		made, err := o.Maker.Make(ctx, req)
 		if err != nil {
 			if len(req.Services) > 0 {
 				// The maker's words about services may name images, containers and host paths.
 				err = s.serviceMakeError(err)
 			}
 			// A place Make left behind beside its error is abandoned too.
-			return refuse(err, partialOf(made), made.ID != "")
+			return s.giveUp(ctx, made.ID, abandon, err, partialOf(made))
 		}
+		p.made = made
 	}
-	made.Workdir = normWorkdir(made.Workdir)
-	remote, err := s.start(ctx, made)
-	if err != nil {
-		return refuse(err, nil, true)
+	if err := s.srv.hold(p.made.ID, s, false); err != nil {
+		return s.giveUp(ctx, p.made.ID, p.undo, err, nil)
 	}
-	if a.Persistent {
-		s.srv.noteRecord(made.ID)
-	}
-	s.mu.Lock()
-	s.svcNotes = svcNotes
-	s.made, s.m, s.persist, s.remote = true, made, a.Persistent, remote
-	late := s.closing
-	s.mu.Unlock()
-	if late {
-		// The session ended while its place was made: nothing else will end
-		// it, so it is settled here.
-		s.endMu.Lock()
-		err := s.settle(made, a.Persistent)
-		s.endMu.Unlock()
-		s.srv.record(err)
-		return failed(errors.New("the session ended while its place was made, so the place was settled"), nil)
-	}
-	if found {
-		s.reclaimOrphans(ctx, made)
-	}
-	configured := s.engineNames()
-	ds := s.deriveChecks(ctx, made, found)
-	s.projectFile(ctx, made, found, mode, ds, configured)
-	s.srv.noteEngine(s.engine)
-	// The place is made and attached, so the answer is success. A statement
-	// that cannot be read now is not cached: the place resource reads it again.
-	st, err := s.statement(ctx)
-	if err != nil {
-		return done(map[string]any{"made": made, "found": found}, nil)
-	}
-	return done(map[string]any{"made": made, "found": found, "place": st}, nil)
+	return s.arrive(ctx, p)
 }
 
 // start runs the place's offering in the made place, connects to it, checks
@@ -427,8 +351,10 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 	st.ProjectText = append(slices.Clone(st.ProjectText), s.projectTexts()...)
 	st.Notes = append(st.Notes, s.checkNotes()...)
 	st.Notes = append(st.Notes, s.serviceNotes()...)
-	st.Notes = append(st.Notes, s.peerNotes()...)
 	s.mu.Lock()
+	if s.rests {
+		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: heldNote})
+	}
 	for _, n := range s.ecoNotes {
 		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: n})
 	}
@@ -439,7 +365,7 @@ func (s *session) statement(ctx context.Context) (*workspace.Place, error) {
 	s.mu.Lock()
 	missing := s.languageMissing
 	s.mu.Unlock()
-	if refused := s.srv.rel.refused; len(refused) > 0 && s.child == nil {
+	if refused := s.srv.rel.refused; len(refused) > 0 {
 		st.Notes = append(st.Notes, workspace.Note{Source: workspace.SourceMade, Text: fmt.Sprintf("the place's program serves tools named as the box's own (%s); they are not relayed", strings.Join(refused, ", "))})
 	}
 	if missing {
@@ -461,8 +387,6 @@ func (s *session) livePlace() (workspace.Made, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
-	case s.goneErr != nil:
-		return workspace.Made{}, s.goneErr
 	case !s.made:
 		return workspace.Made{}, errNoPlace
 	case s.ended:
@@ -475,9 +399,6 @@ func (s *session) livePlace() (workspace.Made, error) {
 func (s *session) madePlace() (workspace.Made, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.goneErr != nil {
-		return workspace.Made{}, s.goneErr
-	}
 	if !s.made {
 		return workspace.Made{}, errNoPlace
 	}
@@ -499,7 +420,7 @@ func (s *session) detach() *connect.Remote {
 // then end (the maker's Return or Abandon) runs on it. It holds endMu across
 // that, and checks the place again under it, so a second end waits for the
 // first and answers the ended error. A success marks the place ended and
-// releases the session's hold. A failure leaves it live, so a call during the
+// releases the session's holds. A failure leaves it live, so a call during the
 // session can try it again, but the session's end does not: it records the
 // failed end (name and error) and leaves the place to the next sweep (see
 // settle). Once the session has ended, a return or abandon that gets the lock
@@ -527,48 +448,25 @@ func (s *session) endWith(ctx context.Context, name string, end func(context.Con
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.srv.returnTimeout())
 	res, err := end(actx, m.ID)
 	cancel()
-	if s.child != nil {
-		s.childFinished(name, err)
-		err = s.peerErr(err)
-	}
-	var ends []DerivedEnd
-	if err == nil && s.child == nil {
-		kind := "returned"
-		if name == toolAbandon {
-			kind = "abandoned"
-		}
-		ends = s.parentEnded(kind, res)
-	}
 	if err == nil {
 		// A success clears the failed end of an earlier call: the place is ended,
 		// so the session's end has nothing left to settle.
 		s.mu.Lock()
 		s.ended = true
 		s.endName, s.endErr = "", nil
+		rests := s.rests
 		s.mu.Unlock()
 		s.srv.forgetChecks(m.ID)
-		s.srv.unhold(s.srv.o.Request.Location, s)
+		s.release()
+		if rests && name == toolReturn {
+			res.Notes = append(res.Notes, heldNote)
+		}
 	} else {
 		s.mu.Lock()
 		s.endName, s.endErr = name, err
 		s.mu.Unlock()
 	}
-	out, oerr := s.shapeEnd(name, res, err, ends)
-	return s.cleanEnd(out, oerr)
-}
-
-// cleanEnd is the result of an end with the place ids of the session's derived
-// places taken out, in its text and in the partial result beside an error.
-func (s *session) cleanEnd(res agenttool.Result, err error) (agenttool.Result, error) {
-	res, err = s.cleanResult(res, err)
-	if f, ok := res.Details.(failure); ok && f.Partial != nil {
-		f.Partial = json.RawMessage(s.clean(string(f.Partial)))
-		res.Details = f
-	}
-	if res.Task != nil {
-		res.Task = s.cleanTask(res.Task)
-	}
-	return res, err
+	return s.shapeEnd(name, res, err)
 }
 
 // end is the session's end: the place is settled unless it was returned or
@@ -576,8 +474,9 @@ func (s *session) cleanEnd(res agenttool.Result, err error) (agenttool.Result, e
 // is left to the next sweep (see settle). It holds endMu, so it waits for an
 // end in flight. closing is set under the same lock that reads the place, so a
 // make that finishes after this either is seen here or settles its own place
-// (see makePlace). The hold is released whatever the place's state, which is
-// safe: unhold only takes the hold this session holds.
+// (see arrive). The location is released whatever the place's state, which is
+// safe: unhold only takes the hold this session holds. A place's id is released
+// once the place is settled.
 func (s *session) end() error {
 	s.endMu.Lock()
 	defer s.endMu.Unlock()
@@ -586,78 +485,75 @@ func (s *session) end() error {
 	live := s.made && !s.ended
 	m, persist := s.m, s.persist
 	s.mu.Unlock()
-	s.srv.unhold(s.srv.o.Request.Location, s)
 	if !live {
+		s.srv.unhold(s, s.srv.o.Request.Location)
 		return nil
 	}
 	return s.settle(m, persist)
 }
 
 // settle ends the place m, which is neither returned nor abandoned: its
-// offering is detached and closed, and the hold is released. Then, when an end
-// of the place (return or abandon) failed, the maker is not called again: the
-// place is left, and settle returns an error that names it, which Close reports.
-// That holds for a persistent place too. Otherwise a persistent place is left
-// running, and any other is returned; a return that fails is an error, and the
-// place stays as it is. The next sweep settles a left place only from a process
-// that does not hold it: a maker holds its place while its process lives, so a
-// long-lived server's own sweep does not, and a later run's does. The caller
-// holds endMu, and settle does nothing when the place was ended in the
-// meantime.
+// offering is detached and closed, and the holds are released once it is
+// settled. A derived or reopened place rests (workspace.PeerPlaces). For any
+// other place, when an end of it (return or abandon) failed, the maker is not
+// called again: the place is left, and settle returns an error that names it,
+// which Close reports. That holds for a persistent place too. Otherwise a
+// persistent place is left running, and any other is returned; a return that
+// fails is an error, and the place stays as it is. The next sweep settles a left
+// place only from a process that does not hold it: a maker holds its place while
+// its process lives, so a long-lived server's own sweep does not, and a later
+// run's does. The caller holds endMu, and settle does nothing when the place was
+// ended in the meantime.
+//
+// A place whose Rest fails is released by the server but stays with this process,
+// which holds it in the maker: derived lists it as working, and settle's error,
+// which names it, is reported by Close.
 func (s *session) settle(m workspace.Made, persist bool) error {
 	s.mu.Lock()
-	ended, endName, endErr := s.ended, s.endName, s.endErr
+	ended, endName, endErr, rests := s.ended, s.endName, s.endErr, s.rests
 	s.mu.Unlock()
 	if ended {
 		return nil
 	}
-	if s.child != nil {
-		return s.settleChild(m)
-	}
+	defer s.release()
 	if r := s.detach(); r != nil {
 		r.Close()
 	}
-	s.srv.unhold(s.srv.o.Request.Location, s)
-	if endName != "" {
-		return fmt.Errorf("the place %s was left after its %s failed (%w); the next sweep settles it", m.ID, endName, endErr)
-	}
-	if persist {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.srv.returnTimeout())
 	defer cancel()
-	// A parent that holds derived places whose work would be lost is not ended by a
-	// transport that closed: no call said to drop them. The place is left for the sweep as
-	// a failed end is, and the handles and states are told to whoever closes the server.
-	if left := s.peersLeft(ctx); len(left) > 0 {
-		s.srv.leave(s, m, left)
-		return fmt.Errorf("the place %s was left, not returned: it holds derived places that would be lost (%s); it is kept for %s and then ended with them dropped, or the next sweep settles it", m.ID, strings.Join(left, ", "), s.srv.o.Peers.leftAge())
-	}
-	ret, err := s.srv.o.Maker.Return(ctx, m.ID)
-	if err != nil {
-		return fmt.Errorf("the session's place %s was not returned: %w", m.ID, err)
+	if rests {
+		// A session only gets such a place from a maker that is a PeerPlaces.
+		if err := s.srv.o.Maker.(workspace.PeerPlaces).Rest(ctx, m.ID); err != nil {
+			return fmt.Errorf("the place %s was not put to rest: %w", m.ID, err)
+		}
+	} else {
+		if endName != "" {
+			return fmt.Errorf("the place %s was left after its %s failed (%w); the next sweep settles it", m.ID, endName, endErr)
+		}
+		if persist {
+			return nil
+		}
+		if _, err := s.srv.o.Maker.Return(ctx, m.ID); err != nil {
+			return fmt.Errorf("the session's place %s was not returned: %w", m.ID, err)
+		}
+		s.srv.forgetChecks(m.ID)
 	}
 	s.mu.Lock()
 	s.ended = true
 	s.mu.Unlock()
-	s.srv.forgetChecks(m.ID)
-	// The place's derived places end with it.
-	s.parentEnded("returned", ret)
 	return nil
 }
 
-// endLeaving is the end of a parent's session that nobody ended: an idle timer's.
-// A throwaway place ends as a hang-up of a stdio client ends it (end): idle means
-// no request, no stream, no task and no process, so nothing runs in it, and its
-// work is returned to the person as at any end. A persistent place is left: no
-// return, no abandon, no derived place told its parent is over; its offering is
-// closed and the hold released, so the next make finds it. A child's session is
-// ended by end too. It holds endMu, as end does.
+// endLeaving is the end of a session that nobody ended: an idle timer's. A
+// persistent place is left: no return, no abandon; its offering is closed and
+// the holds released, so the next make finds it. Any other place ends as a
+// hang-up of a stdio client ends it (end): idle means no request, no stream, no
+// task and no process, so nothing runs in it. It holds endMu, as end does.
 func (s *session) endLeaving() error {
 	s.mu.Lock()
 	persist := s.persist
 	s.mu.Unlock()
-	if s.child != nil || !persist {
+	if !persist {
 		return s.end()
 	}
 	s.endMu.Lock()
@@ -665,7 +561,7 @@ func (s *session) endLeaving() error {
 	s.mu.Lock()
 	s.closing = true
 	s.mu.Unlock()
-	s.srv.unhold(s.srv.o.Request.Location, s)
+	s.release()
 	if r := s.detach(); r != nil {
 		r.Close()
 	}

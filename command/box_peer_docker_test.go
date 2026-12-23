@@ -2,17 +2,15 @@
 
 package command
 
-// A real-docker run of the box's peers' places (machine 2): a parent's session
-// derives a place, a second session of the same server opens it with the redeem
-// secret, writes and commits a file there and returns; the parent sees it held,
-// brings it, reads the commit under the handle, and could not read the file before.
+// A real-docker run of the box's derived places: one session makes a place, a second derives
+// one from it, writes and commits a file there and returns; the first could not read the file
+// before, brings the work and reads the commit. A derived place whose session ends without a
+// return rests, is reopened by a third session, and goes on after its source has returned; its
+// held work is then landed in the person's repository.
 //
-// The two sessions are two Server.Connect calls on one box server made in this
-// process (NewBoxServer): a secret opens a derived place at the server that made it,
-// because a place has one holder, a process. The box command serves one session over
-// standard input and output, so a client in another process that wants a second
-// session needs a listener on the same server (not built); a harness in the same
-// process as the server, as dax is, connects each peer in memory as here.
+// The sessions are Server.Connect calls on one box server made in this process (NewBoxServer):
+// derive needs its source held by a session of the same server, so a harness in the same
+// process as the server, as dax is, connects each in memory as here.
 //
 // It runs the image named by AGENTWORKSPACE_CHECKOUT_IMAGE (sh and git), under
 // AGENTWORKSPACE_CHECKOUT_RUNTIME when set, and is skipped without it.
@@ -20,26 +18,32 @@ package command
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/ChristopherDavenport/agenttool"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/ChristopherDavenport/workspace-mcp/box"
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
 )
+
+// madeID is the id of the place a make, derive or reopen answered.
+func madeID(t *testing.T, out string) string {
+	t.Helper()
+	var ans struct {
+		Made workspace.Made `json:"made"`
+	}
+	if err := json.Unmarshal([]byte(out), &ans); err != nil || ans.Made.ID == "" {
+		t.Fatalf("no place in %q: %v", out, err)
+	}
+	return ans.Made.ID
+}
 
 func TestDockerBoxPeer(t *testing.T) {
 	image := os.Getenv("AGENTWORKSPACE_CHECKOUT_IMAGE")
@@ -111,19 +115,25 @@ func TestDockerBoxPeer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { r.Close() })
 		return r
 	}
-	call := func(r *connect.Remote, tool string, args any) string {
+	try := func(r *connect.Remote, tool string, args any) (string, error) {
 		t.Helper()
 		raw, err := json.Marshal(args)
 		if err != nil {
 			t.Fatal(err)
 		}
 		res, err := r.Call(ctx, connect.Call{Tool: tool, Call: agenttool.Call{ID: tool, Args: raw}})
+		return res.Output.String(), err
+	}
+	call := func(r *connect.Remote, tool string, args any) string {
+		t.Helper()
+		out, err := try(r, tool, args)
 		if err != nil {
-			t.Fatalf("%s: %v\n%s\nstderr: %s", tool, err, res.Output.String(), stderr.String())
+			t.Fatalf("%s: %v\n%s\nstderr: %s", tool, err, out, stderr.String())
 		}
-		return res.Output.String()
+		return out
 	}
 	// bash runs a command as the host allowed it: its stamped arguments are the ones it runs.
 	bash := func(r *connect.Remote, command string) (string, error) {
@@ -139,141 +149,92 @@ func TestDockerBoxPeer(t *testing.T) {
 		res, err := r.Call(ctx, connect.Call{Tool: "bash", Call: agenttool.Call{ID: "bash", Args: args}})
 		return res.Output.String(), err
 	}
-
-	parent := session()
-	defer parent.Close()
-	call(parent, "make", map[string]any{})
-	var d box.DeriveResult
-	token, verifier := dockerMintToken(t)
-	if err := json.Unmarshal([]byte(call(parent, "derive", map[string]any{"verifier": verifier})), &d); err != nil || d.Handle == "" {
-		t.Fatalf("derive: %+v, %v", d, err)
-	}
-
-	// The peer's own session opens the derived place with the token, works and returns.
-	child := derivedSession(t, ctx, bs, token)
-	defer child.Close()
-	call(child, "write", map[string]string{"path": "child.txt", "content": "from the peer\n"})
-	if out, err := bash(child, "git add child.txt && git commit -q -m 'child work'"); err != nil {
-		t.Fatalf("the child's commit: %v\n%s", err, out)
-	}
-
-	// The parent cannot read the child's file: no call reads a derived place.
-	if out, err := bash(parent, "test ! -e child.txt && echo absent"); err != nil || !strings.Contains(out, "absent") {
-		t.Errorf("the parent sees the child's file: %v, %q", err, out)
-	}
-	if out := call(parent, "derived", map[string]any{}); !strings.Contains(out, `"working"`) {
-		t.Errorf("derived while the peer works: %s", out)
-	}
-	call(child, "return", map[string]any{})
-	if out := call(parent, "derived", map[string]any{}); !strings.Contains(out, `"held"`) {
-		t.Errorf("derived after the peer returned: %s", out)
-	}
-
-	// bring writes the peer's heads under the handle, and the parent reads the commit.
-	// While it runs the parent's refs are sampled: checkout writes them under the handle
-	// itself, so no ref of the parent ever shows a place id.
-	var (
-		mu      sync.Mutex
-		sampled []string
-	)
-	stop := make(chan struct{})
-	sampling := make(chan struct{})
-	go func() {
-		defer close(sampling)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			if out, err := bash(parent, "git for-each-ref --format='%(refname)'"); err == nil {
-				mu.Lock()
-				sampled = append(sampled, out)
-				mu.Unlock()
-			}
+	commit := func(r *connect.Remote, file, message string) {
+		t.Helper()
+		call(r, "write", map[string]string{"path": file, "content": message + "\n"})
+		if out, err := bash(r, "git add "+file+" && git commit -q -m '"+message+"'"); err != nil {
+			t.Fatalf("the commit of %s: %v\n%s", file, err, out)
 		}
-	}()
-	var br box.BringResult
-	if err := json.Unmarshal([]byte(call(parent, "bring", map[string]string{"handle": d.Handle})), &br); err != nil || len(br.Repos) == 0 || len(br.Repos[0].Heads) == 0 {
+	}
+
+	first := session()
+	firstID := madeID(t, call(first, "make", map[string]any{}))
+	second := session()
+	secondID := madeID(t, call(second, "derive", map[string]string{"from": firstID}))
+	commit(second, "child.txt", "child work")
+
+	// The source cannot read the derived place's file, and cannot drop it while it is held.
+	if out, err := bash(first, "test ! -e child.txt && echo absent"); err != nil || !strings.Contains(out, "absent") {
+		t.Errorf("the source sees the derived place's file: %v, %q", err, out)
+	}
+	if out, err := try(first, "drop", map[string]string{"place": secondID}); err == nil || connect.Reason(err) != "in-use" {
+		t.Errorf("drop of a held place: %v, %q", err, out)
+	}
+	if out := call(first, "derived", map[string]string{"of": firstID}); !strings.Contains(out, `"working"`) {
+		t.Errorf("derived while the place works: %s", out)
+	}
+	call(second, "return", map[string]any{})
+	if out := call(first, "derived", map[string]string{"of": firstID}); !strings.Contains(out, `"held"`) {
+		t.Errorf("derived after the return: %s", out)
+	}
+
+	// bring writes the held work as branches, and the caller reads the commit.
+	var br workspace.Brought
+	if err := json.Unmarshal([]byte(call(first, "bring", map[string]string{"from": secondID, "as": "second"})), &br); err != nil || len(br.Repos) == 0 || len(br.Repos[0].Refs) == 0 {
 		t.Fatalf("bring: %+v, %v", br, err)
 	}
-	close(stop)
-	<-sampling
-	hex12 := regexp.MustCompile(`[0-9a-f]{12}`)
-	mu.Lock()
-	for _, out := range sampled {
-		if hex12.MatchString(out) {
-			t.Errorf("a sample of the parent's refs shows a place id: %q", out)
-		}
+	ref := br.Repos[0].Refs[0].Name
+	if !strings.HasPrefix(ref, "refs/heads/brought/second/") {
+		t.Errorf("the brought ref is %q", ref)
 	}
-	mu.Unlock()
-	t.Logf("%d samples of the parent's refs during bring", len(sampled))
-	ref := br.Repos[0].Heads[0].Name
-	if !strings.HasPrefix(ref, "refs/remotes/derived/"+d.Handle+"/") {
-		t.Errorf("the brought ref is %q; want it under the handle", ref)
+	if out, err := bash(first, "git log -1 --format=%s "+ref); err != nil || !strings.Contains(out, "child work") {
+		t.Errorf("the brought commit cannot be read: %v, %q", err, out)
 	}
-	if out, err := bash(parent, "git log -1 --format=%s "+ref); err != nil || !strings.Contains(out, "child work") {
-		t.Errorf("the parent cannot read the brought commit: %v, %q", err, out)
-	}
-	out, err := bash(parent, "git for-each-ref --format='%(refname)' refs/remotes/derived")
-	if err != nil || strings.TrimSpace(out) == "" {
-		t.Fatalf("the refs under derived/: %v, %q", err, out)
-	}
-	for _, line := range strings.Fields(out) {
-		// bash's result ends with its own "[exit 0]" line, which is no ref.
-		if !strings.HasPrefix(line, "refs/") {
-			continue
-		}
-		if !strings.HasPrefix(line, "refs/remotes/derived/"+d.Handle+"/") {
-			t.Errorf("a ref is not under the handle: %q", line)
-		}
-	}
-	// A repeated bring answers from checkout's record and finds the refs in place.
-	if again := call(parent, "bring", map[string]string{"handle": d.Handle}); strings.Contains(again, `"missing"`) {
-		t.Errorf("a second bring says refs are missing: %s", again)
+	if out, err := try(first, "bring", map[string]string{"from": secondID, "as": "second"}); err == nil || connect.Reason(err) != "gone" {
+		t.Errorf("a second bring: %v, %q", err, out)
 	}
 
-	// A second peer is working: the parent's return is refused, naming it, and goes
-	// through with drop_peers.
-	var d2 box.DeriveResult
-	token2, verifier2 := dockerMintToken(t)
-	if err := json.Unmarshal([]byte(call(parent, "derive", map[string]any{"verifier": verifier2})), &d2); err != nil || d2.Handle == "" {
-		t.Fatalf("a second derive: %+v, %v", d2, err)
-	}
-	second := derivedSession(t, ctx, bs, token2)
-	defer second.Close()
-	refusal, err := parent.Call(ctx, connect.Call{Tool: "return", Call: agenttool.Call{ID: "return", Args: json.RawMessage(`{}`)}})
-	if err == nil || !strings.Contains(err.Error()+refusal.Output.String(), d2.Handle+" is working") {
-		t.Errorf("the parent's return with a working peer: %v, %q", err, refusal.Output.String())
-	}
-	if out := call(parent, "return", map[string]any{"drop_peers": true}); !strings.Contains(out, "repos") || !strings.Contains(out, `"handle":"`+d2.Handle+`"`) {
-		t.Errorf("the parent's return with drop_peers: %s", out)
-	}
-}
-
-// dockerMintToken makes a token as a harness does, and its verifier (the lowercase hex
-// SHA-256 of the token).
-func dockerMintToken(t *testing.T) (token, verifier string) {
-	t.Helper()
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
+	// A derived place left at rest is reopened, and works on after its source returned.
+	third := session()
+	thirdID := madeID(t, call(third, "derive", map[string]string{"from": firstID}))
+	commit(third, "third.txt", "third work")
+	if err := third.Close(); err != nil {
 		t.Fatal(err)
 	}
-	token = base64.RawURLEncoding.EncodeToString(raw[:])
-	sum := sha256.Sum256([]byte(token))
-	return token, hex.EncodeToString(sum[:])
-}
-
-// derivedSession connects a client to the derived place the token opens, in memory.
-func derivedSession(t *testing.T, ctx context.Context, bs *BoxServer, token string) *connect.Remote {
-	t.Helper()
-	st, ct := sdk.NewInMemoryTransports()
-	if _, err := bs.Server.ConnectDerived(ctx, st, token); err != nil {
-		t.Fatal(err)
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		out := call(first, "derived", map[string]string{"of": firstID})
+		if strings.Contains(out, `"resting"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the place did not rest: %s", out)
+		}
 	}
-	r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "test", Version: "1", Sets: askHarness})
+	call(first, "return", map[string]any{})
+	fourth := session()
+	var out string
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		// The third session's holds go a moment after the maker has the place resting.
+		out, err = try(fourth, "reopen", map[string]string{"place": thirdID})
+		if err == nil || connect.Reason(err) != "in-use" || time.Now().After(deadline) {
+			break
+		}
+	}
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("reopen: %v, %q", err, out)
 	}
-	return r
+	if out, err := bash(fourth, "cat third.txt"); err != nil || !strings.Contains(out, "third work") {
+		t.Errorf("the reopened place's file: %v, %q", err, out)
+	}
+	if out := call(fourth, "return", map[string]any{}); !strings.Contains(out, "brought or landed") {
+		t.Errorf("the derived place's return: %s", out)
+	}
+	land := call(session(), "land", map[string]string{"place": thirdID})
+	var landed workspace.Returned
+	if err := json.Unmarshal([]byte(land), &landed); err != nil || len(landed.Repos) == 0 || landed.Repos[0].Branch == "" {
+		t.Fatalf("land: %s, %v", land, err)
+	}
+	if log := git(repo, "log", "--format=%s", landed.Repos[0].Branch); !strings.Contains(log, "third work") {
+		t.Errorf("the landed branch's log: %s", log)
+	}
 }

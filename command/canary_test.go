@@ -90,7 +90,7 @@ func TestCanaryTheListenersOutputHoldsThePathOfTheTokenAndNeverTheToken(t *testi
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	url := ln.Info().URL
+	url := ln.url
 	var got seen
 	rec := recordingTransport{&got}
 	client := func(bearer string) *http.Client {

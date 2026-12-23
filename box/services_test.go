@@ -410,7 +410,7 @@ func TestTypedServiceFailuresOfAMakeHaveTheirOwnSentences(t *testing.T) {
 		{"not listed", svcErr(workspace.ServiceImageNotListed, "db", "mysql:8", "", ""), []string{`service db: image "mysql:8" is not in the box's list of service images (services.images)`}},
 		{"missing", svcErr(workspace.ServiceImageMissing, "db", "postgres:16", "", ""), []string{`service db: image "postgres:16" is not on the host; pull it on the host first`}},
 		{"not ready", svcErr(workspace.ServiceNotReady, "db", "", workspace.ServiceStateEnded, long), []string{"service db did not become ready (ended); its last output:\n  | ", "tail-of-output"}},
-		{"too many", svcErr(workspace.ServiceTooMany, "", "", "", ""), []string{"too many services are held by this box; end a place or a peer first"}},
+		{"too many", svcErr(workspace.ServiceTooMany, "", "", "", ""), []string{"too many services are held by this box; end a place first"}},
 		{"two", errors.Join(svcErr(workspace.ServiceImageMissing, "a", "i:1", "", ""), svcErr(workspace.ServiceImageMissing, "b", "j:1", "", "")), []string{`service a: image "i:1"`, `service b: image "j:1"`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -458,18 +458,18 @@ func TestTypedServiceFailuresOfADerive(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"too many", svcErr(workspace.ServiceTooMany, "", "", "", ""), "too many services are held by this box; end a place or a peer first; the peer was not made"},
+		{"too many", svcErr(workspace.ServiceTooMany, "", "", "", ""), "too many services are held by this box; end a place first; no place was derived"},
 		{"not ready", svcErr(workspace.ServiceNotReady, "childdb", "", workspace.ServiceStateFailed, "boom"), "service childdb did not become ready (failed)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var fake *peerSvcFake
-			k := newPeerKit(t, func(o *Options) {
-				fake = &peerSvcFake{peerFake: o.Maker.(*peerFake)}
+			var fake *placesSvcFake
+			k := newPlacesKit(t, func(o *Options) {
+				fake = &placesSvcFake{placesFake: o.Maker.(*placesFake)}
 				o.Maker = fakeDeriveErr{fake, tc.err}
 				o.Services = Services{Read: goodReader(nil), Caps: workspace.ServiceCaps{AnyImage: true}}
 			})
-			parent := k.parent()
-			text, isErr := parent.do("derive", freshVerifier(t))
+			_, from := k.place()
+			text, isErr := k.session().do("derive", `{"from":"`+from+`"}`)
 			if !isErr || !strings.Contains(text, tc.want) || strings.Contains(text, "/home/chris") {
 				t.Errorf("derive = %q, %v; want %q", text, isErr, tc.want)
 			}
@@ -477,9 +477,9 @@ func TestTypedServiceFailuresOfADerive(t *testing.T) {
 	}
 }
 
-// fakeDeriveErr is a peer maker whose Derive fails with err.
+// fakeDeriveErr is a places maker whose Derive fails with err.
 type fakeDeriveErr struct {
-	*peerSvcFake
+	*placesSvcFake
 	err error
 }
 

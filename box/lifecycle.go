@@ -19,31 +19,26 @@ import (
 )
 
 // The sets' identities. PlaceSetID and PlaceSetVersion identify the lifecycle
-// set: make, return, abandon, status, discards and drop. A harness that calls
+// set: make, return, abandon, status and discards. A harness that calls
 // them itself (at a session's start and end) hides this set from its model.
 // FetchSetID and FetchSetVersion identify the fetch set: fetch, for an agent
 // whose place has no network.
 //
-// PeerPlaceSetID and SweepSetID are sets for the harness (handshake.SetID.Harness):
-// the server serves, lists and offers them only to a session that asked for them by ID
-// (handshake.Asked.Sets; connect.ConnectOptions.Sets). PeerPlaceSetID holds derive and
-// reissue, which a model must never call: it would have to invent the token and would then
-// know it. SweepSetID holds sweep, which acts beyond the session. A mark is per set, so
-// each is a set of its own: the offering carries per-tool attributes (read-only, facts), but
-// what the gate keys on is the tool's set, which is the unit a client asks for.
+// PlacesSetID is a set for the harness (handshake.SetID.Harness): the server serves,
+// lists and offers it only to a session that asked for it by ID (handshake.Asked.Sets;
+// connect.ConnectOptions.Sets). It holds derive, reopen, bring, land, drop, derived and
+// sweep: each takes a place's id or acts beyond the session, which no model is to do.
 const (
-	PlaceSetID          = "workspace-mcp/place"
-	PlaceSetVersion     = "3"
-	FetchSetID          = "workspace-mcp/fetch"
-	FetchSetVersion     = "1"
-	PeerPlaceSetID      = "workspace-mcp/peer-place"
-	PeerPlaceSetVersion = "1"
-	SweepSetID          = "workspace-mcp/place-sweep"
-	SweepSetVersion     = "1"
+	PlaceSetID       = "workspace-mcp/place"
+	PlaceSetVersion  = "4"
+	FetchSetID       = "workspace-mcp/fetch"
+	FetchSetVersion  = "1"
+	PlacesSetID      = "workspace-mcp/places"
+	PlacesSetVersion = "1"
 )
 
-// The lifecycle set's tools' names, which a client calls them by. None takes
-// a place id: the session's place is the place.
+// The lifecycle set's tools' names, which a client calls them by, and sweep's. None of
+// the lifecycle set takes a place id: the session's place is the place.
 const (
 	toolMake     = "make"
 	toolReturn   = "return"
@@ -60,12 +55,6 @@ type makeArgs struct {
 	Stamp      string             `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
-// endArgs are return's and abandon's arguments.
-type endArgs struct {
-	DropPeers bool   `json:"drop_peers,omitempty" desc:"Drop the derived places this place still holds (offered, working, resting, or held and not brought), as the call ends the place; without it a place with any is not ended, and the refusal says what would be lost"`
-	Stamp     string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
-}
-
 // noArgs are the arguments of the tools that take none but the stamp.
 type noArgs struct {
 	Stamp string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
@@ -80,33 +69,9 @@ func (s *session) lifecycle() toolset.Builder {
 			Version: PlaceSetVersion,
 			Tools: []agenttool.Tool{
 				s.makeTool(), s.returnTool(), s.abandonTool(),
-				s.statusTool(), s.discardsTool(), s.dropTool(),
+				s.statusTool(), s.discardsTool(),
 			},
 			ReadOnly: []string{toolStatus, toolDiscards},
-		}, nil
-	}
-}
-
-// peerPlaceSet is the session's peer-place set, for the harness: derive and reissue.
-func (s *session) peerPlaceSet() toolset.Builder {
-	return func(toolset.Env) (toolset.Set, error) {
-		return toolset.Set{
-			ID:      PeerPlaceSetID,
-			Version: PeerPlaceSetVersion,
-			Tools:   []agenttool.Tool{s.deriveTool(), s.reissueTool()},
-			Harness: true,
-		}, nil
-	}
-}
-
-// sweepSet is the session's sweep set, for the harness: sweep.
-func (s *session) sweepSet() toolset.Builder {
-	return func(toolset.Env) (toolset.Set, error) {
-		return toolset.Set{
-			ID:      SweepSetID,
-			Version: SweepSetVersion,
-			Tools:   []agenttool.Tool{s.sweepTool()},
-			Harness: true,
 		}, nil
 	}
 }
@@ -136,33 +101,27 @@ func (s *session) makeFacts(a makeArgs) agenttool.Facts {
 func (s *session) returnTool() agenttool.Tool {
 	return tool(toolReturn,
 		"Carry the place's work back as git objects: the repositories it landed or refused, what was dropped, and what needs a review. The place's offering is closed first. Once begun it is not cut short by a cancel: it ends when the maker does, or at the server's return timeout. It can be called again; a partial result comes back beside an error.",
-		func(ctx context.Context, a endArgs) (agenttool.Result, error) {
+		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
 			if _, err := s.livePlace(); err != nil {
-				return failed(err, nil)
-			}
-			if err := s.peersBlockEnd(ctx, toolReturn, a.DropPeers); err != nil {
 				return failed(err, nil)
 			}
 			return s.asTask(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				return s.endWith(tctx, toolReturn, s.srv.o.Maker.Return)
 			}, runningAs(toolReturn))
 		},
-		func(endArgs) agenttool.Facts { return s.claim(noArgs{}) })
+		s.claim)
 }
 
 func (s *session) abandonTool() agenttool.Tool {
 	return tool(toolAbandon,
 		"End the place: drop its work. What a return keeps for a terminal repository is kept, and the result says where. Once begun it is not cut short by a cancel: it ends when the maker does, or at the server's return timeout. A partial result comes back beside an error.",
-		func(ctx context.Context, a endArgs) (agenttool.Result, error) {
+		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
 			if _, err := s.livePlace(); err != nil {
-				return failed(err, nil)
-			}
-			if err := s.peersBlockEnd(ctx, toolAbandon, a.DropPeers); err != nil {
 				return failed(err, nil)
 			}
 			return s.endWith(ctx, toolAbandon, s.srv.o.Maker.Abandon)
 		},
-		func(endArgs) agenttool.Facts { return s.claim(noArgs{}) })
+		s.claim)
 }
 
 func (s *session) statusTool() agenttool.Tool {
@@ -173,8 +132,7 @@ func (s *session) statusTool() agenttool.Tool {
 			if err != nil {
 				return failed(err, nil)
 			}
-			st, err := s.srv.o.Maker.Status(ctx, m.ID)
-			return s.cleanResult(done(st, err))
+			return done(s.srv.o.Maker.Status(ctx, m.ID))
 		},
 		s.claim)
 }
@@ -187,8 +145,7 @@ func (s *session) discardsTool() agenttool.Tool {
 			if err != nil {
 				return failed(err, nil)
 			}
-			d, err := s.srv.o.Maker.Discards(ctx, m.ID)
-			return s.cleanResult(done(d, err))
+			return done(s.srv.o.Maker.Discards(ctx, m.ID))
 		},
 		s.claim)
 }
@@ -197,9 +154,6 @@ func (s *session) sweepTool() agenttool.Tool {
 	return tool(toolSweep,
 		"Find the places left behind and recover or remove them, and report what was done with each. It works before a make.",
 		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
-			if s.connPlace {
-				return failed(errConnPlace, nil)
-			}
 			sw, err := s.srv.o.Maker.Sweep(ctx)
 			if err != nil {
 				return failed(err, partialOf(sw))
@@ -375,7 +329,7 @@ func partialOf(v any) json.RawMessage {
 type failure struct {
 	ModeUnsupported bool            `json:"mode_unsupported,omitempty"`
 	Partial         json.RawMessage `json:"partial,omitempty"`
-	// Reason is the stable code of a refusal of the peer-place tools (Reason...), "" for
+	// Reason is the stable code of a refusal of the places tools (Reason...), "" for
 	// any other error.
 	Reason string `json:"reason,omitempty"`
 }

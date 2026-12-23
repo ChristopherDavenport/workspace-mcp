@@ -29,11 +29,10 @@ func withReason(details any, err error) error {
 	return &reasonError{code: f.Reason, err: err}
 }
 
-// Reason is the stable reason code of a refusal a box's peer-place tools gave (derive,
-// reissue, drop, bring) or a place token met (box.Server.ConnectDerived): box.ReasonHeld,
-// box.ReasonInUse and the others, or "" for an error that carries none. It reads the code the
-// same over the wire, through an executor's Call, and in process. The error's text is the
-// same sentence as ever and is never what to match.
+// Reason is the stable reason code of a refusal a box's places tools gave (derive, reopen,
+// bring, land, drop, derived): box.ReasonInUse, box.ReasonGone and the others, or "" for an
+// error that carries none. It reads the code the same over the wire, through an executor's
+// Call, and in process. The error's text is never what to match.
 func Reason(err error) string {
 	var r interface{ Reason() string }
 	if errors.As(err, &r) {

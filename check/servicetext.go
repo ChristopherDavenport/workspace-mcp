@@ -38,7 +38,7 @@ func ServiceSentences(err error, have []string, known bool) (text string, ok boo
 			lines = append(lines, l)
 		case workspace.ServiceTooMany:
 			if !seenMany {
-				lines = append(lines, "too many services are held by this box; end a place or a peer first")
+				lines = append(lines, "too many services are held by this box; end a place first")
 			}
 			seenMany = true
 		case workspace.ServiceUnknown:

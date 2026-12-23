@@ -57,18 +57,18 @@ type keptProject struct {
 func (s *session) projectFile(ctx context.Context, made workspace.Made, found bool, mode workspace.MakeMode, derivedChecks []check.Derived, configured []string) {
 	derived := derivedNames(derivedChecks)
 	o := s.srv.o
-	if o.ProjectFileOff || s.engine == nil || s.child != nil {
+	if o.ProjectFileOff || s.engine == nil {
 		return
 	}
 	var kp, fresh keptProject // fresh: what this make read, whole
 	if found {
 		rec, ok := s.srv.keptChecks(made.ID)
 		if !ok || rec.Project == nil {
-			s.setProject([]string{"workspace.md: not read: this place was found again and the box has no record of what its files held when it was made"}, nil)
+			s.setProject([]string{"workspace.md: not read: this place was not read from the tree as pinned, and the box has no record of what its files held there"}, nil)
 			return
 		}
 		kp = *rec.Project
-		kp.Notes = append(slices.Clone(kp.Notes), "workspace.md: this place was found again, so the files are as they were when it was first made, not as they are now")
+		kp.Notes = append(slices.Clone(kp.Notes), "workspace.md: the files are as they were recorded from the tree as pinned, not as they are in this place's own tree")
 	} else {
 		var rootHash string
 		kp, rootHash = s.readProject(ctx, made, mode)
@@ -113,7 +113,7 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 	case !kp.InForce && len(kp.Files) > 0:
 		notes = append(notes, "workspace.md: its checks and services are not in force: "+kp.Why)
 	case kp.Dropped && found:
-		notes = append(notes, "workspace.md: its checks are not in force in this place found again: the files were too large to keep with it")
+		notes = append(notes, "workspace.md: its checks are not in force here: the files were too large to keep with the place")
 	case kp.InForce && len(kp.Files) > 0:
 		named, mnotes := kp.Named, kp.MergeNotes
 		for _, n := range mnotes {

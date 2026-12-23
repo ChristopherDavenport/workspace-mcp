@@ -9,8 +9,8 @@ A workspace is a set of tools. A box workspace is one MCP server, package
 `box`, whose session owns at most one place: a container that
 agentworkspace's place maker makes over a directory. The server offers:
 
-- **Lifecycle tools** (set `workspace-mcp/place`, version 1): `make`,
-  `return`, `abandon`, `status`, `discards` and `sweep`. None takes a place
+- **Lifecycle tools** (set `workspace-mcp/place`, version 4): `make`,
+  `return`, `abandon`, `status` and `discards`. None takes a place
   id: the session's place is the place.
 - **The standard tools, relayed into the place**: the sets the place's own
   offering serves (read, write, edit, glob, grep, ls, bash, background),
@@ -22,10 +22,11 @@ agentworkspace's place maker makes over a directory. The server offers:
 - **Language servers** (set `workspace-mcp/language`, when the config names
   them): relayed from the place like the standard set; the place's program runs
   the servers inside the place, and the config is the consent.
-- **A peer's place** (set `workspace-mcp/peer`, with `derive` and `drop` in the
-  place set): a parent's session derives a place for a peer, whose own session
-  opens it with a place token (the harness's, of which the box holds only the hash); its work reaches the parent only through `bring`.
-  See the README's "A peer's place".
+- **Places by id** (set `workspace-mcp/places`, for a harness: `derive`,
+  `reopen`, `bring`, `land`, `drop`, `derived`, `sweep`): a session may get its
+  place from a snapshot of another session's, or reopen one at rest. No place
+  belongs to another session or place; a derived place's work waits until it is
+  brought or landed. See the README's "Derived places".
 - **Context**: the place statement as the resource `workspace:///place`,
   and the process methods and files resource of the place, relayed. A skill
   (`workspace-mcp box export-skill`) tells a client with no harness support
@@ -111,7 +112,15 @@ the arguments as they are, and the place's offering checks the stamp.
 **One holder for a persistent place.** Across processes the maker's lock
 already refuses a second holder (`ErrLocked`). Within one process the
 server keeps a hold per location: a second session's `make` of a held
-persistent place is refused, naming the hold.
+persistent place is refused, in words that name no location and no session.
+
+**Places.** The same map holds each session's place id, from the moment the
+session has the place until its return or abandon succeeded or its end settled
+it. An id is 12 lowercase hex digits (the tools that take one check it) and a
+location is an absolute path, so the two never collide. `reopen`, `drop`,
+`bring` and `land` claim the id before the maker is called, since the maker's
+`Drop` and `Rest` do not ask who holds a place; `derive` needs its source
+held. A derived or reopened place rests at its session's end.
 
 ## Options (package `box`)
 

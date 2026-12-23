@@ -68,15 +68,6 @@ Nothing is pushed to you: read diagnostics with `diagnostics` after an edit.
 `rename` returns the edits and applies nothing. If the place's image has no
 server for the language, `language_server status` says why it failed.
 
-## Peers
-
-When the box offers `derived` and `bring`, a peer may work in a copy of your place. `derived`
-lists the copies by handle with their state (offered, working, resting, held, brought or gone)
-and, for held ones, the heads the peer returned. `bring` writes a held or brought one's heads
-as `refs/remotes/derived/<handle>/<branch>` in your repositories; merging them is yours, with
-git. You cannot read a copy's files: only what it returned reaches you, and only when you bring
-it. A copy that was not returned yet is refused, naming its state.
-
 ## Servers
 
 A box may also offer MCP servers beside the place, its units, which your

@@ -1,22 +1,23 @@
 package box
 
-// A cheap extra to the canary: no tool's input or output schema names a property that looks like
+// A tripwire: no tool's input or output schema names a property that looks like
 // a credential. It cannot see free text, and it is a list of names, so it is only a tripwire for
 // a tool that grows a token argument or result.
 
 import (
+	"context"
 	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // denied are the segments of a property name that mark a credential. A name is split at `_`,
-// `-` and a lower-to-upper camel change, and a plural counts as its singular. `verifier` is
-// allowed: it is the hash of a token, sent by the harness and never answered.
+// `-` and a lower-to-upper camel change, and a plural counts as its singular.
 var denied = []string{"secret", "token", "password", "key", "bearer", "auth", "credential"}
 
 var camel = regexp.MustCompile(`[a-z0-9][A-Z]`)
@@ -73,10 +74,29 @@ func schemaProperties(schema any) []string {
 // for the box's sets.
 var deniedAllowed = map[string]string{}
 
+// schemaSvc is the places-and-check maker with services, so that the three service tools are
+// offered.
+type schemaSvc struct{ *peerCheck }
+
+func (m schemaSvc) Services(context.Context, string) ([]workspace.ServiceStatus, error) {
+	return []workspace.ServiceStatus{{Name: "db"}}, nil
+}
+
+func (m schemaSvc) ServiceLogs(context.Context, string, string, workspace.ServiceLogOptions) (workspace.ServiceLog, error) {
+	return workspace.ServiceLog{}, nil
+}
+
+func (m schemaSvc) RestartService(context.Context, string, string) (workspace.ServiceStatus, error) {
+	return workspace.ServiceStatus{}, nil
+}
+
 func TestNoSchemaOfTheBoxNamesACredential(t *testing.T) {
-	// A box with checks and peers, as a client that asks for nothing sees it (the schemas it
-	// lists, input and output) and as one that asks for the harness sets sees it.
-	k := newPlaceKitWith(t, goModule(), withCanaryServices).peerKit
+	// A box with checks, places and services, as a client that asks for nothing sees it (the
+	// schemas it lists, input and output) and as one that asks for the harness set sees it.
+	k := newPlacesKit(t, func(o *Options) {
+		o.Maker = schemaSvc{withChecks(t, o, goModule())}
+		o.Services = Services{Read: goodReader(nil), Caps: workspace.ServiceCaps{AnyImage: true}}
+	})
 	st, ct := sdk.NewInMemoryTransports()
 	if _, err := k.srv.Connect(bounded(t), st); err != nil {
 		t.Fatal(err)
@@ -102,7 +122,7 @@ func TestNoSchemaOfTheBoxNamesACredential(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{toolDerive, toolReissue, toolSweep, "check", "bring", toolServices, toolServiceLogs, toolServiceRestart} {
+	for _, name := range []string{toolDerive, toolReopen, toolSweep, "check", toolBring, toolServices, toolServiceLogs, toolServiceRestart} {
 		if !served[name] {
 			t.Errorf("%s was not served to the asking client, so its schema was not checked", name)
 		}
@@ -136,7 +156,7 @@ func TestTheDenyListSeesAndAllowsWhatItShould(t *testing.T) {
 	for name, want := range map[string]bool{
 		"secret": true, "Secret": true, "token": true, "tokenFile": true, "token_file": true, "api-key": true,
 		"apiKey": true, "password": true, "bearer": true, "auth": true, "credential": true, "credentials": true,
-		"verifier": false, "handle": false, "keyword": false, "monkey": false, "authority": false, "path": false,
+		"handle": false, "keyword": false, "monkey": false, "authority": false, "path": false,
 	} {
 		if got := credentialLike(name); got != want {
 			t.Errorf("%q: %v, want %v", name, got, want)

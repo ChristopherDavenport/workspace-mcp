@@ -179,7 +179,7 @@ The config is one JSON object, and an unknown field is refused:
 | `servers` | the box's units, the MCP servers a client may start beside the place (see [Units](#units)) |
 | `checks` | the named checks the model may run over a snapshot of its place (see [Checks](#checks)) |
 | `language_servers` | the ecosystems whose language servers a session may start in its place, or `["all"]` (see [Language servers in a box](#language-servers-in-a-box)); none offers no language tools |
-| `peers_max` | how many derived places a parent's session holds at once (offered, working or resting); zero is 4 (see [A peer's place](#a-peers-place)) |
+| `peers_max` | how many derived places the server's sessions hold at once; zero is 4 (see [Derived places](#derived-places)) |
 | `language_servers_max` | the most language servers running at once in a place; zero is the library's default |
 | `services` | containers that run beside each place, from the person's compose file: `{"file", "images", "ready_seconds", "volume_bytes", "max"}` (see [Services](#services)); `file` may be left out when the project's `workspace.md` names it; absent offers none |
 | `project_file` | `"on"` (default) or `"off"`: whether a project's `workspace.md` is read (see [A project's own file](#a-projects-own-file-workspacemd)) |
@@ -192,33 +192,33 @@ A place's ecosystems are the shipped ones, and those the `--dir` project is
 fetch proxy, which is always set, whatever `network.internet` says. The
 config names no ecosystem.
 
-A session serves these tool sets, and two **sets for the harness** only when it asks for them
-by ID (see below), a fourth when checks are configured, and the
+A session serves these tool sets, one **set for the harness** only when it asks for it
+by ID (see below), one more when checks are configured, and the
 language set (`workspace-mcp/language`) when language servers are.
 `workspace-mcp/place` holds `make`,
-`return`, `abandon`, `status`, `discards` and `drop`. `workspace-mcp/fetch`
+`return`, `abandon`, `status` and `discards`. `workspace-mcp/fetch`
 holds `fetch`. `workspace-mcp/check` holds `check`, `check_status` and
 `check_output` (see [Checks](#checks)). `workspace-mcp/service` holds `services`,
 `service_logs` and `service_restart` when services are configured (see [Services](#services)). `workspace-mcp/standard` holds
 the standard tools, relayed into the place. The place's statement is the
 resource `workspace:///place`.
 
-**Sets for the harness.** `workspace-mcp/peer-place` (`derive`, `reissue`) and `workspace-mcp/place-sweep` (`sweep`)
-are marked for the harness in the offering (`harness: true` on the set's entry, `handshake.SetID.Harness`). A session
-is served, listed and offered such a set only if its client named the set's ID at initialize (the `sets` member of
-`handshake.Asked`; `connect.ConnectOptions.Sets`, or `connect.InProcessAsking` in process). A tool of a set the session
-did not ask for is not listed, the offering does not name its set, and a call to it is refused with "this tool is not
-available to this session", in words that name no set. A client that says nothing (an older one) is served everything that
-is not for the harness. This is a declaration by the client, not a security boundary: what keeps a model from the
-credential is that a model never holds a token, and it is the client's duty not to show these sets to a model. The box
+**Sets for the harness.** `workspace-mcp/places` (`derive`, `reopen`, `bring`, `land`, `drop`, `derived` and
+`sweep`: see [Derived places](#derived-places)) is marked for the harness in the offering (`harness: true` on the set's
+entry, `handshake.SetID.Harness`). A session is served, listed and offered such a set only if its client named the set's
+ID at initialize (the `sets` member of `handshake.Asked`; `connect.ConnectOptions.Sets`, or `connect.InProcessAsking` in
+process). A tool of a set the session did not ask for is not listed, the offering does not name its set, and a call to it
+is refused with "this tool is not available to this session", in words that name no set. A client that says nothing (an
+older one) is served everything that is not for the harness. This is a declaration by the client, not a security
+boundary: a place's id is a name and not a secret, and it is the client's duty not to show these tools to a model. The box
 also refuses a tool of the place's program that is named as one of the box's own (harness sets included, asked for or
 not): it is not relayed, and the statement says so. The maker offering's `workspace-mcp/maker` set (every tool but
 `fetch`) is for the harness too, with `fetch` in `workspace-mcp/maker-fetch`; `connect.Maker` needs `connect.MakerSetID`
 asked for.
 
-A session ends by returning its place, unless the place is persistent; a
-persistent place keeps running and is released. The box does not sweep places
-when it starts: a harness that asked for `workspace-mcp/place-sweep` calls `sweep`, before `make`, to recover or remove
+A session ends by returning its place, unless the place is persistent (it keeps
+running and is released) or was derived or reopened (it rests). The box does not sweep places
+when it starts: a harness that asked for `workspace-mcp/places` calls `sweep`, before `make`, to recover or remove
 what a crashed run left. It settles every dead run's place in the box's state
 directory, which other programs of yours share unless the config gives the box
 its own. `workspace-mcp box
@@ -249,8 +249,8 @@ their own. The config member `ecosystem_checks` is `"all"` (the default), `"off"
 `box.Options.EcosystemChecks` is the same for a Go program (`Enabled`, and `Kinds` to keep `test` or `vet`).
 
 The checks are derived at `make`, before any call of the model, from the place's tree through the place's own
-files: for a place just made that is the tree as pinned. A persistent place found again is read as found, and
-the statement says so; a place started below its location derives nothing, and says so. A check you
+files: for a place just made that is the tree as pinned. A persistent place found again, a derived one and a reopened
+one are read as they are, and the statement says so; a place started below its location derives nothing, and says so. A check you
 configure by the same name replaces the derived one. Each check's line in the statement and in `check_status`
 says where it comes from and what protects it: `check go-test: <what it does> (from the go project in <dir>; your
 tests are restored from the commit you started at: **/*_test.go, **/testdata/**)`. Restoring alone protects the
@@ -289,12 +289,13 @@ A check whose reader reports failed tests **fails**, whatever the exit status: `
 output reports N failed tests (the exit reader is unchanged; a non-zero exit with no failure parsed stays failed). A
 derived check's directory and ecosystem are written as one quoted, cleaned line. When the ecosystem's manifest (`go.mod`,
 `go.sum`) is among a run's `changed`, the first note says so ("go.mod changed since the start: a pass may rest on its
-replace or require lines") and so does the return's check line (`manifests_changed`). For a persistent place found
-again, the box remembers the derived checks of its first make, with the tests each holds a run to (a found place is held to
-that list, not to what the files list after earlier sessions' deletions; a list too large to keep, over 256 KiB, is kept as a count and
-hash and the guard is off for the found place, with a note), in memory and under `<state_dir>/box-kept` when the
-config has a `state_dir`; the record goes when the place is returned, abandoned or found over by a sweep, and records older
-than 7 days or beyond 256 are pruned when the server starts (but not the peers record of a persistent place that still has its directory under `state_dir`); one that has gone (the model deleted `go.mod`) is said in the statement and appears in the
+replace or require lines") and so does the return's check line (`manifests_changed`). The box remembers the derived
+checks of a place's make, with the tests each holds a run to: a place found again, a reopened one and a place derived
+from it (which gets a copy of the record) are held to that list, not to what the files list after an agent's deletions (a
+list too large to keep, over 256 KiB, is kept as a count and
+hash and the guard is off for such a place, with a note), in memory and under `<state_dir>/box-kept` when the
+config has a `state_dir`; the record goes when the place is returned, abandoned, dropped, landed, brought or found over by a
+sweep, and records older than 7 days or beyond 256 are pruned when the server starts; a check that has gone (the model deleted `go.mod`) is said in the statement and appears in the
 return's checks with state `missing`. In `serve`, a derived check's program is resolved at start to an absolute path on this
 machine's `PATH` (serve is local, so the host's lookup is the one the commands use), the description says which program it
 runs, and a program that resolves inside the served directory, or is not found, leaves that check out with a note.
@@ -435,127 +436,48 @@ process shares its check state across all its sessions. A `check` is a task for 
 that takes tasks. The tools claim
 `check:run:<name>`, `check:status` and `check:output` (in a box, beside `place:<id>`).
 
-### A peer's place
+### Derived places
 
-Machine 2 of agentworkspace's `docs/proposals/behaviours.md`: a peer works in a copy of the
-parent's place as it stood, its work reaches the parent only when the parent brings it,
-and the parent cannot read the copy. It needs a maker that keeps peers' places
-(`workspace.Deriver`, `PeerPlaces` and `Bringer`; the docker maker does, on agentworkspace's
-`peer-place` work, not yet released: this branch requires an unreleased commit of it).
-Without them `derive` says the maker keeps none and the peer set is not offered.
-A peer can run the checks over its own place, with the person's tests restored from the pin.
+No place belongs to another session or place. A session has one place, and gets it by one of three calls:
 
-A `derive` gives two names. The **handle** (`p1`, `p2`, never reused in the session, nor, for a
-persistent parent with a `state_dir`, while its place lives) is
-public and means something only in the parent's session. The **place token** is made by the
-harness (32 random bytes, base64url) and kept by it; `derive` is given only its **verifier**, the
-lowercase hex SHA-256 of the token, and the box keeps that hash. The box never holds a token, so
-none is in any result, ref name, statement, error or log line, and the harness presents the token
-only as a connection's bearer (over HTTP) or as an argument of `Server.ConnectDerived` (in process),
-never as a tool argument. The parent never learns the child's place id, and no tool takes a handle
-and returns a file.
+- `make`: a new place over the location the server serves.
+- `derive {from}`: a new place from a snapshot of the place `from`, which a session of this server holds. It is never
+  wider than its source, and a derived place can be a source. The source goes on, returns or is abandoned without
+  regard to it, and the derived place works on.
+- `reopen {place}`: a derived place that rests, which no session holds.
 
-Harness tools, in the set `workspace-mcp/peer-place` (asked for by ID; the place set, `workspace-mcp/place`
-version 3, holds `make`, `return`, `abandon`, `status`, `discards` and `drop`, which a harness hides
-from its model beside `make` and `return`):
+`derive` and `reopen` answer as `make` does (`made`, `found`, `place`) and are refused, as a second `make` is, in a
+session that has a place. A derived or reopened place rests when its session ends, its `abandon` ends it, and its
+`return` holds its work: nothing lands in the person's repository until it is brought or landed, which its statement and
+the return's notes say. They need a maker that derives and keeps places (`workspace.Deriver` and `PeerPlaces`;
+`BringerAs` for `bring` and `HeldLander` for `land`; the docker maker has all four). A maker without one is refused
+naming what it does not support.
 
-- `derive {verifier}` answers `{handle, tree, offered_for, connect}`, `tree` naming the tree the copy
-  was taken from and `connect` (when the server listens) its address, never a credential or the path of
-  a file that holds one. The verifier is refused, in a fixed sentence each, when it is not 64 lowercase
-  hex characters, when it is the hash of the empty string, and when any child of this server already
-  has it. A derived place derives nothing and is never wider than its parent. A parent
-  holds at most `peers_max` places at once: offered, working, resting, and held until it is
-  brought or dropped (a refusal names the handles holding slots and their states); a session
-  derives at most 256 in all.
-- `reissue {handle, verifier}` gives a derived place of this session a new token (the harness made it; only its
-  verifier comes here, under `derive`'s checks and its "already taken" refusal) and answers `{handle, state}`. The
-  old token opens nothing from then on. The handle is looked up among this session's own children only (another
-  parent's handle is answered as an unknown one). Allowed while the place is offered or resting; refused in fixed
-  sentences while a session holds it or its work waits to be brought, and once it is over. Where the parent's
-  children are recorded (below) the record is written first, with the new verifier, and nothing changes if the
-  write fails; for any other parent there is nothing to write and the step is skipped. The check, the write and
-  the change are one step under the registry's lock, so an open that came first makes the reissue refuse and a
-  reissue that came first makes the old token open nothing.
-- `drop {handle}` ends the child in any state: a working peer's next call of any tool (the
-  standard set relayed included) is refused, saying its parent dropped it, and its offering is
-  closed; held heads are dropped and named. It answers `{handle, was, heads}`.
-- A new session of the same server process opens a derived place with its token (`Server.ConnectDerived`,
-  or a bearer over HTTP; `make` takes no secret): from offered (first open) or resting (reopened). A token
-  that is unknown, forgotten, in use, or of a place in another state is refused in one sentence, "this token
-  opens nothing". One session at a time per token. The peer's session is an ordinary one over the derived place;
-  its statement says its `return` gives its work to the parent session, not to the person. Its
-  `return` holds the heads (the parent sees held) and its `abandon` ends it. When its session
-  ends unreturned the place rests, and the token opens it again. The verifier is forgotten at
-  drop, expiry, the peer's return or abandon, and the parent's end.
+The other tools of the set `workspace-mcp/places` work in a session with or without a place, `bring` excepted:
 
-Model tools, in the peer set (`workspace-mcp/peer`):
+| Tool | Does |
+| --- | --- |
+| `bring {from, as}` | brings the held work of the returned place `from` into this session's place as branches `brought/<as>/<branch>`, and ends `from`; merging them is git's. It answers the maker's `Brought`: the repositories, refs and oids |
+| `land {place}` | lands a returned place's held work in the person's repository now, on branches, as a return does, and ends the place. It answers the maker's `Returned` |
+| `drop {place}` | ends a place nobody holds, with its work. It answers the maker's `Dropped` |
+| `derived {of}` | lists the places derived from `of`, as the maker has them: ids, states, held heads |
+| `sweep` | finds the places left behind and recovers or removes them |
 
-- `bring {handle}` works from held or brought: it writes the peer's heads as
-  `refs/remotes/derived/<handle>/<branch>` in the parent's repositories and answers
-  `{handle, repos: [{repo, heads: [{name, oid}]}], missing?, note?}`. The maker writes the refs
-  under the handle itself (`BringAs`), so no name it holds for the derived place is ever in the
-  parent's repository; it then frees what the derived place held, so a brought child holds
-  neither a slot nor disk. A repeated bring answers from the maker's record with the same refs
-  and checks they are still there: a ref that is missing or moved is written again from the
-  work the maker still holds (`rewritten`), and one the maker no longer holds the work for is
-  `missing` ("no longer in your repository at the oid that was brought"); each has a plain line in
-  `notes`. `derived` says, for a brought place, whether its work can still be brought again
-  (`can_bring_again`); the maker keeps that work for the few newest brought places only. From offered,
-  working or resting it is refused, naming the state. Merging is the model's own git.
-- `derived {}` lists each handle with its state (`offered`, `working`, `resting`, `held`,
-  `brought` or `gone`, with how it ended: `abandoned`, `dropped`, `expired: not opened in
-  time`, `parent returned`...) and, for held and brought places, the heads.
+The ids are the client's to keep, in its own record. An id is a name and not a secret: what limits an agent is which
+tools it is shown, so these tools are for a harness alone. `drop`, `bring`, `land` and `reopen` are refused while a
+session holds the place; `derive` needs its source held. The server holds at most `peers_max`
+(`box.Options.MaxDerived`, 4) derived places at once; the maker's own cap bounds the places nobody holds. A derived or
+reopened place has the checks and project text recorded for its source or itself, with its projects found in its own
+tree, and a run is over the place itself with the person's tests restored from the pin. Each call claims
+`place:<id>` and `places:<tool>`.
 
-The parent's `return` and `abandon` are refused while any derived place is offered, working,
-resting, or held and not brought: the refusal lists each handle with its state and, for a held
-one, its heads, and says what would be lost. `drop_peers: true` ends the place anyway and drops
-them, and the result says what was dropped; a brought or gone place never blocks. (A session that
-simply ends drops them as before.) When a session takes over a persistent parent place, the derived places this server still knows
-(their verifiers alive, or held or brought) are adopted: they move into its book with their handles,
-handles go on after the highest adopted, an old token still opens its place, and a working peer's session
-goes on untouched. A derived place no entry of this server knows was left by a server that ended (its
-handle and verifier died with it, unless the record of a persistent parent names it: see below); it is dropped. The statement says how many of each. A persistent
-parent's end keeps its children. A non-persistent parent whose session ends without a call
-(the transport closed) while it holds a peer's work is not returned: the place is left for the sweep
-as a failed end is, and closing the server reports the handles and states left. That place keeps its peers' slots on a timer: after `Peers.LeftMaxAge` (an hour) the server ends it with the peers dropped and records what was dropped (handles, states, held heads, no ids), so a session closed with live peers puts their work on that clock. A persistent place is unaffected. If an adopted handle is already taken in the adopting session, the child is renumbered and the statement says so.
+A refusal of these tools carries a fixed reason code beside its sentence, so a client does not match text: `in-use` (a
+session holds the place, or it is not resting), `gone`, `cap`, `not-served` (the maker does not support the call) and
+`not-derivable`. It is the `reason` member of the result's failure record: `connect.Reason(err)` reads it from an
+executor's error, over the wire or in process.
 
-The model never sees a place id of a child: the ids of every place the session was ever issued
-are taken out of every result of the parent's session, the peer set's included, even after the
-handle is forgotten. The heads `derived` lists are plain branch names.
-
-Claims: `peer:derive`, `peer:reissue:<handle>`, `peer:drop:<handle>`, `peer:bring:<handle>`
-and `peer:derived`, beside `place:<id>` once the place is made. A derived place not opened
-within the bound (`box.Options.Peers.OfferedMaxAge`, ten minutes) is dropped. The parent's
-`return` and `abandon` name each handle and what became of it (`derived`) in place of the
-maker's list of place ids, and every other result of the parent's session has the children's
-ids taken out of its text. A child's tools are refused with "the parent place ended
-(returned)" once its parent has.
-
-What survives a new process: only a **persistent** parent's peers, and only when the box has a
-`state_dir`. Beside the place's kept record the box writes `box-kept/<place id>.peers.json` (0600,
-on the host, never in a place): for each live child its handle, its verifier (the SHA-256 of its place token, never the token; none for a child that needs `reissue`), its place id, the state last known and when it was derived, under a format `version`, rewritten at every change. A
-process that finds the parent again (`make` with `persistent`) rebuilds the children the maker still
-holds: a resting one (a place nobody holds) opens with its token and has its work; a held one is
-brought with `bring <handle>`; an offered one that nobody opened stays offered. A child the record
-names and the maker lost is listed `gone` ("no longer held"); a child the maker holds and the record
-does not name is dropped; a brought one is not kept. The record also holds the number of the last
-handle given: with no child left it stays, holding that number alone, so that a later process does not
-give a handle again. A parent that never derived writes none, and the record goes when the parent place
-is returned, abandoned, found over by a sweep or reported ended to a child's session. If the maker cannot list the
-place's derived places when it is found again, those the record names and this server does not hold are not listed by
-`derived` in that session, and the record keeps them for a later one; while it may hold work, the parent's `return`
-and `abandon` are refused without `drop_peers`. A `derive` for a persistent parent fails while the state directory
-cannot be written. A throwaway parent writes no record, and its
-children end with the process. The record is never in a result, and no token is in it. A record with no `version` (written before place
-tokens) is still read, but none of its hashes is: each child it names is loaded with no hash, invisible to the
-bearer lookup, and opens only after `reissue` (so a token from an old session record or export opens nothing); so
-are both children of a record that gives two the same hash. The next write is in the current format. A record of a
-later version is not read but for that number: nothing is adopted or dropped from it, the statement says so, and the file is left as it is.
-
-One server process holds a parent and its children, because a place has one holder. A place's token
-is presented at the server that made it, in a session of that server: `box.Server.Connect` once
-for each parent session and `ConnectDerived` for each peer's, in process (`command.Options.NewBoxServer` makes the server a Go program serves
-itself, as dax does), or over HTTP: see [Serving many connections](#serving-many-connections).
+A config that still names `place_argument` or `place_idle_seconds` loads, whatever their value, and the box says once on
+standard error that they are gone and do nothing; a later release refuses them as unknown members.
 
 `serve --ecosystem-checks=<list|all>` (and `command.Options.EcosystemChecks`; `check.InPlaceOptions.Derived`
 for a harness building the set in process) derives the checks of [Checks from the ecosystem](#checks-from-the-ecosystem)
@@ -577,27 +499,18 @@ workspace-mcp box --config F --listen ADDR [--token-file FILE] [--session-idle 3
 streamable HTTP, on this machine: `127.0.0.1:PORT`, `[::1]:PORT`, `localhost:PORT` (port 0 picks
 one) or `unix:/absolute/path.sock`. Any other host is refused at start. Each connection that
 initializes is a session of its own, with a place of its own, as a stdio session is; the server
-process holds them all, so a peer's place can be opened by a connection of another process.
+process holds them all, so a place one connection holds can be derived from by another.
 
-- **The bearer names the principal.** The listener's token opens a parent's session. A bearer whose
-  SHA-256 is the verifier of a derived place that is offered or resting opens that place at once, before
-  any tool call, as a session bound to that bearer; in it `make`, `derive`, `drop` and `sweep` are refused
-  ("this connection was opened for a place"), and `status` and the place's tools work. A session is bound
-  to the bearer that opened it: every later request must carry the same one, else 403 ("this session
-  was opened with another credential"). Every request with an unknown bearer, of any method and on the
-  probe path too, waits a fixed second for its 401, at most eight at once; beyond that it is answered
-  429 at once. A known token that opens nothing now (in use, spent) waits the same second for its 403.
-  A valid bearer is never stalled by the waiting ones. There is no header for a token.
 - **Where it listens.** The address bound and the token file are written to stderr, one line each
-  (`box: listening on http://127.0.0.1:41873/`, `box: token file /path`), and the harness-only
-  `derive` result gains `connect: {url | socket}` so a harness can tell a peer where to
-  connect. Never a token or the path of a file that holds one.
+  (`box: listening on http://127.0.0.1:41873/`, `box: token file /path`). Never a token.
 - **The token.** `--token-file` is required with a TCP address and optional with a unix socket (its
   mode, 0600, is then the gate). If the file does not exist it is made, 0600, holding 32 random
   bytes in base64url; if it exists it must be a regular file of your own, not readable or writable
   by group or others, and not empty. It must lie outside `--dir`. Every request must carry
-  `Authorization: Bearer <token>` (compared in constant time) or is answered 401 with no body.
-  Give the token to a peer's harness by the file, never in a place, a command line or a result.
+  `Authorization: Bearer <token>` (compared in constant time) or waits a fixed second for its 401 with no body, on
+  the probe path too, at most eight at once; beyond that it is answered 429 at once. A valid bearer is never stalled by
+  the waiting ones.
+  Give the token to another harness by the file, never in a place, a command line or a result.
 - **Only this machine, and not a browser.** A request with an `Origin` header or a `Sec-Fetch-Site`
   other than `same-origin` or `none` is refused, and over TCP the `Host` must be `localhost` or a
   loopback address. A unix socket is created 0600 in a directory that exists, is yours and is not
@@ -610,62 +523,19 @@ process holds them all, so a peer's place can be opened by a connection of anoth
   `check`, a `background` process, a return), or a process started through it is alive. The clock
   starts when none holds and again at any new activity; a session that only sent `initialize` is
   idle from then. Note that an SDK client keeps a GET stream open while it is connected, which is
-  activity: a client that stays connected is not idle. At the bound a **peer's** session (opened
-  with its place token) ends as any end of it does: its place rests, and the token opens it again.
-  Any **other** session: a **persistent** place is *left* (no return, no abandon, as a harness that
-  crashed leaves it) and found again by the next make; a **throwaway** place ends as a hang-up of a
-  stdio client ends it, since an idle session has nothing running in it: its work is returned to the
-  person as at any end (a parent that still holds derived places with work not brought is left, as
-  at any end). Either way the `--max-sessions` slot is freed. Past `--max-sessions` a connection is answered 503. At SIGINT or
-  SIGTERM (or the stdio client's end, below) the listener stops and every session ends as a
-  stdio session's end does: its place is returned, or, for a peer's, rests, or is left for the
-  sweep if it holds derived places or a return failed.
+  activity: a client that stays connected is not idle. At the bound a **persistent** place is *left* (no return, no
+  abandon, as a harness that crashed leaves it) and found again by the next make; a derived or reopened place rests; a
+  **throwaway** place ends as a hang-up of a stdio client ends it, since an idle session has nothing running in it: its
+  work is returned to the person as at any end. Either way the `--max-sessions` slot is freed. Past `--max-sessions` a
+  connection is answered 503. At SIGINT or SIGTERM (or the stdio client's end, below) the listener stops and every
+  session ends as a stdio session's end does.
 - **Standard input.** With `--listen`, a terminal or `/dev/null` as input is not served: the process
-  serves the listener until SIGINT or SIGTERM. A piped input is served as one more session
-  (the parent), and with `--exit-with-stdio` (the default) everything ends when that client does,
-  and the process exits: a peer's place that was not brought is lost with it (its verifier
-  lives in memory, so a resting place cannot be reopened after the exit). The box says so in one
-  stderr line at exit, the count of such places and no id. `--exit-with-stdio=false` keeps the
-  listener. `--no-stdio` never serves input.
+  serves the listener until SIGINT or SIGTERM. A piped input is served as one more session,
+  and with `--exit-with-stdio` (the default) everything ends when that client does,
+  and the process exits. A place at rest stays with the maker, to be reopened, or returned and later landed by a sweep.
+  `--exit-with-stdio=false` keeps the listener. `--no-stdio` never serves input.
 
 A Go program serves the same over its own listener with `box.Server.HTTPHandler`.
-
-### A child this process cannot open
-
-A child the record names and the maker holds is rebuilt into the parent's book with its handle. If it was never opened
-and the record has not the statement its first opening needs, or the maker could not rest a child a crashed process left
-working, it is `kept`: `derived` lists it with that state, it holds a slot against `peers_max`, `reissue` and `bring`
-refuse it with the reason `kept`, and `drop` ends it (the record keeps naming it until then, across restarts). A child
-whose hash is gone, or was never usable, is `resting` and opens after `reissue`.
-
-### Why a peer-place call was refused
-
-A refusal of `derive`, `reissue`, `drop` and `bring` carries a fixed reason code beside its sentence, so a client does
-not match text: `unknown-handle` (another session's handle too), `held` (the work waits to be brought), `in-use` (a
-session holds the place), `gone`, `brought`, `verifier-taken`, `verifier-malformed`, `verifier-empty`,
-`record-write-failed` (`reissue`: nothing was changed; `derive`: no place was derived, since a persistent parent's
-handle is answered only once it is recorded), `cap`, `not-served` (the maker keeps no peers' places), `not-derivable`,
-`not-returned` (bring before the peer returned) and `kept`. It is the `reason` member of the result's
-failure record: `connect.Reason(err)` reads it from an executor's error, over the wire or in process. A place token that
-opens nothing is `box.ErrSecret` from `Server.ConnectDerived`, which also answers `errors.Is` for the sentinel of its
-reason (`box.ErrInUse`, `ErrGone`, ...), and over HTTP a 403 with the reason in `X-Workspace-Reason`. Once a place was
-returned, brought or dropped its token is forgotten, and its reason is `unknown-token`: `derived` says the state.
-
-### A peer's place is reached through a session of its own
-
-There is no `place` argument (it was `place_argument` in the box config): a call acts in the place of the
-session it is made in, and a parent reaches a peer's place only through `bring`, after the peer returned. The
-one road into a derived place is a session of its own, opened with the place's token (a bearer over `--listen`,
-or `Server.ConnectDerived`). A client that has one connection holds no peer places; its sub-agents share its
-place. A derived place has the parent's checks that were fixed from the person's tree at the parent's make (the
-ecosystem-derived ones, and the project's own from `workspace.md`, which carry an origin saying where they
-come from; for a found persistent parent, as recorded at its first make); its statement shows the parent's
-project text and project notes, and a check added to the parent's engine later is the parent's alone. A run is
-over the peer's own place, with the person's tests restored from the pin.
-
-For this release a config that still names `place_argument` or `place_idle_seconds` loads, whatever their
-value, and the box says once on standard error that they are gone and do nothing; the release after refuses
-them as unknown members.
 
 ### Services
 
@@ -693,7 +563,7 @@ offers the tools.
   sentences by kind (agentworkspace's `ServiceError`): an image outside `images` (named, with the config
   member to change), an image not on the host ("pull it on the host first"), a service that did not
   become ready (its state and its last 2 KiB of output), too many services held. The same sentences
-  tell a check run, a restart and a peer's derive. Any other failure is one sentence with a reference,
+  tell a check run, a restart and a derive. Any other failure is one sentence with a reference,
   and the maker's own words go to the server's log, which may name host paths.
 - The claims of the service tools (`service:status`, `service:logs:<name>`, `service:restart:<name>`, and `place:<id>`) are for the harness's policy and are never shown to the model.
 - The place's network is `internal` (the services and nothing else, no route out), and the
@@ -1133,7 +1003,7 @@ a model runs) and the local workspace's options in `ServeOptions.Local`. `ctx` e
 closes the language servers and the workspace.
 
 What does not cross it, as it does not cross any MCP connection: values a caller puts in a call's context (its deadline and
-cancellation, the elicitor and progress callbacks do; the elicitor not with `QuestionsAsResults`, below), the Go type of an error a tool returned (it is its text; the peer-place
+cancellation, the elicitor and progress callbacks do; the elicitor not with `QuestionsAsResults`, below), the Go type of an error a tool returned (it is its text; the places tools'
 refusals have `connect.Reason`), and the typed details of a result beyond the failure record.
 
 ## A server's questions

@@ -4,11 +4,10 @@ package command
 
 // A real-docker run of the box over HTTP: the box command is a process of its own,
 // served over its standard input and output to a parent session and over a loopback
-// listener to others. The parent makes its place and writes a file and derives; a
-// second client, with the token and the redeem header, is opened in the derived place,
-// sees the parent's file as it stood, writes its own and returns; the parent brings it.
-// A third client with only the token makes a place of its own from the same location
-// and sees neither's uncommitted file. Everything ends clean.
+// listener to others. The first makes its place and writes a file; a second client
+// derives from it, sees the file as it stood, writes its own and returns; the first
+// brings it. A third client makes a place of its own from the same location and sees
+// neither's uncommitted file. Everything ends clean.
 //
 // It runs the image named by AGENTWORKSPACE_CHECKOUT_IMAGE (sh and git), under
 // AGENTWORKSPACE_CHECKOUT_RUNTIME when set, and is skipped without it.
@@ -28,9 +27,9 @@ import (
 	"time"
 
 	"github.com/ChristopherDavenport/agenttool"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/ChristopherDavenport/workspace-mcp/box"
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
 )
 
@@ -179,18 +178,12 @@ func TestDockerBoxListen(t *testing.T) {
 	if strings.Contains(stderr.String(), token) {
 		t.Error("the token is on stderr")
 	}
-	// dial connects with the listener's token, or, given a derived place's token, with
-	// that as the bearer.
-	dial := func(placeToken string) *connect.Remote {
+	// dial connects with the listener's token.
+	dial := func() *connect.Remote {
 		t.Helper()
-		bearer := token
-		if placeToken != "" {
-			bearer = placeToken
-		}
-		hdr := http.Header{"Authorization": {"Bearer " + bearer}}
 		r, err := connect.Connect(ctx, &sdk.StreamableClientTransport{
 			Endpoint:   url,
-			HTTPClient: &http.Client{Transport: headerRoundTripper{hdr}},
+			HTTPClient: &http.Client{Transport: headerRoundTripper{http.Header{"Authorization": {"Bearer " + token}}}},
 		}, connect.ConnectOptions{Name: "http", Version: "1", Sets: askHarness})
 		if err != nil {
 			t.Fatalf("dial: %v\nstderr: %s", err, stderr.String())
@@ -203,52 +196,38 @@ func TestDockerBoxListen(t *testing.T) {
 		t.Errorf("no token: %v %v", resp, err)
 	}
 
-	call(parent, "make", map[string]any{})
+	id := madeID(t, call(parent, "make", map[string]any{}))
 	call(parent, "write", map[string]string{"path": "parent.txt", "content": "from the parent\n"})
-	var d box.DeriveResult
-	placeToken, verifier := dockerMintToken(t)
-	deriveOut := call(parent, "derive", map[string]any{"verifier": verifier})
-	if err := json.Unmarshal([]byte(deriveOut), &d); err != nil || d.Handle == "" {
-		t.Fatalf("derive: %+v, %v", d, err)
-	}
-	if strings.Contains(deriveOut, tokenFile) || strings.Contains(deriveOut, token) || strings.Contains(deriveOut, placeToken) || strings.Contains(deriveOut, verifier) {
-		t.Errorf("derive's result holds a credential, its hash or a path: %s", deriveOut)
-	}
-	if d.Connect == nil || d.Connect.URL != url {
-		t.Errorf("derive says it connects at %+v, want %s", d.Connect, url)
-	}
 
-	// The peer: another client of the process, opened in the derived place at once.
-	child := dial(placeToken)
+	// Another client of the process derives from the first's place.
+	child := dial()
 	defer child.Close()
+	derived := madeID(t, call(child, "derive", map[string]string{"from": id}))
 	if out, err := bash(child, "cat parent.txt"); err != nil || !strings.Contains(out, "from the parent") {
-		t.Errorf("the child does not see the parent's file as it stood: %v, %q", err, out)
+		t.Errorf("the derived place does not see the file as it stood: %v, %q", err, out)
 	}
 	call(child, "write", map[string]string{"path": "child.txt", "content": "from the peer\n"})
 	if out, err := bash(child, "git add child.txt && git commit -q -m 'child work'"); err != nil {
-		t.Fatalf("the child's commit: %v\n%s", err, out)
-	}
-	if res, err := child.Call(ctx, connect.Call{Tool: "make", Call: agenttool.Call{ID: "make", Args: json.RawMessage(`{}`)}}); err == nil || !strings.Contains(err.Error()+res.Output.String(), "this connection was opened for a place") {
-		t.Errorf("make in the child's connection: %v, %q", err, res.Output.String())
+		t.Fatalf("the derived place's commit: %v\n%s", err, out)
 	}
 	if out, err := bash(parent, "test ! -e child.txt && echo absent"); err != nil || !strings.Contains(out, "absent") {
-		t.Errorf("the parent sees the child's file: %v, %q", err, out)
+		t.Errorf("the source sees the derived place's file: %v, %q", err, out)
 	}
 	call(child, "return", map[string]any{})
-	if out := call(parent, "derived", map[string]any{}); !strings.Contains(out, `"held"`) {
-		t.Errorf("derived after the peer returned: %s", out)
+	if out := call(parent, "derived", map[string]string{"of": id}); !strings.Contains(out, `"held"`) {
+		t.Errorf("derived after the return: %s", out)
 	}
-	var br box.BringResult
-	if err := json.Unmarshal([]byte(call(parent, "bring", map[string]string{"handle": d.Handle})), &br); err != nil || len(br.Repos) == 0 || len(br.Repos[0].Heads) == 0 {
+	var br workspace.Brought
+	if err := json.Unmarshal([]byte(call(parent, "bring", map[string]string{"from": derived, "as": "peer"})), &br); err != nil || len(br.Repos) == 0 || len(br.Repos[0].Refs) == 0 {
 		t.Fatalf("bring: %+v, %v", br, err)
 	}
-	ref := br.Repos[0].Heads[0].Name
+	ref := br.Repos[0].Refs[0].Name
 	if out, err := bash(parent, "git log -1 --format=%s "+ref); err != nil || !strings.Contains(out, "child work") {
-		t.Errorf("the parent cannot read the brought commit: %v, %q", err, out)
+		t.Errorf("the brought commit cannot be read: %v, %q", err, out)
 	}
 
-	// A third client with only the token makes a place of its own, from the location.
-	third := dial("")
+	// A third client makes a place of its own, from the location.
+	third := dial()
 	defer third.Close()
 	call(third, "make", map[string]any{})
 	if out, err := bash(third, "test ! -e parent.txt && test ! -e child.txt && cat README.md"); err != nil || !strings.Contains(out, "the location") {

@@ -173,12 +173,12 @@ type boxConfig struct {
 	// context. In a place cloned from the person's directory the file is the one the pin holds;
 	// where an agent could have written it (mode rw, resumed work) it is not in force.
 	ProjectFile string `json:"project_file,omitempty"`
-	// PeersMax is how many derived places a parent's session holds at once (offered,
-	// working or resting); zero is 4.
+	// PeersMax is how many derived places the box's sessions hold at once (box.Options.MaxDerived);
+	// zero is 4.
 	PeersMax int `json:"peers_max,omitempty"`
 	// GonePlaceArgument and GonePlaceIdleSeconds are the members place_argument and
-	// place_idle_seconds, which a box no longer has: a parent reaches a peer's place through a
-	// session of the peer's own. They are still accepted when parsing, whatever their value,
+	// place_idle_seconds, which a box no longer has: a derived place is reached through a
+	// session of its own. They are still accepted when parsing, whatever their value,
 	// do nothing, and the box says so once at start (goneMemberNote). To be removed, with the
 	// note, in the release after.
 	GonePlaceArgument    json.RawMessage `json:"place_argument,omitempty"`
@@ -444,7 +444,7 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		Sets:            sets,
 		MaxReadBytes:    maxRead,
 		Language:        box.Language{Servers: cfg.LanguageServers, Max: cfg.LanguageServersMax},
-		Peers:           box.Peers{Max: cfg.PeersMax},
+		MaxDerived:      cfg.PeersMax,
 		EcosystemChecks: box.EcosystemChecks{Enabled: cfg.EcosystemChecks.enabled()},
 		StateDir:        cfg.StateDir,
 		PlaceExists:     placeDirExists(cfg.StateDir),
@@ -690,7 +690,7 @@ func placeDirExists(state string) func(string) bool {
 
 // goneMemberNote is the one sentence the box prints at start when its config names a member it
 // no longer has (place_argument, place_idle_seconds); empty when it names none.
-const goneMemberNote = "the box config members place_argument and place_idle_seconds are gone and do nothing: a peer's place is reached through a session of its own"
+const goneMemberNote = "the box config members place_argument and place_idle_seconds are gone and do nothing: a derived place is reached through a session of its own"
 
 // namesGoneMember says the config names place_argument or place_idle_seconds.
 func (c boxConfig) namesGoneMember() bool {

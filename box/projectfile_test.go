@@ -281,7 +281,7 @@ func TestAFoundPlaceAddsExactlyTheProjectChecksOfItsFirstMake(t *testing.T) {
 		if !isErr {
 			break
 		}
-		if i > 100 || !strings.Contains(text, "held by another session") {
+		if i > 100 || !strings.Contains(text, "persistent place is in use") {
 			t.Fatalf("make: %s", text)
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -295,7 +295,7 @@ func TestAFoundPlaceAddsExactlyTheProjectChecksOfItsFirstMake(t *testing.T) {
 			t.Errorf("%s is in force in the found place: the refused project go-test came in under the shipped name (%v)", n, got)
 		}
 	}
-	if text := statementText(t, second); !strings.Contains(text, "found again") {
+	if text := statementText(t, second); !strings.Contains(text, "recorded from the tree as pinned") {
 		t.Errorf("the statement:\n%s", text)
 	}
 }

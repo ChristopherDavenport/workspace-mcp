@@ -117,18 +117,13 @@ type Options struct {
 	// session can say one is gone. Empty keeps it in memory, for as long as the server lives.
 	StateDir string
 	// PlaceExists says whether the maker still has a place's directory in StateDir. When
-	// set, the box removes from its kept records (box-kept/<id>.json and
-	// <id>.peers.json) those of a place that is gone, at its start and at each sweep. nil
-	// keeps them until they age out (past 7 days unwritten, or beyond 256): a persistent
-	// place that still lives then loses the numbering of its derived places' handles, which
-	// are given again, and what was recorded of its children. When set, the peers record of
-	// a place that exists is not pruned. A place whose record is being written exists.
+	// set, the box removes from its kept records (box-kept/<id>.json) those of a place that
+	// is gone, at its start and at each sweep. nil keeps them until they age out (past 7 days
+	// unwritten, or beyond 256).
 	PlaceExists func(id string) bool
-	// Peers bound the derived places a parent's session holds, when the maker keeps
-	// them (workspace.Deriver, PeerPlaces and Bringer): how many at once, and how long
-	// one waits to be opened. Without those interfaces the peer tools are not offered
-	// and derive says so.
-	Peers Peers
+	// MaxDerived is the most derived places the server's sessions hold at once; zero is 4.
+	// The maker's own cap bounds the places no session holds.
+	MaxDerived int
 	// Services are the services that run beside each place (machine 4): read at each make
 	// from the person's file, offered as the set workspace-mcp/service when the maker is a
 	// workspace.ServiceRunner. The zero value offers none.
@@ -164,9 +159,10 @@ var errClosed = errors.New("box: the server is closed")
 // after Close has begun is refused, so Close waits for no new make.
 var errClosing = errors.New("the server is closing")
 
-// Server serves MCP sessions, each one a box: a session makes at most one
+// Server serves MCP sessions, each one a box: a session has at most one
 // place, with the lifecycle tools, the place's relayed tools and the place
-// statement. A session's place is returned when the session ends, unless it
+// statement. A derived or reopened place rests when its session ends; any other
+// session's place is returned then, unless it
 // was returned or abandoned before, it is persistent, or a return or abandon
 // of it failed: then the session's end does not try again, and the next sweep
 // settles the place, from a process that does not hold it (a maker holds its
@@ -181,22 +177,15 @@ type Server struct {
 	langProv   *language.Provider
 	kept       map[string]keptRecord // what was derived when each place was first made
 	lastEngine *check.Engine         // the check engine of the session that made last
-	// peerReg holds the verifiers of the place tokens and the derived places of every session.
-	peerReg *peerRegistry
-	// peersFileMu orders the writes of a persistent parent's record of its children, and
-	// guards records: the records of the persistent places this server attached, true once
-	// the place ended, after which the record is not written again.
-	peersFileMu sync.Mutex
-	records     map[string]bool
 	// checks are the validated checks; nil when none is offered.
-	checks  *checks
-	mu      sync.Mutex
-	connect *ConnectInfo // where the server listens, told by derive; nil when it does not
-	closed  bool
-	holds   map[string]*session         // the session holding each persistent location
-	served  map[*sdk.ServerSession]bool // the sessions served and not yet ended
-	ends    sync.WaitGroup              // the sessions' ends and the makes in flight, not yet settled
-	errs    []error                     // the errors of settling the sessions' places
+	checks *checks
+	mu     sync.Mutex
+	closed bool
+	// holds says which session has each persistent location and each place id (places.go).
+	holds  map[string]holding
+	served map[*sdk.ServerSession]bool // the sessions served and not yet ended
+	ends   sync.WaitGroup              // the sessions' ends and the calls on places in flight, not yet settled
+	errs   []error                     // the errors of settling the sessions' places
 }
 
 // NewServer checks o and builds the relay of its sets once. The sets are
@@ -235,7 +224,7 @@ func NewServer(o Options) (*Server, error) {
 	if o.StateDir != "" {
 		(&Server{o: o}).pruneKept()
 	}
-	s := &Server{o: o, rel: rel, langProv: langProv, checks: cks, peerReg: newPeerRegistry(), holds: map[string]*session{}, served: map[*sdk.ServerSession]bool{}}
+	s := &Server{o: o, rel: rel, langProv: langProv, checks: cks, holds: map[string]holding{}, served: map[*sdk.ServerSession]bool{}}
 	if o.Units != nil {
 		if s.statements, err = unitStatements(o.Units); err != nil {
 			return nil, err
@@ -281,12 +270,9 @@ func (s *Server) offering() (*session, *offer.Server, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	first := []toolset.Builder{sess.lifecycle(), sess.peerPlaceSet(), sess.sweepSet(), sess.fetchSet()}
+	first := []toolset.Builder{sess.lifecycle(), sess.placesSet(), sess.fetchSet()}
 	if s.checks != nil {
 		first = append(first, sess.checkSet())
-	}
-	if _, ok := newPeerMaker(s.o.Maker); ok {
-		first = append(first, sess.peerSet())
 	}
 	if _, ok := s.serviceRunner(); ok {
 		first = append(first, sess.serviceSet())
@@ -345,7 +331,8 @@ func (s *Server) serve(ss *sdk.ServerSession, sess *session, srv *offer.Server) 
 }
 
 // Close refuses further sessions and makes, closes the sessions it serves,
-// and waits for the sessions' ends and the makes in flight to be settled: a
+// and waits for the sessions' ends and the calls on places in flight (a make, derive,
+// reopen, drop, bring or land) to be settled: a
 // session's place that is neither returned, abandoned nor persistent is
 // returned then, unless a return or abandon of it failed, when it is left for
 // the next sweep, which settles it only from a process that does not hold the
@@ -437,8 +424,8 @@ func hasFlag(argv []string, name string) bool {
 	})
 }
 
-// beginMake counts a make in flight, so that Close waits for it. A make that
-// starts after Close has begun is refused. The check and the count are under
+// beginMake counts a make, derive, reopen, drop, bring or land in flight, so that Close
+// waits for it. One that starts after Close has begun is refused. The check and the count are under
 // the lock Close sets closed under, so the count is never added during Close's
 // wait.
 func (s *Server) beginMake() error {
@@ -472,25 +459,84 @@ func (s *Server) returnTimeout() time.Duration {
 // defaultReturnTimeout is the return bound when Options.ReturnTimeout is zero.
 const defaultReturnTimeout = 10 * time.Minute
 
-// hold takes the hold of a persistent location for sess. Another session's
-// hold refuses it, so one location has one holder in the server.
-func (s *Server) hold(location string, sess *session) error {
+// holding is what has a key of Server.holds. derived says it counts against Options.MaxDerived.
+type holding struct {
+	by      *session
+	derived bool
+}
+
+// hold takes key for sess: a persistent location, a place id or the placeholder of a derive
+// in flight. A key that is held, by sess too, is refused, and a derived place's also when the
+// server holds as many as it may.
+func (s *Server) hold(key string, sess *session, derived bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if other := s.holds[location]; other != nil && other != sess {
-		return fmt.Errorf("the persistent place at %s is held by another session", location)
+	if _, held := s.holds[key]; held {
+		return heldError(key)
 	}
-	s.holds[location] = sess
+	if derived {
+		if err := s.capped(); err != nil {
+			return err
+		}
+	}
+	s.holds[key] = holding{by: sess, derived: derived}
 	return nil
 }
 
-// unhold releases sess's hold of location, if it has one.
-func (s *Server) unhold(location string, sess *session) {
+// capped refuses one more derived place when the server holds as many as it may. The caller
+// holds s.mu.
+func (s *Server) capped() error {
+	most := s.o.MaxDerived
+	if most <= 0 {
+		most = defaultMaxDerived
+	}
+	n := 0
+	for _, h := range s.holds {
+		if h.derived {
+			n++
+		}
+	}
+	if n >= most {
+		return withReason(ReasonCap, fmt.Errorf("this server holds %d derived places, the most it may: end the session of one", n))
+	}
+	return nil
+}
+
+// rekey moves sess's hold of a derived place from the placeholder old to the id the maker
+// gave, unless that id is held. old is released either way.
+func (s *Server) rekey(old, id string, sess *session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.holds[location] == sess {
-		delete(s.holds, location)
+	delete(s.holds, old)
+	if _, held := s.holds[id]; held {
+		return heldError(id)
 	}
+	s.holds[id] = holding{by: sess, derived: true}
+	return nil
+}
+
+// unhold releases, in one step, those of the keys that sess holds.
+func (s *Server) unhold(sess *session, keys ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, key := range keys {
+		if s.holds[key].by == sess {
+			delete(s.holds, key)
+		}
+	}
+}
+
+// inSession says whether a session has the place id as its own place.
+func (s *Server) inSession(id string) bool {
+	s.mu.Lock()
+	by := s.holds[id].by
+	s.mu.Unlock()
+	if by == nil {
+		return false
+	}
+	by.mu.Lock()
+	defer by.mu.Unlock()
+	return by.made && by.m.ID == id
 }
 
 // dialCommand runs argv as a command: the place's offering, served over its
