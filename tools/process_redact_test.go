@@ -86,3 +86,20 @@ func TestAReportCutInsideAURLShowsNoCredentials(t *testing.T) {
 		})
 	}
 }
+
+// What new output starts with is no credential when what came before it was
+// shown, not dropped.
+func TestAReportOfNewOutputKeepsItsFirstWord(t *testing.T) {
+	r := &proc{redact: true, started: time.Now(), done: make(chan struct{})}
+	const word = "git@github.com:org/repo.git"
+	for range 2 {
+		_, _ = r.Write([]byte(word + "\n"))
+		if got := r.report(true); !strings.HasSuffix(got, "\n"+word) {
+			t.Errorf("the report is %q", got)
+		}
+	}
+	_, _ = r.Write([]byte(word))
+	if n := r.exitNotice(); n.Tail != word {
+		t.Errorf("the end is %q", n.Tail)
+	}
+}

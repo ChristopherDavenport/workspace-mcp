@@ -359,7 +359,7 @@ func (r *proc) teeTo(w io.Writer) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, _ = w.Write(r.clean(r.out, r.total > int64(len(r.out))))
+	_, _ = w.Write(r.clean(r.out, r.dropped()))
 	r.tee = w
 }
 
@@ -391,9 +391,12 @@ func openFrom(text []byte) int {
 // cutUserinfo is the rest of a URL's credentials that a cut fell inside.
 var cutUserinfo = regexp.MustCompile(`^[^/@\s]+@`)
 
+// dropped says the output's first bytes are no longer kept.
+func (r *proc) dropped() bool { return r.total > int64(len(r.out)) }
+
 // clean is text of the process's output with the credentials of its URLs
-// taken out where the call was auto-allowed; cut says that output came
-// before text, which may then start inside one.
+// taken out where the call was auto-allowed; cut says that text starts
+// where output before it was dropped, which may be inside one.
 func (r *proc) clean(text []byte, cut bool) []byte {
 	if !r.redact {
 		return text
@@ -713,7 +716,7 @@ func (r *proc) lastOutputLine() string {
 		if r.redact && !r.finished && end == len(r.out) {
 			line = line[:openFrom(line)]
 		}
-		line = r.clean(line, start == 0 && r.total > int64(len(r.out)))
+		line = r.clean(line, start == 0 && r.dropped())
 		if line = bytes.TrimSpace(line); len(line) > 0 {
 			return taskLine(string(line))
 		}
@@ -918,7 +921,7 @@ func (r *proc) report(advance bool) string {
 		upTo -= int64(len(text) - at)
 		text = text[:at]
 	}
-	text = r.clean(text, r.total > fresh)
+	text = r.clean(text, r.dropped() && fresh == int64(len(r.out)))
 	cut := 0
 	if len(text) > processShow {
 		cut = len(text) - processShow
@@ -996,7 +999,7 @@ func (r *proc) exitNotice() ExitNotice {
 	text := r.out[int64(len(r.out))-fresh:]
 	cut := r.total - r.read - int64(len(text))
 	// Before the cut, which may fall inside a URL's credentials.
-	text = r.clean(text, r.total > fresh)
+	text = r.clean(text, r.dropped() && fresh == int64(len(r.out)))
 	if len(text) > NoticeTail {
 		cut += int64(len(text) - NoticeTail)
 		text = text[len(text)-NoticeTail:]
