@@ -39,8 +39,8 @@ type relay struct {
 // tool of one of these names is refused at relay, so that it can neither shadow nor be taken
 // for a tool of the box's.
 var ownTools = []string{
-	toolMake, toolReturn, toolAbandon, toolStatus, toolDiscards, toolDrop, toolSweep,
-	toolDerive, toolReissue, toolBring, toolDerived, toolFetch,
+	toolMake, toolReturn, toolAbandon, toolStatus, toolDiscards, toolSweep,
+	toolDerive, toolReopen, toolBring, toolLand, toolDrop, toolDerived, toolFetch,
 	check.ToolCheck, check.ToolCheckStatus, check.ToolCheckOutput,
 	toolServices, toolServiceLogs, toolServiceRestart,
 }

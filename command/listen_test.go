@@ -223,19 +223,19 @@ func TestTheListenerServesOverTCPWithTheTokenAndTellsWhereItIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	info := ln.Info()
-	if !strings.HasPrefix(info.URL, "http://127.0.0.1:") {
-		t.Fatalf("info %+v", info)
+	url := ln.url
+	if !strings.HasPrefix(url, "http://127.0.0.1:") {
+		t.Fatalf("url %q", url)
 	}
 	tok, _ := os.ReadFile(tokenFile)
 	token := strings.TrimSpace(string(tok))
-	if s := stderr.String(); !strings.Contains(s, "listening on "+info.URL) || !strings.Contains(s, "token file "+tokenFile) || strings.Contains(s, token) {
+	if s := stderr.String(); !strings.Contains(s, "listening on "+url) || !strings.Contains(s, "token file "+tokenFile) || strings.Contains(s, token) {
 		t.Errorf("stderr: %q", s)
 	}
-	if code := initialize(t, http.DefaultClient, info.URL, ""); code != http.StatusUnauthorized {
+	if code := initialize(t, http.DefaultClient, url, ""); code != http.StatusUnauthorized {
 		t.Errorf("no token: %d", code)
 	}
-	if code := initialize(t, http.DefaultClient, info.URL, token); code != http.StatusOK {
+	if code := initialize(t, http.DefaultClient, url, token); code != http.StatusOK {
 		t.Errorf("token: %d", code)
 	}
 }
@@ -249,8 +249,8 @@ func TestTheListenerServesOverAUnixSocketAndRemovesItAtTheEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ln.Info(); got.Socket != sock || got.URL != "" {
-		t.Errorf("info %+v", got)
+	if ln.sockPath != sock || ln.url != "" {
+		t.Errorf("listening on %q, %q", ln.sockPath, ln.url)
 	}
 	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
@@ -278,7 +278,7 @@ func TestShuttingDownEndsTheSessionsAndStopsTheListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	tok, _ := os.ReadFile(filepath.Join(out, "t"))
-	if code := initialize(t, http.DefaultClient, ln.Info().URL, strings.TrimSpace(string(tok))); code != http.StatusOK {
+	if code := initialize(t, http.DefaultClient, ln.url, strings.TrimSpace(string(tok))); code != http.StatusOK {
 		t.Fatal(code)
 	}
 	done := make(chan error, 1)
@@ -293,7 +293,7 @@ func TestShuttingDownEndsTheSessionsAndStopsTheListener(t *testing.T) {
 			t.Fatal("the shutdown did not finish")
 		}
 	}
-	if _, err := net.DialTimeout("tcp", strings.TrimSuffix(strings.TrimPrefix(ln.Info().URL, "http://"), "/"), time.Second); err == nil {
+	if _, err := net.DialTimeout("tcp", strings.TrimSuffix(strings.TrimPrefix(ln.url, "http://"), "/"), time.Second); err == nil {
 		t.Error("the listener still accepts")
 	}
 }
@@ -342,16 +342,6 @@ func TestServeListeningEndsWithTheStdioClientOrTheContext(t *testing.T) {
 				t.Errorf("the socket is left: %v", err)
 			}
 		})
-	}
-}
-
-func TestTheExitLineCountsUnbroughtPeersAndNothingMore(t *testing.T) {
-	if got := unbroughtLine("box", 0); got != "" {
-		t.Errorf("a line for none: %q", got)
-	}
-	got := unbroughtLine("box", 3)
-	if !strings.HasPrefix(got, "box: 3 peer place(s) held work that was not brought") || strings.Contains(got, "\n") {
-		t.Errorf("the line: %q", got)
 	}
 }
 

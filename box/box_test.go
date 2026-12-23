@@ -566,7 +566,7 @@ func TestAPersistentPlaceIsLeftAndItsHoldReleased(t *testing.T) {
 		if err == nil {
 			break
 		}
-		if !strings.Contains(err.Error(), "held by another session") || time.Now().After(deadline) {
+		if !strings.Contains(err.Error(), "persistent place is in use") || time.Now().After(deadline) {
 			t.Fatalf("the second session's make: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -618,7 +618,7 @@ func TestASecondSessionIsRefusedTheHold(t *testing.T) {
 		t.Fatalf("the first session's make: %v", err)
 	}
 	_, err := mk(t, second, `{"persistent":true}`)
-	const want = "the persistent place at /work/repo is held by another session"
+	const want = "this server's persistent place is in use"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("the second session's make gave %v; want an error containing %q", err, want)
 	}

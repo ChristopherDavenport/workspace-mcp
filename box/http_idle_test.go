@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,10 +15,29 @@ import (
 
 const testIdle = time.Minute
 
+// fakeClock is the clock the idle bound is read on.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
 // idleKit is an HTTP kit whose idle bound runs on the kit's fake clock, swept by
 // the test, never by a timer.
 type idleKit struct {
 	*httpKit
+	clock *fakeClock
 }
 
 func newIdleKit(t *testing.T, max int) *idleKit { return newIdleKitWith(t, max, nil) }
@@ -28,11 +48,12 @@ func newIdleKitWith(t *testing.T, max int, edit func(*Options)) *idleKit {
 	// The SDK's client opens a GET stream of its own and holds it, which keeps a
 	// session active; these tests open one only where they mean to.
 	k.noStream = true
-	k.h.now = k.clock.now
+	clock := &fakeClock{t: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)}
+	k.h.now = clock.now
 	stop := make(chan time.Time)
 	k.h.tick = func(time.Duration) (<-chan time.Time, func()) { return stop, func() {} }
 	t.Cleanup(func() { close(stop) })
-	return &idleKit{k}
+	return &idleKit{httpKit: k, clock: clock}
 }
 
 // act is the one activity the handler holds, or the one for which pick is true.
@@ -96,7 +117,7 @@ func (k *idleKit) wantAlive(a *activity, what string) {
 func TestAToolCallLongerThanTheBoundKeepsTheSession(t *testing.T) {
 	k := newIdleKit(t, 1)
 	k.m.returnHook = newHook()
-	s := k.mustDial("")
+	s := k.mustDial()
 	s.must("make", `{}`)
 	_, a := k.act(nil)
 	k.still(a)
@@ -118,7 +139,7 @@ func TestAToolCallLongerThanTheBoundKeepsTheSession(t *testing.T) {
 
 func TestARunningTaskKeepsTheSessionAndItIsReapedABoundAfterItEnds(t *testing.T) {
 	k := newIdleKit(t, 1)
-	s := k.mustDial("")
+	s := k.mustDial()
 	s.must("make", `{}`)
 	_, a := k.act(nil)
 	k.still(a)
@@ -137,7 +158,7 @@ func TestARunningTaskKeepsTheSessionAndItIsReapedABoundAfterItEnds(t *testing.T)
 
 func TestALiveProcessKeepsTheSession(t *testing.T) {
 	k := newIdleKit(t, 1)
-	s := k.mustDial("")
+	s := k.mustDial()
 	s.must("make", `{}`)
 	_, a := k.act(nil)
 	k.still(a)
@@ -157,7 +178,7 @@ func TestALiveProcessKeepsTheSession(t *testing.T) {
 
 func TestAnOpenEventStreamKeepsTheSession(t *testing.T) {
 	k := newIdleKit(t, 1)
-	s := k.mustDial("")
+	s := k.mustDial()
 	s.must("make", `{}`)
 	id, a := k.act(nil)
 	k.still(a)
@@ -191,15 +212,15 @@ func TestAnOpenEventStreamKeepsTheSession(t *testing.T) {
 	k.wantEnded(a, "idle for the bound after the stream closed")
 }
 
-func TestAnIdleThrowawayParentEndsAsAHangUpEndsIt(t *testing.T) {
+func TestAnIdleThrowawayPlaceEndsAsAHangUpEndsIt(t *testing.T) {
 	k := newIdleKit(t, 1)
-	s := k.mustDial("")
+	s := k.mustDial()
 	s.must("make", `{}`)
 	id, a := k.act(nil)
 	k.still(a)
 	k.after(0)
 	k.after(testIdle)
-	k.wantEnded(a, "an idle parent")
+	k.wantEnded(a, "an idle place")
 	made, returned, abandoned := k.m.recorded()
 	if len(made) != 1 || len(returned) != 1 || len(abandoned) != 0 {
 		t.Errorf("made %v, returned %v, abandoned %v: want one place, returned as a hang-up returns it", made, returned, abandoned)
@@ -224,21 +245,21 @@ func TestAnIdleThrowawayParentEndsAsAHangUpEndsIt(t *testing.T) {
 		defer k.h.mu.Unlock()
 		return k.h.live == 0
 	})
-	k.mustDial("").must("make", `{}`)
+	k.mustDial().must("make", `{}`)
 }
 
-func TestAnIdlePersistentParentIsLeftAndFoundAgain(t *testing.T) {
+func TestAnIdlePersistentPlaceIsLeftAndFoundAgain(t *testing.T) {
 	k := newIdleKitWith(t, 1, func(o *Options) {
 		o.Allow.Persistent = true
 		o.Persistent = func(context.Context, string) (workspace.Made, bool, error) { return workspace.Made{}, false, nil }
 	})
-	s := k.mustDial("")
+	s := k.mustDial()
 	s.must("make", `{"persistent":true}`)
 	_, a := k.act(nil)
 	k.still(a)
 	k.after(0)
 	k.after(testIdle)
-	k.wantEnded(a, "an idle persistent parent")
+	k.wantEnded(a, "an idle persistent place")
 	if made, returned, abandoned := k.m.recorded(); len(made) != 1 || len(returned) != 0 || len(abandoned) != 0 {
 		t.Errorf("made %v, returned %v, abandoned %v: want one place, left as it is", made, returned, abandoned)
 	}
@@ -248,41 +269,37 @@ func TestAnIdlePersistentParentIsLeftAndFoundAgain(t *testing.T) {
 		return k.h.live == 0
 	})
 	// Its hold is released: a new make of the persistent place is not refused.
-	k.mustDial("").must("make", `{"persistent":true}`)
+	k.mustDial().must("make", `{"persistent":true}`)
 }
 
-func TestAnIdleChildRestsAndTheParentKeepsItsPlace(t *testing.T) {
+func TestAnIdleDerivedPlaceRestsAndItsSourceKeepsItsPlace(t *testing.T) {
 	k := newIdleKit(t, 2)
-	parent := k.mustDial("")
-	parent.must("make", `{}`)
-	d := k.derive(parent)
-	child := k.mustDial(d.Secret)
-	if _, isErr := child.do("status", `{}`); isErr {
-		t.Fatal("status refused in the child")
+	source := k.mustDial()
+	id := got(t, source, "make", `{}`)
+	other := k.mustDial()
+	derived := got(t, other, "derive", `{"from":"`+id+`"}`)
+	rests := func(a *activity) bool {
+		a.conn.sess.mu.Lock()
+		defer a.conn.sess.mu.Unlock()
+		return a.conn.sess.rests
 	}
-	_, pa := k.act(func(a *activity) bool { return a.conn.sess.child == nil })
-	_, ca := k.act(func(a *activity) bool { return a.conn.sess.child != nil })
-	k.still(pa)
-	k.still(ca)
-	hold := pa.conn.sess.hold() // the parent has work running
+	_, sa := k.act(func(a *activity) bool { return !rests(a) })
+	_, da := k.act(rests)
+	k.still(sa)
+	k.still(da)
+	hold := sa.conn.sess.hold() // the source has work running
 	k.after(0)
 	k.after(testIdle)
-	k.wantEnded(ca, "an idle child")
-	k.wantAlive(pa, "the parent had a task")
-	eventually(t, "the child to rest", func() bool { return k.views(parent)["p1"].State == "resting" })
-	k.m.pmu.Lock()
-	rested := len(k.m.rested)
-	k.m.pmu.Unlock()
-	if rested != 1 {
-		t.Errorf("%d places rested, want the child's", rested)
-	}
+	k.wantEnded(da, "an idle derived place")
+	k.wantAlive(sa, "the source had a task")
+	eventually(t, "the derived place to rest", func() bool { return k.state(derived) == workspace.StateResting })
 	hold()
-	eventually(t, "the child's slot to be free", func() bool {
+	eventually(t, "the derived place's slot to be free", func() bool {
 		k.h.mu.Lock()
 		defer k.h.mu.Unlock()
 		return k.h.live == 1
 	})
-	k.mustDial("") // the freed slot
+	k.mustDial() // the freed slot
 }
 
 func TestASessionThatOnlyInitializedIsReaped(t *testing.T) {
@@ -304,7 +321,7 @@ func TestASessionThatOnlyInitializedIsReaped(t *testing.T) {
 
 func TestAnEndedSessionIsForgotten(t *testing.T) {
 	k := newIdleKit(t, 1)
-	s := k.mustDial("")
+	s := k.mustDial()
 	_, a := k.act(nil)
 	k.still(a)
 	if err := s.r.Close(); err != nil {
@@ -332,7 +349,7 @@ func (p *fakeProc) Close() error           { return nil }
 // 404 and is never served, so it is not cut mid-call.
 func TestARequestBetweenTheIdleDecisionAndTheCloseIsRefused(t *testing.T) {
 	k := newIdleKit(t, 1)
-	s := k.mustDial("")
+	s := k.mustDial()
 	s.must("make", `{}`)
 	id, a := k.act(nil)
 	k.still(a)

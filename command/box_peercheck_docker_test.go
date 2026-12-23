@@ -2,9 +2,9 @@
 
 package command
 
-// A real-docker run of a check in a peer's own session: a second session of the box opens a
-// derived place with the redeem secret and runs the derived go-test over it; the result is
-// definitive and passed. The image needs sh, git and go.
+// A real-docker run of a check in a derived place: a second session of the box derives a place
+// and runs the derived go-test over it; the result is definitive and passed. The image needs
+// sh, git and go.
 
 import (
 	"bytes"
@@ -20,7 +20,6 @@ import (
 	"github.com/ChristopherDavenport/agenttool"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/ChristopherDavenport/workspace-mcp/box"
 	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
 )
@@ -105,22 +104,18 @@ func TestDockerBoxPeerCheck(t *testing.T) {
 		}
 		return res.Output.String()
 	}
-	parent := session()
-	defer parent.Close()
-	call(parent, "make", map[string]any{})
-	var d box.DeriveResult
-	token, verifier := dockerMintToken(t)
-	if err := json.Unmarshal([]byte(call(parent, "derive", map[string]any{"verifier": verifier})), &d); err != nil || d.Handle == "" {
-		t.Fatalf("derive: %+v, %v", d, err)
-	}
-	child := derivedSession(t, ctx, bs, token)
+	source := session()
+	defer source.Close()
+	id := madeID(t, call(source, "make", map[string]any{}))
+	child := session()
 	defer child.Close()
+	call(child, "derive", map[string]string{"from": id})
 	var rep check.Report
 	if err := json.Unmarshal([]byte(call(child, "check", map[string]string{"name": "go-test"})), &rep); err != nil {
 		t.Fatal(err)
 	}
 	if rep.State != check.StatePassed || !rep.Definitive {
-		t.Fatalf("go-test in the peer's own place: %+v", rep)
+		t.Fatalf("go-test in the derived place: %+v", rep)
 	}
 	call(child, "return", map[string]any{})
 }

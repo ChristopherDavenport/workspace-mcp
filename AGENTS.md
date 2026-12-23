@@ -122,8 +122,7 @@ until it is switched to this one.
   tools whose calls go through the executor (`executor.go`, `set.go`). Only
   this module may import it.
 - `internal/taskwrap`: a wrapper of a task with exactly the optional interfaces of the task it
-  wraps (`TaskAnswerer`, `TaskOutput`, `TaskNotifier`), for `connect`'s tracked tasks and
-  `box`'s cleaned ones.
+  wraps (`TaskAnswerer`, `TaskOutput`, `TaskNotifier`), for `connect`'s tracked tasks.
 - `check`: machine 1 of agentworkspace's `docs/proposals/behaviours.md`: the
   engine of the checks and their three tools (`check`, `check_status`,
   `check_output`, the set `workspace-mcp/check`), over a `Source` that runs a
@@ -151,22 +150,23 @@ until it is switched to this one.
   and a place whose program lacks the set is tolerated by `sameListing`, with the
   language tools refused by name (`guardLanguage`).
   The relay refuses (`relay.refused`, noted in the statement) a tool of the place's program named as any of the box's own tools (`ownTools`, harness sets included).
-  A peer's place (`peers.go`, machine 2): `derive` and `reissue` in the set `workspace-mcp/peer-place` (for the harness: served only when asked for by ID), `sweep` likewise in `workspace-mcp/place-sweep`, `drop` in the place set and
-  `bring` and `derived` in the peer set, over the maker's `Deriver`, `PeerPlaces` and
-  `Bringer`. The harness makes a place's token and `derive` is given only its verifier (the SHA-256, never a token); the server holds the verifiers
-  (as hashes) and the children of every session (`peerRegistry`), because one process holds a parent and its children; a persistent
-  parent's children are also recorded on the host (`peerkeep.go`: a format version, the number of the last handle given, and of each child its handle, verifier, id and state, never a token; the file lives as long as the parent place; a
-  file with no version is read with every hash dropped, so its children open only after `reissue`, and a later version is left alone), so that a new process finding the place rebuilds the ones the maker still holds. Every such child is put in the parent's book (none is left unlisted): one this process cannot open is in the state `kept`, which `drop` ends. A refusal of the peer-place calls carries a stable reason (`reason.go`, `connect.Reason`).
-  `reissue` (`peers.go`, beside `derive` in the place set) replaces a child's verifier by handle among the calling session's own children: the state
-  check, the record write (first) and the change are one step under the registry's lock, after the record's lock.
+  No place belongs to another session or place (`places.go`): a session has one, by `make`, `derive {from}`
+  (the maker's `Deriver`, from a place a session holds) or `reopen {place}` (`PeerPlaces`), all three through
+  `arrive`, which starts the offering and on failure abandons, drops or rests it. The server keeps no list of
+  derived places, no token and no record of them. `Server.holds` (`box.go`) says which session has each
+  persistent location and each place id (12 hex digits against an absolute path, so they never collide):
+  `reopen`, `drop`, `bring` and `land` claim the id before the maker is called, and at most `Options.MaxDerived`
+  derived places are held at once. The harness set `workspace-mcp/places` (`derive`, `reopen`, `bring`, `land`,
+  `drop`, `derived`, `sweep`) is served only when asked for by ID. A derived or reopened place rests at its
+  session's end, and its `return` holds its work. `derive` copies the source's kept record (its expected tests
+  and project files) to the new id, and the place's projects are read as found. A refusal of these calls carries
+  a stable reason (`reason.go`, `connect.Reason`).
   `http.go` serves the server over HTTP (`Server.HTTPHandler`): one box session for each MCP
-  session (`connection.go`'s `Conn`, ended with it), the bearer naming the principal (the listener's token, or a derived place's token
-  whose hash is a verifier; the session is bound to it, any other bearer is 403 and an unknown one waits a second, at most eight
-  at once, then 429; in process `Server.ConnectDerived` takes the token as a Go argument), loopback Host and no Origin; `command`'s `listen.go` holds
-  `--listen`'s flags, the token file, the unix socket and the serving loop.
-  There is no `place` argument: the one road into a derived place is a session of its own, opened with the place's token by its hash (`openDerived`); the box config members `place_argument` and `place_idle_seconds` are accepted and ignored for one release, with a note at start.
-  The parent's session knows a child by its handle alone: every result of the parent's session
-  has the children's place ids taken out (`clean`), and no token is in any result.
+  session (`connection.go`'s `Conn`, ended with it), the listener's token as every request's bearer (any other
+  waits a second for its 401, at most eight at once, then 429), loopback Host and no Origin; `command`'s
+  `listen.go` holds `--listen`'s flags, the token file, the unix socket and the serving loop.
+  The box config members `place_argument` and `place_idle_seconds` are accepted and ignored, with a note at start.
+  No statement or note a session's model reads names another place.
   Services (`services.go`, machine 4): `Options.Services` has a `ServiceReader` (the host program reads the
   person's compose file; box imports no docker code) and the caps; a make reads and checks them, a make that
   had services reports its failures in fixed sentences (a reference to `OnError`), and the set

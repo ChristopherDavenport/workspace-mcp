@@ -23,13 +23,13 @@ import (
 // before any call of the model: the checks an ecosystem has (go-test, go-vet for a Go
 // module) found by their marker files through the place's own files, and added to the
 // configured ones, which win by name. The tree read is the place's as it is when it is made,
-// which for a place just made from the person's tree is the tree as pinned. A persistent
-// place found again may hold an earlier session's changes; it is read as found, and the
-// statement says so. A place started below its location is not read: its paths are not the
+// which for a place just made from the person's tree is the tree as pinned. Any other place
+// (a persistent one found again, a derived or a reopened one) may hold an agent's changes: it is
+// read as found, held to the tests recorded for it, and the statement says so. A place started below its location is not read: its paths are not the
 // plan's.
 func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found bool) (derived []check.Derived) {
 	eco := s.srv.o.EcosystemChecks
-	if s.engine == nil || s.child != nil || len(eco.Enabled) == 0 {
+	if s.engine == nil || len(eco.Enabled) == 0 {
 		return nil
 	}
 	var notes []string
@@ -57,7 +57,7 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 				case !had:
 				case g.Off:
 					ds[i].Default.Expect = nil
-					ds[i].Default.ExpectNotes = []string{fmt.Sprintf("the list of the person's tests recorded when this place was first made (%d tests) was too large to keep, so a run is not held to it", g.Count)}
+					ds[i].Default.ExpectNotes = []string{fmt.Sprintf("the list of the person's tests recorded for this place (%d tests) was too large to keep, so a run is not held to it", g.Count)}
 				default:
 					ds[i].Default.Expect = g.Expect
 				}
@@ -82,7 +82,7 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 		have, _ := s.engine.Snapshot()
 		for _, n := range rec.Names {
 			if _, there := have[n]; !there {
-				notes = append(notes, fmt.Sprintf("ecosystem checks: check %q existed when this place was first made and its project marker is gone", n))
+				notes = append(notes, fmt.Sprintf("ecosystem checks: check %q was recorded for this place and its project marker is gone", n))
 				s.mu.Lock()
 				s.missingChecks = append(s.missingChecks, n)
 				s.mu.Unlock()
@@ -93,7 +93,7 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 		notes = append(notes, fmt.Sprintf("ecosystem checks: no project of the enabled ecosystems (%s) was found", strings.Join(eco.Enabled, ", ")))
 	}
 	if found {
-		notes = append(notes, "ecosystem checks: this place was found again, so its projects were read from its tree as found, not from the tree as pinned")
+		notes = append(notes, "ecosystem checks: the projects were read from this place's own tree, not from the tree as pinned")
 	}
 	if len(skipped) > 0 {
 		notes = append(notes, "ecosystem checks: left out, not valid checks: "+strings.Join(skipped, ", "))
@@ -212,21 +212,19 @@ func (r *Server) forgetChecks(id string) {
 	r.mu.Lock()
 	delete(r.kept, id)
 	r.mu.Unlock()
-	r.forgetPeers(id)
 	if r.o.StateDir != "" && placeIDRE.MatchString(id) {
 		_ = os.Remove(r.keptPath(id))
 	}
 }
 
-// keptFileRE names the files of box-kept: a place's checks record and its peers record.
-var keptFileRE = regexp.MustCompile(`^([0-9a-f]{12})(\.peers)?\.json$`)
+// keptFileRE names the files of box-kept: a place's record, by its id.
+var keptFileRE = regexp.MustCompile(`^([0-9a-f]{12})\.json$`)
 
 // pruneKept removes the records older than a week, and the oldest past 256: a place that
 // ended without the box seeing it leaves its record behind. With Options.PlaceExists set,
-// it also removes the records (both kinds: a place's checks and its peers) of a place that
-// no longer exists, which the maker's own sweep removed or a crash left behind; and then
-// the peers record of a place that does exist is never pruned by age or number, since it
-// holds the numbering of the place's handles and its children's verifiers.
+// it also removes the records of a place that no longer exists, which the maker's own sweep
+// removed or a crash left behind. The record an earlier version kept of a place's derived
+// places (<id>.peers.json) is removed unread.
 func (r *Server) pruneKept() {
 	if r.o.StateDir == "" {
 		return
@@ -246,16 +244,9 @@ func (r *Server) pruneKept() {
 		if err != nil || !fi.Mode().IsRegular() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		if m := keptFileRE.FindStringSubmatch(e.Name()); m != nil && r.o.PlaceExists != nil {
-			if !r.o.PlaceExists(m[1]) {
-				_ = os.Remove(filepath.Join(dir, e.Name()))
-				continue
-			}
-			if m[2] != "" {
-				continue
-			}
-		}
-		if time.Since(fi.ModTime()) > maxKeptAge {
+		m := keptFileRE.FindStringSubmatch(e.Name())
+		gone := m != nil && r.o.PlaceExists != nil && !r.o.PlaceExists(m[1])
+		if gone || strings.HasSuffix(e.Name(), ".peers.json") || time.Since(fi.ModTime()) > maxKeptAge {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 			continue
 		}

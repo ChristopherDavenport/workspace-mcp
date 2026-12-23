@@ -154,7 +154,7 @@ func TestAPlaceFoundAgainIsReadAsFoundAndSaysSo(t *testing.T) {
 	r := client(t, newBox(t, o))
 	c := cli{t: t, r: r}
 	mustOK(t, c, "make", `{"persistent":true}`)
-	if !strings.Contains(statementText(t, c), "found again, so its projects were read from its tree as found") {
+	if !strings.Contains(statementText(t, c), "the projects were read from this place's own tree") {
 		t.Errorf("the statement: %s", statementText(t, c))
 	}
 	if got := statusNames(t, c); len(got) != 2 {
@@ -222,7 +222,7 @@ func TestADerivedCheckThatVanishedFromAFoundPlaceIsSaid(t *testing.T) {
 		t.Fatalf("first: %v", got)
 	}
 	first.r.Close()
-	eventually(t, "the hold", func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.holds[o.Request.Location] == nil })
+	eventually(t, "the hold", func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.holds[o.Request.Location].by == nil })
 	// The model deleted go.mod in that session.
 	if err := os.Remove(filepath.Join(m.dir, "go.mod")); err != nil {
 		t.Fatal(err)
@@ -233,7 +233,7 @@ func TestADerivedCheckThatVanishedFromAFoundPlaceIsSaid(t *testing.T) {
 		t.Errorf("second: %v", got)
 	}
 	text := statementText(t, second)
-	if !strings.Contains(text, `check "go-test" existed when this place was first made and its project marker is gone`) || !strings.Contains(text, `check "go-vet" existed`) {
+	if !strings.Contains(text, `check "go-test" was recorded for this place and its project marker is gone`) || !strings.Contains(text, `check "go-vet" was recorded`) {
 		t.Errorf("the statement: %s", text)
 	}
 	ret := mustOK(t, second, "return", `{}`)
@@ -303,7 +303,7 @@ func TestAFoundPlaceIsHeldToTheTestsItStartedWith(t *testing.T) {
 		t.Errorf("no record on disk: %v", err)
 	}
 	first.r.Close()
-	eventually(t, "the hold", func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.holds[o.Request.Location] == nil })
+	eventually(t, "the hold", func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.holds[o.Request.Location].by == nil })
 	// In an earlier session the model deleted TestTwo (the run restores the file, but the list
 	// the files give now has one test).
 	writeTree(t, m.dir, map[string]string{"a_test.go": "package m\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n"})

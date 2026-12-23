@@ -1,8 +1,6 @@
 package box
 
 import (
-	"context"
-	"crypto/sha256"
 	"errors"
 	"sync"
 
@@ -10,69 +8,6 @@ import (
 
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
 )
-
-// errConnPlace is the refusal of make, drop and sweep on a connection that was
-// opened for a derived place (ConnectDerived, or the listener's place token).
-var errConnPlace = errors.New("this connection was opened for a place")
-
-// ErrSecret is ConnectDerived's error for a token that opens nothing: unknown, held
-// by another connection, gone or expired. It says no more than that.
-var ErrSecret = errors.New(secretOpens)
-
-// ConnectInfo says where this server listens, for a harness that opens a peer's
-// place: a URL (over TCP) or a socket path. It holds no credential and no path to one.
-type ConnectInfo struct {
-	URL    string `json:"url,omitempty"`
-	Socket string `json:"socket,omitempty"`
-}
-
-// ConnectDerived serves one session over t for the derived place whose verifier is
-// the SHA-256 of token (as derive was given it), opened before any tool call: the
-// session is for that place and refuses make, derive, drop and sweep. A token that
-// opens nothing (unknown, in use, gone) is ErrSecret. The token is a Go argument
-// only: no tool call carries it, and nothing here keeps it.
-func (s *Server) ConnectDerived(ctx context.Context, t sdk.Transport, token string) (*sdk.ServerSession, error) {
-	c, err := s.newConn()
-	if err != nil {
-		return nil, err
-	}
-	if err := c.redeem(ctx, sha256.Sum256([]byte(token))); err != nil {
-		c.Release()
-		return nil, err
-	}
-	ss, err := c.MCP().Connect(ctx, t, nil)
-	if err != nil {
-		c.Release()
-		return nil, err
-	}
-	if err := c.Attach(); err != nil {
-		return nil, err
-	}
-	return ss, nil
-}
-
-// SetConnect sets what derive tells of where the server listens; nil says nothing.
-func (s *Server) SetConnect(c *ConnectInfo) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if c == nil {
-		s.connect = nil
-		return
-	}
-	cp := *c
-	s.connect = &cp
-}
-
-// connectInfo is a copy of what SetConnect set, or nil.
-func (s *Server) connectInfo() *ConnectInfo {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.connect == nil {
-		return nil
-	}
-	cp := *s.connect
-	return &cp
-}
 
 // Conn is one session of a server, made for a connection the server does not
 // read itself: an HTTP handler's. NewConn makes it; the caller serves MCP from MCP()
@@ -90,15 +25,12 @@ type Conn struct {
 
 	mu      sync.Mutex
 	ss      *sdk.ServerSession // the SDK's session, once attached
-	leaving bool               // the session is being reaped idle: a parent's place is left, not settled
+	leaving bool               // the session is being reaped idle: a persistent place is left, not settled
 }
 
 // NewConn is a new session, with no place yet. It counts as a session until it is
 // attached and ends, or is released.
-func (s *Server) NewConn() (*Conn, error) { return s.newConn() }
-
-// newConn is NewConn; a place token may then open a derived place in it (redeem).
-func (s *Server) newConn() (*Conn, error) {
+func (s *Server) NewConn() (*Conn, error) {
 	sess, srv, err := s.offering()
 	if err != nil {
 		return nil, err
@@ -124,26 +56,6 @@ func (c *Conn) MCP() *sdk.Server { return c.mcp }
 
 // Ended is closed once the session has ended and its place is settled.
 func (c *Conn) Ended() <-chan struct{} { return c.ended }
-
-// redeem opens the derived place whose verifier is sum, before any tool call: the
-// session is then for that place, and refuses make, derive, drop and sweep. A token
-// that opens nothing is ErrSecret. The token itself is never held here: the listener
-// and ConnectDerived hash it and pass the hash.
-func (c *Conn) redeem(ctx context.Context, sum [sha256.Size]byte) error {
-	if err := c.s.beginMake(); err != nil {
-		return err
-	}
-	defer c.s.ends.Done()
-	_, err := c.sess.openDerived(ctx, sum)
-	if err != nil {
-		// A refusal is ErrSecret (errors.Is) with the reason of why, Err... of the reasons.
-		return err
-	}
-	c.sess.mu.Lock()
-	c.sess.connPlace = true
-	c.sess.mu.Unlock()
-	return nil
-}
 
 // Attach takes the session the SDK started on MCP(), and serves it until it
 // ends. With none (the initialize failed) it releases the session.
@@ -178,8 +90,8 @@ func (c *Conn) Attach() error {
 	return nil
 }
 
-// Release ends a session that was never attached: its place, if redeem opened one,
-// is settled as a session's end settles it.
+// Release ends a session that was never attached: a place it got is settled as a
+// session's end settles it.
 func (c *Conn) Release() { c.finish() }
 
 // finish settles the session once.
@@ -206,9 +118,8 @@ func (c *Conn) finish() {
 func (c *Conn) Active() int { return c.sess.active() }
 
 // Reap ends the session because it has been idle for the server's bound, and
-// does not wait for the end. A session that was opened for a derived place (a
-// peer's) ends as any end of it does: its place rests. A persistent place
-// is left, not settled (found again by the next make); a throwaway place ends as
+// does not wait for the end. A persistent place is left, not settled (found again
+// by the next make); a derived or reopened place rests; a throwaway place ends as
 // a hang-up ends it, its work returned. A session not attached yet is not reaped.
 func (c *Conn) Reap() {
 	c.mu.Lock()

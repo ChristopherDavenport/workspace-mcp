@@ -399,7 +399,7 @@ func TestABoxWhoseConfigNamesAGoneMemberServesAndSaysSo(t *testing.T) {
 			if (got == 1) != tc.said || got > 1 {
 				t.Errorf("the sentence was printed %d times; stderr: %s", got, b.stderr)
 			}
-			if tc.said && !strings.Contains(b.stderr.String(), "a peer's place is reached through a session of its own") {
+			if tc.said && !strings.Contains(b.stderr.String(), "a derived place is reached through a session of its own") {
 				t.Errorf("stderr: %s", b.stderr)
 			}
 			b.session.Close()

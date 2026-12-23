@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	workspace "github.com/ChristopherDavenport/agentworkspace"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
@@ -30,9 +31,9 @@ func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// httpKit is a peer kit served over HTTP.
+// httpKit is a places kit served over HTTP.
 type httpKit struct {
-	*peerKit
+	*placesKit
 	ts *httptest.Server
 	h  *connHandler
 	// noStream makes dial's clients open no standalone GET event stream.
@@ -41,45 +42,37 @@ type httpKit struct {
 
 func newHTTPKit(t *testing.T, o HTTPOptions, edit func(*Options)) *httpKit {
 	t.Helper()
-	k := newPeerKit(t, edit)
+	k := newPlacesKit(t, edit)
 	o.Token = testToken
 	h := k.srv.HTTPHandler(o).(*connHandler)
 	h.wrongDelay = time.Millisecond // tests do not wait whole seconds
 	ts := httptest.NewServer(h)
 	t.Cleanup(ts.Close)
-	return &httpKit{peerKit: k, ts: ts, h: h}
+	return &httpKit{placesKit: k, ts: ts, h: h}
 }
 
-// dial connects a client over HTTP, with the listener's token or, when token is not
-// empty, with that token of a derived place as its bearer.
-func (k *httpKit) dial(token string) (*psession, error) {
+// dial connects a client over HTTP, with the listener's token.
+func (k *httpKit) dial() (cli, error) {
 	k.t.Helper()
-	bearer := testToken
-	if token != "" {
-		bearer = token
-	}
-	hdr := http.Header{"Authorization": {"Bearer " + bearer}}
 	r, err := connect.Connect(context.Background(), &sdk.StreamableClientTransport{
 		Endpoint:             k.ts.URL,
-		HTTPClient:           &http.Client{Transport: headerTransport{hdr}},
+		HTTPClient:           &http.Client{Transport: headerTransport{http.Header{"Authorization": {"Bearer " + testToken}}}},
 		DisableStandaloneSSE: k.noStream,
 	}, connect.ConnectOptions{Name: "client", Version: "test", Sets: askHarness})
 	if err != nil {
-		return nil, err
+		return cli{}, err
 	}
 	k.t.Cleanup(func() { r.Close() })
-	s := &psession{cli: cli{t: k.t, r: r}}
-	k.all = append(k.all, s)
-	return s, nil
+	return cli{t: k.t, r: r}, nil
 }
 
-func (k *httpKit) mustDial(token string) *psession {
+func (k *httpKit) mustDial() cli {
 	k.t.Helper()
-	s, err := k.dial(token)
+	c, err := k.dial()
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	return s
+	return c
 }
 
 const initBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}`
@@ -119,13 +112,13 @@ func authed(extra map[string]string) map[string]string {
 
 func TestTwoHTTPConnectionsMakeAndActOnPlacesOfTheirOwn(t *testing.T) {
 	k := newHTTPKit(t, HTTPOptions{}, nil)
-	a, b := k.mustDial(""), k.mustDial("")
+	a, b := k.mustDial(), k.mustDial()
 	var wg sync.WaitGroup
-	for _, s := range []*psession{a, b} {
+	for _, c := range []cli{a, b} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, isErr := s.cli.do("make", `{}`); isErr {
+			if _, isErr := c.do("make", `{}`); isErr {
 				t.Error("make failed")
 			}
 		}()
@@ -174,7 +167,7 @@ func TestHTTPRefusesWhatABrowserSends(t *testing.T) {
 
 func TestHTTPHoldsAtMostSoManySessions(t *testing.T) {
 	k := newHTTPKit(t, HTTPOptions{Max: 1}, nil)
-	first := k.mustDial("")
+	first := k.mustDial()
 	if code, body := k.post(authed(nil)); code != http.StatusServiceUnavailable || body != tooManySessions+"\n" {
 		t.Errorf("past the cap: %d %q", code, body)
 	}
@@ -185,83 +178,6 @@ func TestHTTPHoldsAtMostSoManySessions(t *testing.T) {
 		code, _ := k.post(authed(nil))
 		return code == http.StatusOK
 	})
-}
-
-func TestAnHTTPConnectionWithASecretIsTheDerivedPlace(t *testing.T) {
-	k := newHTTPKit(t, HTTPOptions{}, nil)
-	parent := k.parent()
-	d := k.derive(parent)
-	if d.Connect != nil {
-		t.Errorf("derive told where it connects, with no listener set: %+v", d.Connect)
-	}
-	child := k.mustDial(d.Secret)
-	if v := k.views(parent)["p1"]; v.State != "working" {
-		t.Errorf("the parent sees %+v, want working", v)
-	}
-	// make, derive, drop and sweep are refused; the place's own tools work.
-	for tool, args := range map[string]string{
-		"make": `{}`, "derive": `{}`, "drop": `{"handle":"p1"}`, "sweep": `{}`,
-	} {
-		name := strings.TrimSuffix(tool, "2")
-		text, isErr := child.do(name, args)
-		if !isErr {
-			t.Errorf("%s was not refused: %q", name, text)
-		}
-		if name == "make" && !strings.Contains(text, "this connection was opened for a place") {
-			t.Errorf("make said %q", text)
-		}
-	}
-	if _, isErr := child.do("status", `{}`); isErr {
-		t.Error("status refused in the child")
-	}
-	// The parent's session cannot reach the child's place: its tools act on its own.
-	child.must("return", `{}`)
-	if v := k.views(parent)["p1"]; v.State != "held" {
-		t.Errorf("after the child returned: %+v", v)
-	}
-	k.noLeak(parent, []string{d.Secret}, true)
-}
-
-// A client may probe with a request that names no session (server/discover) before it
-// initializes, carrying the same headers: the probe must not spend the secret.
-func TestAProbeBeforeInitializeDoesNotSpendTheSecret(t *testing.T) {
-	k := newHTTPKit(t, HTTPOptions{}, nil)
-	parent := k.parent()
-	d := k.derive(parent)
-	probe := `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}`
-	req, err := http.NewRequest(http.MethodPost, k.ts.URL, strings.NewReader(probe))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+d.Secret)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode == http.StatusForbidden {
-		t.Fatalf("the probe was refused: %d", resp.StatusCode)
-	}
-	time.Sleep(100 * time.Millisecond) // a session the probe wrongly made would rest its place by now
-	k.m.pmu.Lock()
-	rested := len(k.m.rested)
-	k.m.pmu.Unlock()
-	if rested != 0 {
-		t.Fatalf("the probe opened and rested the derived place (%d rests)", rested)
-	}
-	child := k.mustDial(d.Secret)
-	if _, isErr := child.do("status", `{}`); isErr {
-		t.Error("status refused in the child")
-	}
-	k.m.pmu.Lock()
-	reopened := len(k.m.reopened)
-	k.m.pmu.Unlock()
-	if reopened != 0 {
-		t.Errorf("the child reopened a place that was opened once (%d)", reopened)
-	}
 }
 
 func (k *httpKit) postBody(body, token string) int {
@@ -282,17 +198,16 @@ func (k *httpKit) postBody(body, token string) int {
 	return resp.StatusCode
 }
 
-func TestOnlyASingleInitializeRedeemsAndTwoRacingOneSecretGiveOnePlace(t *testing.T) {
+func TestOnlyASingleInitializeOpensASession(t *testing.T) {
 	k := newHTTPKit(t, HTTPOptions{}, nil)
-	parent := k.parent()
-	d := k.derive(parent)
 	for name, body := range map[string]string{
 		"garbage":      `not json`,
 		"batch":        `[` + initBody + `]`,
 		"notification": `{"jsonrpc":"2.0","method":"initialize","params":{}}`,
+		"probe":        `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}`,
 		"other":        `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
 	} {
-		k.postBody(body, d.Secret)
+		k.postBody(body, testToken)
 		k.h.mu.Lock()
 		live := k.h.live
 		k.h.mu.Unlock()
@@ -300,94 +215,19 @@ func TestOnlyASingleInitializeRedeemsAndTwoRacingOneSecretGiveOnePlace(t *testin
 			t.Errorf("%s: made %d box sessions", name, live)
 		}
 	}
-	time.Sleep(50 * time.Millisecond)
-	k.m.pmu.Lock()
-	rested, reopened := len(k.m.rested), len(k.m.reopened)
-	k.m.pmu.Unlock()
-	if rested != 0 || reopened != 0 {
-		t.Fatalf("a request that was no initialize touched the place: %d rests, %d reopens", rested, reopened)
-	}
-	var wg sync.WaitGroup
-	codes := make([]int, 2)
-	for i := range codes {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			codes[i] = k.postBody(initBody, d.Secret)
-		}()
-	}
-	wg.Wait()
-	ok, refused := 0, 0
-	for _, c := range codes {
-		switch c {
-		case http.StatusOK:
-			ok++
-		case http.StatusForbidden:
-			refused++
-		}
-	}
-	if ok != 1 || refused != 1 {
-		t.Errorf("two initializes with one secret gave %v, want one 200 and one 403", codes)
-	}
-	if v := k.views(parent)["p1"]; v.State != "working" {
-		t.Errorf("the child is %+v, want working in one session", v)
-	}
-}
-
-func TestAnUnknownBearerWaitsASecondAndAKnownOneIsNotLimited(t *testing.T) {
-	k := newHTTPKit(t, HTTPOptions{}, nil)
-	k.h.wrongDelay = wrongSecretDelay
-	parent := k.parent()
-	d := k.derive(parent)
-	var mu sync.Mutex
-	var slept []time.Duration
-	k.h.sleep = func(_ context.Context, d time.Duration) {
-		mu.Lock()
-		slept = append(slept, d)
-		mu.Unlock()
-	}
-	for i := 0; i < 20; i++ {
-		if code, _ := k.post(map[string]string{"Authorization": "Bearer wrong"}); code != http.StatusUnauthorized {
-			t.Fatalf("attempt %d: %d", i, code)
-		}
-	}
-	mu.Lock()
-	n := len(slept)
-	for _, d := range slept {
-		if d != time.Second {
-			t.Errorf("an unknown bearer waited %v, want 1s", d)
-		}
-	}
-	mu.Unlock()
-	if n != 20 {
-		t.Errorf("%d waits for 20 unknown bearers", n)
-	}
-	// The right ones open at once: no wait, no block.
-	if code, _ := k.post(authed(nil)); code != http.StatusOK {
-		t.Errorf("the listener's token after 20 wrong: %d, want 200", code)
-	}
-	if code, _ := k.post(map[string]string{"Authorization": "Bearer " + d.Secret}); code != http.StatusOK {
-		t.Errorf("the place's token after 20 wrong: %d, want 200", code)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(slept) != 20 {
-		t.Errorf("a right token waited (%d waits)", len(slept))
-	}
 }
 
 func TestEndingTheHTTPSessionSettlesTheSessionsPlace(t *testing.T) {
 	k := newHTTPKit(t, HTTPOptions{}, nil)
-	own := k.mustDial("")
-	own.must("make", `{}`)
-	parent := k.parent()
-	d := k.derive(parent)
-	child := k.mustDial(d.Secret)
+	own := k.mustDial()
+	id := got(t, own, "make", `{}`)
+	child := k.mustDial()
+	derived := got(t, child, "derive", `{"from":"`+id+`"}`)
 	// The client's close is the session's DELETE.
 	if err := child.r.Close(); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the child to rest", func() bool { return k.views(parent)["p1"].State == "resting" })
+	eventually(t, "the derived place to rest", func() bool { return k.state(derived) == workspace.StateResting })
 	if err := own.r.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -399,63 +239,20 @@ func TestEndingTheHTTPSessionSettlesTheSessionsPlace(t *testing.T) {
 
 func TestClosingTheServerEndsEveryHTTPSession(t *testing.T) {
 	k := newHTTPKit(t, HTTPOptions{}, nil)
-	for i := 0; i < 2; i++ {
-		k.mustDial("").must("make", `{}`)
-	}
+	id := got(t, k.mustDial(), "make", `{}`)
+	k.mustDial().must("make", `{}`)
+	derived := got(t, k.mustDial(), "derive", `{"from":"`+id+`"}`)
 	if err := closeWithin(t, k.srv); err != nil {
 		t.Fatal(err)
 	}
 	if _, returned, _ := k.m.recorded(); len(returned) != 2 {
-		t.Errorf("returned %v, want both places", returned)
+		t.Errorf("returned %v, want both made places", returned)
+	}
+	if k.state(derived) != workspace.StateResting {
+		t.Errorf("the derived place is %s, want resting", k.state(derived))
 	}
 	if code, _ := k.post(authed(nil)); code != http.StatusServiceUnavailable {
 		t.Errorf("a new connection after the close: %d, want 503", code)
-	}
-}
-
-// A close with live sessions of every kind returns, and settles each place: the
-// connections' own are returned, a redeemed child's rests, and the parent that holds
-// work is left (not returned), as a hang-up leaves it.
-func TestClosingTheServerSettlesEveryLiveSessionKind(t *testing.T) {
-	k := newHTTPKit(t, HTTPOptions{}, nil)
-	k.mustDial("").must("make", `{}`)
-	k.mustDial("").must("make", `{}`)
-	parent := k.parent()
-	d := k.derive(parent)
-	child := k.mustDial(d.Secret)
-	if _, isErr := child.do("status", `{}`); isErr {
-		t.Fatal("status refused in the child")
-	}
-	if err := closeWithin(t, k.srv); err != nil && !strings.Contains(err.Error(), "was left") {
-		t.Fatalf("close: %v", err)
-	}
-	_, returned, _ := k.m.recorded()
-	if len(returned) < 2 {
-		t.Errorf("returned %v, want at least the two connections' places", returned)
-	}
-	k.m.pmu.Lock()
-	rested := len(k.m.rested)
-	k.m.pmu.Unlock()
-	if rested != 1 {
-		t.Errorf("%d places rested, want the child's", rested)
-	}
-	if n := k.srv.UnbroughtPeers(); n != 1 {
-		t.Errorf("UnbroughtPeers = %d, want the one child", n)
-	}
-}
-
-func TestDeriveTellsWhereTheServerListensAndNeverTheToken(t *testing.T) {
-	k := newHTTPKit(t, HTTPOptions{}, nil)
-	k.srv.SetConnect(&ConnectInfo{URL: "http://127.0.0.1:1/", Socket: "/tmp/x.sock"})
-	parent := k.parent()
-	d := k.derive(parent)
-	if d.Connect == nil || d.Connect.URL != "http://127.0.0.1:1/" || d.Connect.Socket != "/tmp/x.sock" {
-		t.Errorf("connect: %+v", d.Connect)
-	}
-	for _, text := range parent.told {
-		if strings.Contains(text, testToken) {
-			t.Errorf("the token is told: %q", text)
-		}
 	}
 }
 

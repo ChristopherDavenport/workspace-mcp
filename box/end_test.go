@@ -173,7 +173,7 @@ func TestAFailedAbandonReleasesTheHold(t *testing.T) {
 	}
 	first := client(t, srv)
 	_, err = mk(t, first, `{"persistent":true}`)
-	if err == nil || !strings.Contains(err.Error(), "could not be abandoned") {
+	if err == nil || !strings.Contains(err.Error(), "could not be undone") {
 		t.Fatalf("the first session's make gave %v; want the abandon failure", err)
 	}
 	second := client(t, srv)

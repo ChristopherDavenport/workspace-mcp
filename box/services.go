@@ -383,3 +383,20 @@ func serviceNames(ctx context.Context, r workspace.ServiceRunner, id string) []s
 	}
 	return out
 }
+
+// oneToken is a service's name as it goes into a subject: letters and digits, at most 16.
+func oneToken(h string) string {
+	var b strings.Builder
+	for _, r := range h {
+		if b.Len() >= 16 {
+			break
+		}
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "none"
+	}
+	return b.String()
+}

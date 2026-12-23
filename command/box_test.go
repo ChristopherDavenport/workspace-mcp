@@ -564,18 +564,18 @@ func TestBoxConfigLanguageServers(t *testing.T) {
 	}
 }
 
-func TestBoxConfigPeers(t *testing.T) {
+func TestBoxConfigPeersMax(t *testing.T) {
 	cfg, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","peers_max":3}`))
 	if err != nil || cfg.PeersMax != 3 {
 		t.Fatalf("%+v, %v", cfg, err)
 	}
-	if o := (Options{}).boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); o.Peers.Max != 3 {
-		t.Errorf("the box's peers: %+v", o.Peers)
+	if o := (Options{}).boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); o.MaxDerived != 3 {
+		t.Errorf("the box's most derived places: %d", o.MaxDerived)
 	}
 	if _, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","peers_max":-1}`)); err == nil {
 		t.Error("a negative peers_max was accepted")
 	}
-	// The docker maker keeps peers' places: the peer tools are offered by it.
+	// The docker maker keeps derived places.
 	var m any = testMaker(t)
 	if _, ok := m.(workspace.PeerPlaces); !ok {
 		t.Error("the docker maker is not a PeerPlaces")

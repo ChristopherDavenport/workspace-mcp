@@ -44,8 +44,8 @@ type BoxServerOptions struct {
 // BoxServer is a box server and what it holds open.
 type BoxServer struct {
 	// Server serves sessions: Connect gives each client a session of its own, and every
-	// session of one BoxServer is held by this process, which is what a peer's derived
-	// place needs (its place token opens it at the server that made it).
+	// session of one BoxServer is held by this process, which is what derive needs: its
+	// source is a place a session of the same server holds.
 	Server *box.Server
 	// Units are the box's units, nil when it has none.
 	Units *unit.Set
@@ -56,7 +56,7 @@ type BoxServer struct {
 }
 
 // NewBoxServer makes the box server the box command serves, for a program that
-// serves it itself, such as a harness that gives each peer a session of its own: it
+// serves it itself, such as a harness that gives each agent a session of its own: it
 // calls Server.Connect for each. A fault of what it was given is a usage error. The
 // caller closes the BoxServer, which ends the sessions and settles their places.
 func (o Options) NewBoxServer(ctx context.Context, b BoxServerOptions) (*BoxServer, error) {

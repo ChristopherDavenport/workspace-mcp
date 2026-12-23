@@ -5,6 +5,22 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Changed (breaking): no place belongs to another session or place. A session has one place and gets it by `make` (as before), `derive {from}` (a snapshot of a place a session of the server holds, at any depth) or `reopen {place}` (a derived place nobody holds). A derived place goes on however its source ends; its source returns and abandons without regard to it. A derived or reopened place rests when its session ends, and its `return` holds its work until it is brought or landed, which its statement and the return's notes say.
+- Changed (breaking): one harness set, `workspace-mcp/places` (`box.PlacesSetID`, version 1), holds `derive`, `reopen`, `bring`, `land`, `drop`, `derived` and `sweep`. Each takes place ids, not handles. `bring {from, as}` brings a returned place's work into this session's place as branches `brought/<as>/<branch>` and ends that place; `land {place}` lands it in the person's repository; `drop {place}` ends a place nobody holds; `derived {of}` lists the places derived from one, as the maker has them. A client that does not ask for the set is offered none of these, `bring` and `derived` included.
+- Changed (breaking): the answers of `bring`, `drop` and `derived` are the maker's `workspace.Brought`, `workspace.Dropped` and `[]workspace.DerivedChild` (under `derived`); held refs are named as the maker holds them (`refs/returned/heads/<branch>`). `derive` answers as `make` does.
+- Changed (breaking): the place set is version 4 (`make`, `return`, `abandon`, `status`, `discards`). `return` and `abandon` take no `drop_peers` and are never refused for a derived place.
+- Changed (breaking): `box.Options.Peers` (`box.Peers`) is `box.Options.MaxDerived`: the most derived places the server's sessions hold at once, 4 when zero. The config member `peers_max` sets it. A place nobody holds takes no slot.
+- Changed (breaking): there are no place tokens. Over `--listen` a bearer is the listener's token or the request is answered 401; a session is opened with no place. The reason codes left are `in-use`, `gone`, `cap`, `not-served` and `not-derivable`.
+- Changed (breaking): the server keeps no record of derived places. `box-kept/<id>.peers.json` of an earlier version is removed unread; a place it named is found by `derived {of}` and reached by id.
+- Changed: a derived place's checks and project file are those recorded for its source, with its projects found in its own tree; a reopened place's are those recorded for it.
+- Removed (breaking): `box.PeerPlaceSetID`, `PeerPlaceSetVersion`, `PeerSetID`, `PeerSetVersion`, `SweepSetID`, `SweepSetVersion`, `Peers`, `DeriveResult`, `ReissueResult`, `DropResult`, `DerivedEnd`, `PeerView`, `HeadRepo`, `HeadRef`, `BringResult`, `ConnectInfo`, `Server.ConnectDerived`, `Server.SetConnect`, `Server.UnbroughtPeers`, `ErrSecret`, `ReasonHeader`, the reason codes `ReasonUnknownHandle`, `ReasonHeld`, `ReasonBrought`, `ReasonVerifierTaken`, `ReasonVerifierMalformed`, `ReasonVerifierEmpty`, `ReasonRecordWriteFailed`, `ReasonUnknownToken`, `ReasonNotReturned`, `ReasonKept`, `ReasonWrongBearer`, the `Err...` sentinels of the reasons, and the tool `reissue`.
+- Changed: the answers of `derive` and `reopen` leave out the maker's note that names the place a derived one came from.
+- Changed: a persistent `make` refused because the place is in use names no location and no session.
+- Changed: `Server.Close` waits for a `drop`, `bring` or `land` in flight, and one that starts after it is refused.
+- Dependencies: requires agentworkspace, compose and mcpworkspace v0.0.27 (from v0.0.26).
+
 ## v0.0.22 - 2026-12-23
 
 - Added: the output of a command running behind a served offering (`serve`, over ssh, a box) can be read while it runs: a task's handle is an `agenttool.TaskOutput`, through a box too, whose server reads it from the place that runs the command and keeps no copy. It is let go when the task ends.

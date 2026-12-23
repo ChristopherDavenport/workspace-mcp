@@ -2,6 +2,7 @@ package box
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,164 +13,176 @@ import (
 	"testing"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/workspace-mcp/offer"
+	"github.com/ChristopherDavenport/workspace-mcp/tools"
+	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
-// peerFake is a fake maker that keeps peers' places: it implements Deriver,
-// PeerPlaces and Bringer over the fake maker's one directory, which is a git
-// repository with a commit, so that a bring can write real refs.
-type peerFake struct {
+// placesFake is the fake maker that derives places: it implements Deriver, PeerPlaces, BringerAs
+// and HeldLander. A made place's work is the fake maker's one directory, a git repository with a
+// commit; a derived place has a copy of its source's, so that a bring can write real refs.
+type placesFake struct {
 	*fakeMaker
+	t *testing.T
 
 	pmu      sync.Mutex
 	n        int
 	kids     map[string]*fakeKid
 	order    []string
-	ended    map[string]string // the parents that ended, and how
-	maxKids  int
-	dropped  []string
+	over     map[string]bool // the made places that were returned or abandoned
 	oid      string
 	rested   []string
-	restErr  error // Rest fails with it, when set
-	dropErr  error // Drop fails with it, when set
-	listErr  error // Derived fails with it, when set
 	reopened []string
+	dropped  []string
 	swept    []workspace.Swept // what Sweep answers
 
-	// returnGate and returnEntered hold a child's Return once it has begun, to force an
-	// interleaving: the Return sends on returnEntered, then waits for returnGate.
-	returnGate, returnEntered chan struct{}
-	// extraNote is added to the notes of a parent's end, as a maker says what it did.
-	extraNote string
-	// freed says the maker freed the held work of brought children, so a repeated bring
-	// cannot write a lost ref again.
-	freed bool
-	// failBring makes BringAs fail with a message that names the place.
-	failBring bool
-	// brought records what a bring wrote, by child: the name it was written as, and the refs.
-	brought map[string]fakeBrought
-}
+	// What Rest, Drop and the Return of a derived place answer, when set.
+	restErr, dropErr, kidReturnErr error
 
-type fakeBrought struct {
-	into, as string
-	refs     []workspace.BroughtRef
+	// deriveHook holds a Derive once it has begun, and derivedHook once its place is made;
+	// nil lets it run.
+	deriveHook, derivedHook *hook
 }
 
 type fakeKid struct {
-	id, parent string
-	state      workspace.DerivedState
-	reason     string
-	held       []workspace.BroughtRepo
+	id, from, dir string
+	state         workspace.DerivedState
+	reason        string
+	held          []workspace.BroughtRepo
 }
 
-func newPeerFake(t *testing.T) *peerFake {
+func newPlacesFake(t *testing.T) *placesFake {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
 	}
 	m := newFakeMaker(t)
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = m.dir
-		cmd.Env = append(os.Environ(), "HOME="+m.dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	git("init", "-q", "-b", "main")
+	gitIn(t, m.dir, "init", "-q", "-b", "main")
 	if err := os.WriteFile(filepath.Join(m.dir, "README"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	git("add", ".")
-	git("commit", "-q", "-m", "init")
-	return &peerFake{fakeMaker: m, kids: map[string]*fakeKid{}, ended: map[string]string{}, maxKids: 8, oid: git("rev-parse", "HEAD")}
+	gitIn(t, m.dir, "add", ".")
+	gitIn(t, m.dir, "commit", "-q", "-m", "init")
+	return &placesFake{fakeMaker: m, t: t, kids: map[string]*fakeKid{}, over: map[string]bool{}, oid: gitIn(t, m.dir, "rev-parse", "HEAD")}
 }
 
-func (m *peerFake) kid(id string) *fakeKid {
+// gitIn runs git in dir and answers its output.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "HOME="+dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Errorf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// kid is a copy of the derived place id, and false when there is none.
+func (m *placesFake) kid(id string) (fakeKid, bool) {
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
-	return m.kids[id]
-}
-
-// parentEnded is the error of a call on a place whose parent ended, or nil.
-func (m *peerFake) parentEnded(k *fakeKid) error {
-	if kind, ok := m.ended[k.parent]; ok {
-		return &workspace.ParentEndedError{Parent: k.parent, Kind: kind}
+	k := m.kids[id]
+	if k == nil {
+		return fakeKid{}, false
 	}
-	return nil
+	return *k, true
 }
 
-func (m *peerFake) Derive(_ context.Context, from string, _ workspace.DeriveRequest) (workspace.Made, error) {
+// ids are the derived places, in the order they were derived.
+func (m *placesFake) ids() []string {
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
-	if _, ok := m.kids[from]; ok {
-		return workspace.Made{}, fmt.Errorf("%w: %w", workspace.ErrNotDerivable, workspace.ErrDerivedDerives)
+	return slices.Clone(m.order)
+}
+
+// made is what Derive and Reopen answer of a derived place, with the note checkout's Derive
+// puts on it.
+func (m *placesFake) made(k *fakeKid) workspace.Made {
+	return workspace.Made{ID: k.id, Descriptor: workspace.Descriptor{Root: k.dir}, Place: fakePlace(), Notes: []string{"derived from place " + k.from}}
+}
+
+// notDerived is the refusal, as checkout's, of an id that is a made place's and no derived
+// place's, or nil when it is neither.
+func (m *placesFake) notDerived(id string) error {
+	made, _, _ := m.recorded()
+	if !slices.Contains(made, id) || m.over[id] {
+		return nil
 	}
-	live := 0
-	for _, k := range m.kids {
-		if k.state == workspace.StateWorking || k.state == workspace.StateResting {
-			live++
+	return fmt.Errorf("fake: place %s is not a derived place", id)
+}
+
+func (m *placesFake) Derive(ctx context.Context, from string, _ workspace.DeriveRequest) (workspace.Made, error) {
+	m.deriveHook.pass()
+	defer m.derivedHook.pass()
+	m.pmu.Lock()
+	defer m.pmu.Unlock()
+	src := m.dir
+	if k := m.kids[from]; k != nil {
+		src = k.dir
+		if k.state != workspace.StateWorking {
+			return workspace.Made{}, workspace.ErrNotDerivable
 		}
+	} else if m.over[from] {
+		return workspace.Made{}, workspace.ErrNotDerivable
 	}
-	if live >= m.maxKids {
-		return workspace.Made{}, workspace.ErrTooManyPlaces
+	dir := m.t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(src)); err != nil {
+		return workspace.Made{}, err
 	}
 	m.n++
 	id := fmt.Sprintf("abcdef0123%02x", m.n)
-	m.kids[id] = &fakeKid{id: id, parent: from, state: workspace.StateWorking}
+	m.kids[id] = &fakeKid{id: id, from: from, dir: dir, state: workspace.StateWorking}
 	m.order = append(m.order, id)
-	return workspace.Made{ID: id, Workdir: "", Descriptor: workspace.Descriptor{Root: m.dir}, Place: fakePlace()}, nil
+	return m.made(m.kids[id]), nil
 }
 
-func (m *peerFake) Rest(_ context.Context, id string) error {
+func (m *placesFake) Rest(_ context.Context, id string) error {
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
 	k := m.kids[id]
-	if k == nil {
-		return workspace.ErrPlaceGone
-	}
-	if m.restErr != nil {
+	switch {
+	case m.restErr != nil:
 		return m.restErr
+	case k == nil || k.state != workspace.StateWorking:
+		return errors.New("fake: not a working derived place")
 	}
-	if err := m.parentEnded(k); err != nil {
-		return err
-	}
-	if k.state == workspace.StateWorking {
-		k.state = workspace.StateResting
-		m.rested = append(m.rested, id)
-	}
+	k.state = workspace.StateResting
+	m.rested = append(m.rested, id)
 	return nil
 }
 
-func (m *peerFake) Reopen(_ context.Context, id string) (workspace.Made, error) {
+func (m *placesFake) Reopen(_ context.Context, id string) (workspace.Made, error) {
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
 	k := m.kids[id]
-	if k == nil {
+	switch err := m.notDerived(id); {
+	case err != nil:
+		return workspace.Made{}, fmt.Errorf("%w: %w", workspace.ErrNotResting, err)
+	case k == nil || k.state == workspace.StateGone:
 		return workspace.Made{}, workspace.ErrPlaceGone
-	}
-	if err := m.parentEnded(k); err != nil {
-		return workspace.Made{}, err
-	}
-	if k.state != workspace.StateResting {
-		return workspace.Made{}, fmt.Errorf("%w: %s", workspace.ErrNotResting, k.state)
+	case k.state != workspace.StateResting:
+		return workspace.Made{}, fmt.Errorf("%w: it is %s", workspace.ErrNotResting, k.state)
 	}
 	k.state = workspace.StateWorking
 	m.reopened = append(m.reopened, id)
-	return workspace.Made{ID: id, Descriptor: workspace.Descriptor{Root: m.dir}, Place: fakePlace()}, nil
+	return m.made(k), nil
 }
 
-func (m *peerFake) Drop(_ context.Context, id string) (workspace.Dropped, error) {
+func (m *placesFake) Drop(_ context.Context, id string) (workspace.Dropped, error) {
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
 	k := m.kids[id]
-	if k == nil || k.state == workspace.StateGone {
-		return workspace.Dropped{}, workspace.ErrPlaceGone
-	}
-	if m.dropErr != nil {
+	switch err := m.notDerived(id); {
+	case err != nil:
+		return workspace.Dropped{}, err
+	case m.dropErr != nil:
 		return workspace.Dropped{}, m.dropErr
+	case k == nil || k.state == workspace.StateGone:
+		return workspace.Dropped{}, workspace.ErrPlaceGone
 	}
 	d := workspace.Dropped{ID: id, State: k.state, Held: k.held}
 	k.state, k.reason, k.held = workspace.StateGone, "dropped", nil
@@ -177,145 +190,112 @@ func (m *peerFake) Drop(_ context.Context, id string) (workspace.Dropped, error)
 	return d, nil
 }
 
-func (m *peerFake) Derived(_ context.Context, parent string) ([]workspace.DerivedChild, error) {
+func (m *placesFake) Derived(_ context.Context, from string) ([]workspace.DerivedChild, error) {
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
-	if m.listErr != nil {
-		return nil, m.listErr
-	}
 	var out []workspace.DerivedChild
 	for _, id := range m.order {
-		if k := m.kids[id]; k.parent == parent {
-			out = append(out, workspace.DerivedChild{ID: id, State: k.state, Reason: k.reason, Held: k.held, Refetchable: k.state == workspace.StateBrought && !m.freed})
+		if k := m.kids[id]; k.from == from {
+			out = append(out, workspace.DerivedChild{ID: id, State: k.state, Reason: k.reason, Held: k.held})
 		}
 	}
 	return out, nil
 }
 
-func (m *peerFake) Sweep(context.Context) ([]workspace.Swept, error) {
+func (m *placesFake) Sweep(context.Context) ([]workspace.Swept, error) {
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
 	return m.swept, nil
 }
 
-// Return of a child holds its heads; of a parent, ends its children.
-func (m *peerFake) Return(ctx context.Context, id string) (workspace.Returned, error) {
-	if k := m.kid(id); k != nil {
-		if m.returnEntered != nil {
-			m.returnEntered <- struct{}{}
-			<-m.returnGate
-		}
-		m.pmu.Lock()
-		if err := m.parentEnded(k); err != nil {
-			m.pmu.Unlock()
-			return workspace.Returned{}, err
+// Return of a derived place holds its heads.
+func (m *placesFake) Return(ctx context.Context, id string) (workspace.Returned, error) {
+	m.pmu.Lock()
+	if k := m.kids[id]; k != nil {
+		defer m.pmu.Unlock()
+		if m.kidReturnErr != nil {
+			return workspace.Returned{}, m.kidReturnErr
 		}
 		k.state = workspace.StateHeld
 		k.held = []workspace.BroughtRepo{{Path: ".", Refs: []workspace.BroughtRef{{Name: "refs/returned/heads/work", OID: m.oid}}}}
-		m.pmu.Unlock()
 		return workspace.Returned{Repos: []workspace.ReturnedRepo{{Path: ".", Head: m.oid, Held: true}}}, nil
 	}
-	ret, err := m.fakeMaker.Return(ctx, id)
-	m.endChildren(id, "returned", &ret)
-	if m.extraNote != "" {
-		ret.Notes = append(ret.Notes, m.extraNote)
-	}
-	return ret, err
+	m.over[id] = true
+	m.pmu.Unlock()
+	return m.fakeMaker.Return(ctx, id)
 }
 
-func (m *peerFake) Abandon(ctx context.Context, id string) (workspace.Returned, error) {
-	if k := m.kid(id); k != nil {
-		m.pmu.Lock()
-		k.state, k.reason, k.held = workspace.StateGone, "abandoned", nil
-		m.pmu.Unlock()
+func (m *placesFake) Abandon(ctx context.Context, id string) (workspace.Returned, error) {
+	m.pmu.Lock()
+	if k := m.kids[id]; k != nil {
+		defer m.pmu.Unlock()
+		k.state, k.reason = workspace.StateGone, "abandoned"
 		return workspace.Returned{}, nil
 	}
-	ret, err := m.fakeMaker.Abandon(ctx, id)
-	m.endChildren(id, "abandoned", &ret)
-	return ret, err
+	m.over[id] = true
+	m.pmu.Unlock()
+	return m.fakeMaker.Abandon(ctx, id)
 }
 
-func (m *peerFake) endChildren(parent, kind string, ret *workspace.Returned) {
+// end ends the held place id for what was done with its work, or says it cannot.
+func (m *placesFake) end(id, reason string) error {
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
-	m.ended[parent] = kind
-	for _, id := range m.order {
-		k := m.kids[id]
-		if k.parent != parent || k.state == workspace.StateGone {
-			continue
-		}
-		d := workspace.DerivedChild{ID: id, State: workspace.StateGone, Reason: "parent " + kind, Held: k.held}
-		// The maker names the child's place in its notes too.
-		ret.Notes = append(ret.Notes, fmt.Sprintf("checkout: the derived place %s was ended with its parent", id))
-		k.state, k.reason, k.held = workspace.StateGone, "parent "+kind, nil
-		ret.Derived = append(ret.Derived, d)
+	k := m.kids[id]
+	switch err := m.notDerived(id); {
+	case err != nil:
+		return err
+	case k == nil || k.state == workspace.StateGone:
+		return workspace.ErrPlaceGone
+	case k.state != workspace.StateHeld:
+		return fmt.Errorf("fake: the place is %s, not held", k.state)
 	}
+	k.state, k.reason, k.held = workspace.StateGone, reason, nil
+	return nil
 }
 
-// BringAs writes the child's held heads in the repository under the name the caller gives,
-// as the maker does: the first time it writes them, and a repeated one answers from the
-// record and names the refs that are gone.
-func (m *peerFake) BringAs(_ context.Context, into, from, as string) (workspace.Brought, error) {
-	if m.failBring {
-		return workspace.Brought{}, fmt.Errorf("checkout: bundle the work held for place %s: exit status 128", from)
+func (m *placesFake) BringAs(_ context.Context, into, from, as string) (workspace.Brought, error) {
+	dir := m.dir
+	if k, ok := m.kid(into); ok {
+		dir = k.dir
 	}
-	m.pmu.Lock()
-	k := m.kids[from]
-	if k == nil || (k.state != workspace.StateHeld && k.state != workspace.StateBrought) {
-		m.pmu.Unlock()
-		return workspace.Brought{}, fmt.Errorf("checkout: place %s is not a returned derived place", from)
+	if err := m.end(from, "brought"); err != nil {
+		return workspace.Brought{}, err
 	}
-	k.state = workspace.StateBrought
-	if m.brought == nil {
-		m.brought = map[string]fakeBrought{}
-	}
-	if rec, ok := m.brought[from]; ok {
-		m.pmu.Unlock()
-		if rec.as != as || rec.into != into {
-			return workspace.Brought{}, fmt.Errorf("checkout: place %s was brought as another name", "<derived place>")
-		}
-		out := workspace.Brought{Repos: []workspace.BroughtRepo{{Path: ".", Refs: rec.refs}}}
-		for _, r := range rec.refs {
-			check := exec.Command("git", "rev-parse", "--verify", "-q", r.Name)
-			check.Dir = m.dir
-			if got, err := check.Output(); err != nil || strings.TrimSpace(string(got)) != r.OID {
-				if m.freed {
-					out.Missing = append(out.Missing, ".: "+r.Name)
-					continue
-				}
-				write := exec.Command("git", "update-ref", r.Name, r.OID)
-				write.Dir = m.dir
-				_ = write.Run()
-				out.Rewritten = append(out.Rewritten, ".: "+r.Name)
-			}
-		}
-		return out, nil
-	}
-	ref := "refs/remotes/derived/" + as + "/work"
-	m.brought[from] = fakeBrought{into: into, as: as, refs: []workspace.BroughtRef{{Name: ref, OID: m.oid}}}
-	m.pmu.Unlock()
-	cmd := exec.Command("git", "update-ref", ref, m.oid)
-	cmd.Dir = m.dir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return workspace.Brought{}, fmt.Errorf("git update-ref: %v: %s", err, out)
-	}
+	ref := "refs/heads/brought/" + as + "/work"
+	gitIn(m.t, dir, "update-ref", ref, m.oid)
 	return workspace.Brought{Repos: []workspace.BroughtRepo{{Path: ".", Refs: []workspace.BroughtRef{{Name: ref, OID: m.oid}}}}}, nil
 }
 
-// kids' ids, for a test that looks for them in results.
-func (m *peerFake) ids() []string {
-	m.pmu.Lock()
-	defer m.pmu.Unlock()
-	return slices.Clone(m.order)
+func (m *placesFake) LandHeld(_ context.Context, id string) (workspace.Returned, error) {
+	if err := m.end(id, "landed"); err != nil {
+		return workspace.Returned{}, err
+	}
+	branch := "workspace/" + id + "/derived"
+	gitIn(m.t, m.dir, "update-ref", "refs/heads/"+branch, m.oid)
+	return workspace.Returned{Repos: []workspace.ReturnedRepo{{Path: ".", Branch: branch, Head: m.oid}}}, nil
 }
 
-func (m *peerFake) refs(t *testing.T) string {
-	t.Helper()
-	cmd := exec.Command("git", "for-each-ref", "--format=%(refname) %(objectname)")
-	cmd.Dir = m.dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git for-each-ref: %v\n%s", err, out)
+// dial is the fake maker's, but a derived place's offering serves that place's directory.
+func (m *placesFake) dial(ctx context.Context, argv []string) (sdk.Transport, error) {
+	k, ok := m.kid(argv[len(argv)-1])
+	if !ok {
+		return m.fakeMaker.dial(ctx, argv)
 	}
-	return string(out)
+	ws, err := workspace.NewLocal(k.dir, tools.DefaultEnv(nil))
+	if err != nil {
+		return nil, err
+	}
+	m.t.Cleanup(func() { ws.Close() })
+	inner, err := offer.NewServer(offer.ServeOptions{Name: "place", Version: "test", Processes: true},
+		toolset.Env{Workspace: ws, Files: tools.NewFiles(ws)}, toolset.Standard())
+	if err != nil {
+		return nil, err
+	}
+	m.t.Cleanup(func() { inner.Close() })
+	st, ct := sdk.NewInMemoryTransports()
+	if _, err := inner.Connect(context.Background(), st, nil); err != nil {
+		return nil, err
+	}
+	return ct, nil
 }

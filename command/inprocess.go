@@ -18,7 +18,7 @@ import (
 //
 // What does not cross it, as it does not cross any MCP connection: values a caller puts in a call's
 // context (but its deadline and cancellation do, and the elicitor and progress callbacks do), the Go
-// type of an error a tool returned (it is its text, and for the peer-place refusals connect.Reason),
+// type of an error a tool returned (it is its text, and for the places tools' refusals connect.Reason),
 // and the typed details of a result beyond what the wire's records carry.
 type Offered struct {
 	*connect.Remote
