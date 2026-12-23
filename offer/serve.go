@@ -13,7 +13,6 @@ import (
 	"os"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/ChristopherDavenport/agenttool"
 	"github.com/ChristopherDavenport/agenttool/mcpserver"
@@ -134,13 +133,6 @@ type Server struct {
 	// Close waits for.
 	closing sync.WaitGroup
 }
-
-// sessionTaskTTL is the TTL of the tasks a session is served. A TTL counts
-// from a task's creation, not its end, and a task whose work runs past it
-// is forgotten, its end lost; the default, an hour, is shorter than a
-// session's background work runs. A task ends with its session, which is
-// what ends it, so the TTL must outlast any session: ten years.
-const sessionTaskTTL = 10 * 365 * 24 * time.Hour
 
 // addTasks serves MCP Tasks on a session's server with the options given
 // (mcpserver.AddTasks); a var for the tests, which record them.
@@ -551,7 +543,11 @@ func (s *Server) session() (*sdk.Server, error) {
 	// process is still running after the call's settle, and the task is
 	// read, answered and cancelled over tasks/get, tasks/update and
 	// tasks/cancel. The tasks are this session's, as its processes are.
-	if _, err := addTasks(srv, mcpserver.TasksOptions{TTL: sessionTaskTTL}); err != nil {
+	// What a running task prints can be read too, that of a task a
+	// relayed tool hands back read from the place that runs it. A task is
+	// kept as long as it runs, and then only for its end to be fetched
+	// (mcpserver's default TTL).
+	if _, err := addTasks(srv, mcpserver.TasksOptions{KeepOutput: true}); err != nil {
 		return nil, err
 	}
 	// The facts method and its capability are the server's from the

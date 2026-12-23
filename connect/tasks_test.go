@@ -184,39 +184,102 @@ func TestTheInProcessBackgroundTaskIsLostOnResume(t *testing.T) {
 	}
 }
 
-// Over the wire the background tool's description says its output is not
-// available there; in process it does not.
-func TestTheBackgroundDescriptionSaysOutputIsNotAvailableOverTheWire(t *testing.T) {
+// Over the wire a running task's output can be read, so the background
+// tool is described as it is in process.
+func TestTheBackgroundDescriptionIsTheSameOverTheWire(t *testing.T) {
 	ctx := context.Background()
 	local, _ := newInProcess(t, toolset.Standard())
 	s := newServer(t)
 	served, _ := s.remote(t)
-	const note = "Over this connection a task's output is not available yet"
-	for _, c := range []struct {
-		name string
-		x    Executor
-		want bool
-	}{
-		{name: "in process", x: local, want: false},
-		{name: "served", x: served, want: true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			tools, err := c.x.Tools(ctx)
-			if err != nil {
-				t.Fatal(err)
+	description := func(x Executor) string {
+		t.Helper()
+		tools, err := x.Tools(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tl := range tools {
+			if tl.Name() == "background" {
+				return tl.Definition.Description
 			}
-			for _, tl := range tools {
-				if tl.Name() != "background" {
-					continue
-				}
-				if got := strings.Contains(tl.Definition.Description, note); got != c.want {
-					t.Errorf("the description says the output is not available = %v, want %v:\n%s", got, c.want, tl.Definition.Description)
-				}
-				return
-			}
-			t.Fatal("no background tool")
-		})
+		}
+		t.Fatal("no background tool")
+		return ""
 	}
+	want := description(local)
+	if got := description(served); got != want || !strings.Contains(got, "Look at its output early with "+taskguide.OutputTool) {
+		t.Errorf("served:\n%s\nin process:\n%s", got, want)
+	}
+}
+
+// outputFrom reads task's output from since until there is some, at most 30
+// seconds, and returns it with the offset after it.
+func outputFrom(t *testing.T, task agenttool.Task, since int64) (string, int64) {
+	t.Helper()
+	out, ok := task.(agenttool.TaskOutput)
+	if !ok {
+		t.Fatalf("the task %T keeps no output", task)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		text, next, err := out.Output(context.Background(), since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(text) > 0 {
+			return string(text), next
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no output from %d", since)
+		}
+	}
+}
+
+// readsItsOutputWhileItRuns starts, over r, a command in dir that prints a
+// line, waits for the test, prints another and waits again. The first is
+// read while it runs, then the second alone from the offset after it; once
+// it has ended its result carries what the tool had not shown, and there is
+// no output left to read.
+func readsItsOutputWhileItRuns(t *testing.T, r *Remote, dir string) {
+	t.Helper()
+	task := startBackground(t, r, "while [ ! -e start ]; do sleep 0.05; done; echo one; while [ ! -e go ]; do sleep 0.05; done; echo two; while [ ! -e end ]; do sleep 0.05; done")
+	release := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release("start")
+	first, next := outputFrom(t, task, 0)
+	if first != "one\n" || next != 4 {
+		t.Fatalf("while running: %q, %d", first, next)
+	}
+	release("go")
+	second, next := outputFrom(t, task, next)
+	if second != "two\n" || next != 8 {
+		t.Fatalf("from the offset: %q, %d", second, next)
+	}
+	release("end")
+	st := endOf(t, task)
+	if st.Status != agenttool.TaskCompleted || st.Result == nil {
+		t.Fatalf("end %+v", st)
+	}
+	// The state line names the command; the output follows it. Neither line
+	// was printed when the start call returned, and reading the task's
+	// output is not the model being shown it, so the end carries both.
+	if _, unread, _ := strings.Cut(st.Result.Output.String(), "\n"); unread != "one\ntwo" {
+		t.Errorf("the result carries %q: %q", unread, st.Result.Output.String())
+	}
+	text, after, err := task.(agenttool.TaskOutput).Output(context.Background(), 0)
+	if err != nil || len(text) != 0 || after != 8 {
+		t.Errorf("once ended: %q, %d, %v", text, after, err)
+	}
+}
+
+// The output of a command running behind a served offering is read over MCP
+// while it runs.
+func TestARunningTasksOutputIsReadOverTheWire(t *testing.T) {
+	s := newServer(t)
+	r, _ := s.remote(t)
+	readsItsOutputWhileItRuns(t, r, s.dir)
 }
 
 // Over HTTP no task is made, so the background description says the
@@ -296,9 +359,9 @@ func TestABackgroundCallReturnsAtOnceWhereTheCallerTakesNoTask(t *testing.T) {
 }
 
 // The first result of a background task says what the model may do with
-// it: in process it names task_output, which reads its output; served,
-// where MCP carries no output, it names only task_cancel.
-func TestTheFirstResultOfABackgroundTaskPromisesOutputOnlyWhereItIsKept(t *testing.T) {
+// it, in process and served alike: task_output reads its output, and
+// task_cancel stops it.
+func TestTheFirstResultOfABackgroundTaskNamesTheTaskTools(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		served bool
@@ -326,11 +389,10 @@ func TestTheFirstResultOfABackgroundTaskPromisesOutputOnlyWhereItIsKept(t *testi
 			if !strings.Contains(got, res.Task.ID()) {
 				t.Errorf("the result does not name the task %s:\n%s", res.Task.ID(), got)
 			}
-			if has := strings.Contains(got, taskguide.OutputTool); has == c.served {
-				t.Errorf("the result names %s = %v, want %v:\n%s", taskguide.OutputTool, has, !c.served, got)
-			}
-			if !strings.Contains(got, taskguide.CancelTool) {
-				t.Errorf("the result does not name %s:\n%s", taskguide.CancelTool, got)
+			for _, tool := range []string{taskguide.OutputTool, taskguide.CancelTool} {
+				if !strings.Contains(got, tool) {
+					t.Errorf("the result does not name %s:\n%s", tool, got)
+				}
 			}
 		})
 	}

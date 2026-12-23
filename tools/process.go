@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,9 +105,10 @@ type ExitNotice struct {
 	Call string
 }
 
-// NoticeTail is the most of a process's unread output an ExitNotice
-// carries.
-const NoticeTail = 4096
+// NoticeTail is the most of a process's unread output an ExitNotice, and
+// the result of a task's process, carries. It is what is delivered of the
+// output once the process has ended.
+const NoticeTail = 16 << 10
 
 // ProcessOption configures the background tool.
 type ProcessOption func(*processes)
@@ -128,14 +130,6 @@ func WithExitNotice(fn func(ExitNotice)) ProcessOption {
 // session, and a host tells each agent only its own.
 func WithOwner(fn func(context.Context) string) ProcessOption {
 	return func(p *processes) { p.owner = fn }
-}
-
-// WithoutTaskOutput says the tool's tasks keep no output, as where its
-// tools are served over MCP: MCP has no channel for a task's output
-// (agenttool RFC 0002), so the description says that task_output shows
-// only the task's status there.
-func WithoutTaskOutput() ProcessOption {
-	return func(p *processes) { p.noOutput = true }
 }
 
 // WithoutTasks says the tool's calls make no tasks, as where its tools
@@ -222,14 +216,10 @@ func Process(f *Files, maxFile int64, opts ...ProcessOption) agenttool.Tool {
 		o(p)
 	}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
-	look := "Look at its output early with " + taskguide.OutputTool + ", "
-	if p.noOutput {
-		look = "Over this connection a task's output is not available yet: " + taskguide.OutputTool + " shows only its status, "
-	}
 	desc := "Run a long-lived command in the background in the working directory: a dev server, a watcher, or a long build, test run or release. " +
 		"Use it instead of `cmd &` in bash. A command that ends within a second answers here; one still running becomes a task: " +
 		"its end, with its exit status and the output you have not read, comes to you by itself as a message, so never sleep in bash to poll it. " +
-		"To wait for it, end your turn: its end wakes you. " + look +
+		"To wait for it, end your turn: its end wakes you. Look at its output early with " + taskguide.OutputTool + ", " +
 		"stop it with " + taskguide.CancelTool + ", and list it with " + taskguide.ListTool + ". Processes end with the session."
 	if p.noTasks {
 		// No task is made, and the model is offered no verb that reads or
@@ -277,9 +267,6 @@ type processes struct {
 	notice func(ExitNotice)
 	// owner says whose process a start call's is (WithOwner), or nil.
 	owner func(context.Context) string
-	// noOutput is WithoutTaskOutput: the description says a task's output
-	// is not available, and the started guidance names no output tool.
-	noOutput bool
 	// noTasks is WithoutTasks: the description says no task is made.
 	noTasks bool
 
@@ -362,27 +349,68 @@ func (r *proc) Write(b []byte) (int, error) {
 
 // teeTo copies the output to w from now on, after what is kept so far,
 // so the task's output is the process's whole (as far as kept). An
-// auto-allowed plan's output loses a URL's credentials on the way, a
-// chunk at a time.
+// auto-allowed plan's output loses a URL's credentials on the way.
 func (r *proc) teeTo(w io.Writer) {
 	if w == io.Discard {
 		return
 	}
 	if r.redact {
-		w = redactWriter{w}
+		w = &redactWriter{w: w}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, _ = w.Write(r.out)
+	_, _ = w.Write(r.clean(r.out, r.total > int64(len(r.out))))
 	r.tee = w
 }
 
 // redactWriter is w with a URL's credentials taken out of what is
-// written (redactUserinfo), a chunk at a time.
-type redactWriter struct{ w io.Writer }
+// written (redactUserinfo). A write that ends inside what may be a URL's
+// credentials is held from there until the next says whether it was, so
+// that a URL split between two writes shows none; what is held when the
+// output ends is in the process's result.
+type redactWriter struct {
+	w    io.Writer
+	held []byte
+}
 
-func (rw redactWriter) Write(b []byte) (int, error) {
-	_, err := io.WriteString(rw.w, redactUserinfo(string(b)))
+// openUserinfo is an end of text that may be the start of a URL's
+// credentials (userinfo), and heldMost the most of one that is held.
+var openUserinfo = regexp.MustCompile(`:(/(/[^/@\s]*)?)?$`)
+
+const heldMost = 4 << 10
+
+// openFrom is where in text an unfinished URL's credentials may start, or
+// text's length.
+func openFrom(text []byte) int {
+	if at := openUserinfo.FindIndex(text); at != nil && len(text)-at[0] <= heldMost {
+		return at[0]
+	}
+	return len(text)
+}
+
+// cutUserinfo is the rest of a URL's credentials that a cut fell inside.
+var cutUserinfo = regexp.MustCompile(`^[^/@\s]+@`)
+
+// clean is text of the process's output with the credentials of its URLs
+// taken out where the call was auto-allowed; cut says that output came
+// before text, which may then start inside one.
+func (r *proc) clean(text []byte, cut bool) []byte {
+	if !r.redact {
+		return text
+	}
+	if cut {
+		text = cutUserinfo.ReplaceAll(text, []byte("***@"))
+	}
+	return []byte(redactUserinfo(string(text)))
+}
+
+func (rw *redactWriter) Write(b []byte) (int, error) {
+	text := append(rw.held, b...)
+	rw.held = nil
+	if at := openFrom(text); at < len(text) {
+		rw.held, text = slices.Clone(text[at:]), text[:at]
+	}
+	_, err := io.WriteString(rw.w, redactUserinfo(string(text)))
 	return len(b), err
 }
 
@@ -625,12 +653,7 @@ func (p *processes) startTask(ctx context.Context, r *proc) (agenttool.Result, e
 		}
 		return r.endResult(r.lateResult()), nil
 	}, func(t agenttool.Task) agenttool.Result {
-		started := taskguide.Started
-		if p.noOutput {
-			// Over MCP the task's output is not carried (WithoutTaskOutput).
-			started = taskguide.StartedNoOutput
-		}
-		return agenttool.Text(r.report(true) + "\n" + started(fmt.Sprintf("Background process [%d]", r.id), t.ID()))
+		return agenttool.Text(r.report(true) + "\n" + taskguide.Started(fmt.Sprintf("Background process [%d]", r.id), t.ID()))
 	})
 	return res, err
 }
@@ -686,21 +709,22 @@ func (r *proc) lastOutputLine() string {
 	end := len(r.out)
 	for end > 0 {
 		start := bytes.LastIndexByte(r.out[:end], '\n') + 1
-		if line := bytes.TrimSpace(r.out[start:end]); len(line) > 0 {
-			return taskLine(string(line), r.redact)
+		line := r.out[start:end]
+		if r.redact && !r.finished && end == len(r.out) {
+			line = line[:openFrom(line)]
+		}
+		line = r.clean(line, start == 0 && r.total > int64(len(r.out)))
+		if line = bytes.TrimSpace(line); len(line) > 0 {
+			return taskLine(string(line))
 		}
 		end = start - 1
 	}
 	return ""
 }
 
-// taskLine is a line as a task's message shows it: credentials removed
-// where the call's plan says so (as output is), control characters as
+// taskLine is a line as a task's message shows it: control characters as
 // spaces, and cut to taskLineMax bytes at a character boundary.
-func taskLine(line string, redact bool) string {
-	if redact {
-		line = redactUserinfo(line)
-	}
+func taskLine(line string) string {
 	line = strings.TrimSpace(strings.Map(func(c rune) rune {
 		if unicode.IsControl(c) {
 			return ' '
@@ -887,16 +911,21 @@ func (r *proc) report(advance bool) string {
 		fresh = int64(len(r.out))
 	}
 	text := r.out[int64(len(r.out))-fresh:]
+	upTo := r.total
+	if r.redact && !r.finished {
+		// The next report has the rest of a URL that is not all here yet.
+		at := openFrom(text)
+		upTo -= int64(len(text) - at)
+		text = text[:at]
+	}
+	text = r.clean(text, r.total > fresh)
 	cut := 0
 	if len(text) > processShow {
 		cut = len(text) - processShow
 		text = text[cut:]
 	}
 	if advance {
-		r.read = r.total
-	}
-	if r.redact {
-		text = []byte(redactUserinfo(string(text)))
+		r.read = upTo
 	}
 	var b strings.Builder
 	b.WriteString(head)
@@ -966,6 +995,8 @@ func (r *proc) exitNotice() ExitNotice {
 	fresh := min(r.total-r.read, int64(len(r.out)))
 	text := r.out[int64(len(r.out))-fresh:]
 	cut := r.total - r.read - int64(len(text))
+	// Before the cut, which may fall inside a URL's credentials.
+	text = r.clean(text, r.total > fresh)
 	if len(text) > NoticeTail {
 		cut += int64(len(text) - NoticeTail)
 		text = text[len(text)-NoticeTail:]
@@ -974,12 +1005,8 @@ func (r *proc) exitNotice() ExitNotice {
 		text = text[1:]
 	}
 	r.read = r.total
-	tail := string(text)
-	if r.redact {
-		tail = redactUserinfo(tail)
-	}
 	return ExitNotice{ID: r.id, Command: r.command, Status: r.status, Err: r.waitErr,
-		Duration: r.ended.Sub(r.started), Tail: tail, Cut: cut, Call: r.call}
+		Duration: r.ended.Sub(r.started), Tail: string(text), Cut: cut, Call: r.call}
 }
 
 // resume is the background tool's TaskResumer (agenttool RFC 0002,

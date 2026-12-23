@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,16 +17,30 @@ import (
 // the immediate result says so, its output reaches the task's writer,
 // and its end is the task's result.
 func TestAStartUnderTasksBecomesATask(t *testing.T) {
-	pt := Process(newWS(t, t.TempDir()), 0)
+	dir := t.TempDir()
+	pt := Process(newWS(t, dir), 0)
 	tasks := &agenttool.LocalTasks{KeepOutput: 4096}
 	ctx := agenttool.ContextWithTasks(context.Background(), tasks)
-	args := `{"action":"start","command":"echo first; sleep 2; echo last"}`
+	args := `{"action":"start","command":"echo first; while [ ! -e go ]; do sleep 0.05; done; echo last"}`
 	res, err := pt.Execute(ctx, agenttool.Call{ID: "c1", Args: json.RawMessage(args)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Task == nil || !strings.Contains(res.Output.Text, "running as task "+res.Task.ID()) || !strings.Contains(res.Output.Text, "do not poll") {
 		t.Fatalf("immediate result %q, task %v", res.Output.Text, res.Task)
+	}
+	// What it printed is read while it runs: the task's work copies the
+	// process's output to it, what came before the task among it.
+	output := res.Task.(agenttool.TaskOutput)
+	var running []byte
+	for deadline := time.Now().Add(10 * time.Second); string(running) != "first\n"; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("task output while running %q", running)
+		}
+		running, _, _ = output.Output(context.Background(), 0)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	select {
 	case <-res.Task.Done():
@@ -35,9 +51,38 @@ func TestAStartUnderTasksBecomesATask(t *testing.T) {
 	if st.Status != agenttool.TaskCompleted || st.Result == nil || !strings.Contains(st.Result.Output.Text, "exited 0") || !strings.Contains(st.Result.Output.Text, "last") {
 		t.Fatalf("end %+v result %+v", st, st.Result)
 	}
-	out, _, _ := res.Task.(agenttool.TaskOutput).Output(context.Background(), 0)
-	if !strings.Contains(string(out), "first") || !strings.Contains(string(out), "last") {
-		t.Fatalf("task output %q", out)
+	// The output is let go with the end: what is delivered is the result.
+	if out, next, err := output.Output(context.Background(), 0); err != nil || len(out) != 0 || next != int64(len("first\nlast\n")) {
+		t.Fatalf("task output once ended %q, %d, %v", out, next, err)
+	}
+}
+
+// The result of a task's process carries the last 16 KiB of the output the
+// model has not read, and says how much was left out.
+func TestATasksResultCarriesTheLast16KiBUnread(t *testing.T) {
+	dir := t.TempDir()
+	pt := Process(newWS(t, dir), 0)
+	ctx := agenttool.ContextWithTasks(context.Background(), &agenttool.LocalTasks{})
+	args := `{"action":"start","command":"while [ ! -e start ]; do sleep 0.05; done; head -c 40000 /dev/zero | tr '\\0' x"}`
+	res, err := pt.Execute(ctx, agenttool.Call{ID: "c1", Args: json.RawMessage(args)})
+	if err != nil || res.Task == nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "start"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-res.Task.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the task did not end")
+	}
+	st, _ := res.Task.State(context.Background())
+	if st.Result == nil {
+		t.Fatalf("state %+v", st)
+	}
+	_, tail, ok := strings.Cut(st.Result.Output.Text, "\n[23616 bytes of unread output left out; the last 16384 follow]\n")
+	if !ok || tail != strings.Repeat("x", 16384) {
+		t.Fatalf("result of %d bytes: %.300q", len(st.Result.Output.Text), st.Result.Output.Text)
 	}
 }
 

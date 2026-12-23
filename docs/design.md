@@ -28,9 +28,8 @@ the stage 1 plan above.
 - The standard set's builder is `toolset.Standard`, so `tools` stays
   free of `toolset`, with
   `StandardID = "workspace-mcp/standard"` and `StandardVersion = "1"`.
-  It builds `tools.BuiltinsWith` with the options dax's coding extension
-  passes today (`ext/coding/coding.go:68-89`: `WithoutTaskOutput` when
-  `Served`, `WithoutTasks` when `NoTasks`), and its read-only list is
+  It builds `tools.BuiltinsWith` with `WithoutTasks` when `NoTasks`, and
+  the harness's `Env.Process` options, and its read-only list is
   `read, glob, grep, ls, bash` (`tools.ReadOnly`).
 - `handshake`: the capability, standard library and
   `agentworkspace/mcpworkspace/wire` only, so a relay can name it.
