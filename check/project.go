@@ -180,7 +180,7 @@ func bodyText(body string, max int) (string, bool) {
 // LayerEcosystemEnv sets, on each command of plan that runs in or under the directory of a
 // derived (shipped) check, the environment that check's plan sets, over the command's own
 // for the same key: a project's env cannot undo what the ecosystem fixes (the Go checks
-// pin GOTOOLCHAIN, GOFLAGS and GOENV). The deepest matching project is used. Keys the
+// set GOTOOLCHAIN, GOFLAGS and GOENV). The deepest matching project is used. Keys the
 // ecosystem does not set stay as the file wrote them.
 func LayerEcosystemEnv(plan *workspace.Plan, derived []Derived) {
 	shipped := func(d Derived) map[string]string {

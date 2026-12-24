@@ -5,6 +5,11 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Changed: a Go check derived for a project, and a `workspace.md` check in one, runs on the Go version the project asks for (`GOTOOLCHAIN=auto`, not `local`). A `go.mod` that needs a newer Go than the installed one failed before anything compiled; go now takes that toolchain from the module cache, or downloads it where `GOPROXY` allows. A box still runs only its image's go, since it sets `GOSUMDB=off`.
+- Dependencies: requires agentecosystem and its `workspacemd` module v0.0.5 (from v0.0.4).
+
 ## v0.0.23 - 2026-12-23
 
 - Changed (breaking): no place belongs to another session or place. A session has one place and gets it by `make` (as before), `derive {from}` (a snapshot of a place a session of the server holds, at any depth) or `reopen {place}` (a derived place nobody holds). A derived place goes on however its source ends; its source returns and abandons without regard to it. A derived or reopened place rests when its session ends, and its `return` holds its work until it is brought or landed, which its statement and the return's notes say.

@@ -274,6 +274,10 @@ against a test process that deliberately forges the test tool's event stream, no
 `skipped_unexpectedly` too, which is a visible false finding by design. A test that skips *itself* in the person's own body
 is accepted. A pass is "definitive" only in the narrow sense the result says, never a proof of correctness.
 
+A Go check runs on the Go version the project asks for: the installed go, or the newer one its `go.mod` (or `go.work`)
+names, taken from the module cache or downloaded where `GOPROXY` allows. A box sets `GOSUMDB=off`, with which go refuses
+a toolchain it would switch to, so there only the image's own go runs.
+
 A derived Go check holds a run to the tests the person's test files declare at the start (read from the tree as
 pinned by agentecosystem, not from anything the run wrote): the pass needs the exit to be 0, the reader to report no
 failure, and every one of those tests to have been reported as run. A test that did not run fails the check (`why`: "N
