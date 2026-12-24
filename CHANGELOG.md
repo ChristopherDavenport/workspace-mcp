@@ -5,6 +5,12 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: the derived check of a Node project runs in a box. The ecosystem's setup (`npm ci` or `pnpm install`, offline) goes before its build step; in place it is dropped and never run, since `npm ci` removes `node_modules`. A setup command that fails is said as that, with the end of its output, and no test is said to be missing. Each of the ecosystem's reasons that a pass is not definitive is said in the result. A report's test files are named from the served location (`check.Options.Root`).
+- Changed: what a result says of missing tests and of changed manifests is in the words of the check's ecosystem.
+- Fixed: a project that was found and gets no check is named with the reason, in a box and in `serve`, rather than said not to be found.
+
 ## v0.0.24 - 2026-12-24
 
 - Changed: a Go check derived for a project, and a `workspace.md` check in one, runs on the Go version the project asks for (`GOTOOLCHAIN=auto`, not `local`). A `go.mod` that needs a newer Go than the installed one failed before anything compiled; go now takes that toolchain from the module cache, or downloads it where `GOPROXY` allows. A box still runs only its image's go, since it sets `GOSUMDB=off`.

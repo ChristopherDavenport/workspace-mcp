@@ -36,9 +36,21 @@ func DiscoverEcosystem(ctx context.Context, fsys fs.FS, o EcosystemOptions) ([]D
 	return checks.Discover(ctx, fsys, checks.Options{Enabled: o.Enabled, Kinds: o.Kinds})
 }
 
+// SkippedNotes say which projects were found and get no check, and why. A directory is the
+// tree's text: each note is one cleaned line.
+func SkippedNotes(rep checks.Report) []string {
+	var out []string
+	for _, s := range rep.Skipped {
+		out = append(out, "ecosystem checks: no check for "+ClipNote(one(s)))
+	}
+	return out
+}
+
 // FromDerived is the Check a derived one makes. In a made place (inPlace false) the
-// plan is the ecosystem's, the tests restored from the pin; in place the restore, the
-// remove and the baseline are dropped, since nothing there can honour them, and the
+// plan is the ecosystem's, the tests restored from the pin, and the ecosystem's setup
+// (a Node project's install) goes before its build step; in place the setup is dropped
+// and never run, since it may delete what the person has there (npm ci removes
+// node_modules), and the restore, the remove and the baseline are dropped, since nothing there can honour them, and the
 // words say the check runs the tests as they are now and a pass is not definitive.
 // refuse_writes stays off in both: restoring protects the tests, and a user who wants the
 // write guard names the same check in config with refuse_writes.
@@ -52,10 +64,14 @@ func FromDerived(d Derived, inPlace bool) Check {
 	// the directory quoted.
 	origin := fmt.Sprintf("from the %s project in %q", one(d.Ecosystem), one(dir))
 	var notes []string
+	var setup int
 	if inPlace {
 		plan.Restore, plan.Remove, plan.Baseline = nil, nil, nil
 		origin += "; runs your tests as they are now; nothing is restored, so a pass is not definitive"
 	} else {
+		if setup = len(d.Default.Setup); setup > 0 {
+			plan.Build = append(slices.Clone(d.Default.Setup), plan.Build...)
+		}
 		for _, n := range d.Notes {
 			notes = append(notes, one(n))
 		}
@@ -71,6 +87,7 @@ func FromDerived(d Derived, inPlace bool) Check {
 	return Check{
 		Plan: plan, Description: desc, Reader: d.Default.Reader,
 		Ecosystem: one(d.Ecosystem), Origin: origin,
+		Setup: setup, Unproven: cleanAll(d.Default.Unproven),
 		Expect: d.Default.Expect, ExpectNotes: cleanAll(d.Default.ExpectNotes), Manifests: d.Default.Manifests, Notes: notes, InPlace: inPlace,
 	}
 }

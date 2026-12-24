@@ -121,7 +121,7 @@ func TestProjectTextIsCleanedAndFailuresAreCapped(t *testing.T) {
 	}
 	f := filepath.Join(dir, "o")
 	os.WriteFile(f, []byte(b.String()), 0o644)
-	tests, _, _ := readTests(Check{Reader: "go-test-json"}, workspace.RunResult{Dir: dir, Run: workspace.StepResult{Commands: []workspace.CommandResult{{Ran: true, Output: f}}}})
+	tests, _, _ := readTests(Check{Reader: "go-test-json"}, workspace.RunResult{Dir: dir, Run: workspace.StepResult{Commands: []workspace.CommandResult{{Ran: true, Output: f}}}}, "")
 	if tests == nil || len(tests.Failures) != maxFailuresShown || tests.MoreFailures != 10 || tests.Failed != 30 {
 		t.Fatalf("%+v", tests)
 	}

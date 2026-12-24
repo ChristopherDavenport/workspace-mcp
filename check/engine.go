@@ -96,6 +96,10 @@ type Options struct {
 	// lacks is refused when run, and the place statement says so. nil knows none, so no
 	// check is held to a list.
 	Services func() ([]string, bool)
+	// Root is the real path of the served location as the run's commands see it, so that a
+	// reader can name a test file of its report relative to it. nil or "" leaves the paths
+	// of a report as they are.
+	Root func() string
 }
 
 // Engine is the checks of one session: its state, and the tools over it.
@@ -390,7 +394,19 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	}
 	r.state, r.why = judge(ck.Plan, res)
 	var judged judgement
-	r.tests, r.readNotes, judged = readTests(ck, res)
+	installed := !setupFailed(ck, res)
+	if installed {
+		root := ""
+		if e.o.Root != nil {
+			root = e.o.Root()
+		}
+		r.tests, r.readNotes, judged = readTests(ck, res, root)
+	} else {
+		// What the run step printed is of a place without the dependencies: it says nothing
+		// of the tests, and none of them is said to be missing.
+		r.why = "the dependencies could not be installed (" + r.why + "), so the tests are not judged; the end of the install's output is in notes"
+		r.readNotes = installNotes(ck, res)
+	}
 	if res.NoPin && ck.Ecosystem != "" {
 		r.readNotes = append(r.readNotes, "the tests were NOT restored: this place has no pin of the person's tree, so the run is over the tree as it is and is not definitive")
 	}
@@ -398,6 +414,8 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	r.ecosystem = ck.Ecosystem
 	r.manifests = changedManifests(ck.Manifests, res.Changed)
 	r.readNotes = append(r.readNotes, removedNotes(ck.Plan, res.Removed)...)
+	// Whether the commands failed, before the run is held to the list of tests.
+	exited := r.state == StateFailed
 	e.applyExpect(r, ck, judged)
 	if r.tests != nil {
 		switch {
@@ -405,7 +423,7 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 			// A reader that reports failed tests fails the check, whatever the exit status.
 			r.state = StateFailed
 			r.why = fmt.Sprintf("the commands exited 0 but the output reports %d failed tests", r.tests.Failed)
-		case r.state == StateFailed && r.tests.Failed == 0 && r.tests.Passed > 0:
+		case exited && r.tests.Failed == 0 && r.tests.Passed > 0:
 			r.readNotes = append(r.readNotes, "the output reports no failed test but the run failed; the exit's verdict stands: failed")
 		}
 	}
@@ -588,6 +606,12 @@ type Check struct {
 	// InPlace says a derived check runs in place, so that its run claims check:derived.
 	InPlace bool     `json:"-"`
 	Notes   []string `json:"-"`
+	// Setup is how many of the plan's first build commands are the ecosystem's setup,
+	// which installs the dependencies: one that fails is said to be that, and nothing the
+	// run step printed is read. Unproven are the ecosystem's reasons why a pass is not
+	// definitive, whatever ran; each is said in the result.
+	Setup    int      `json:"-"`
+	Unproven []string `json:"-"`
 	// Project is the path of the workspace.md the check comes from ("" for a check that
 	// does not come from one), and ProjectHash that file's SHA-256. NotDefinitive, when set,
 	// is why a run of this check is never definitive, whatever the source says.

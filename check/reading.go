@@ -1,7 +1,9 @@
 package check
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"path"
 	"path/filepath"
 	"slices"
@@ -19,6 +21,7 @@ import (
 const (
 	maxFailuresShown = 20
 	maxFailureOutput = 1 << 10
+	maxUnprovenShown = 10
 )
 
 // Tests is what a check's reader made of the output of its run step, which project
@@ -92,10 +95,50 @@ type judgement struct {
 // maxRan is how many top-level test results the reader keeps for the judgement.
 const maxRan = 20000
 
+// setupFailed says whether one of the check's setup commands did not end well.
+func setupFailed(ck Check, res workspace.RunResult) bool {
+	for i := range min(ck.Setup, len(ck.Plan.Build)) {
+		if i >= len(res.Build.Commands) {
+			return true
+		}
+		if c := res.Build.Commands[i]; !c.Ran || c.TimedOut || c.Overflow || c.Exit != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// installNotes show the end of what the setup command that failed printed, in a block:
+// the package manager writes it, and it names the project's packages.
+func installNotes(ck Check, res workspace.RunResult) []string {
+	for i := range min(ck.Setup, len(res.Build.Commands)) {
+		c := res.Build.Commands[i]
+		if c.Ran && !c.TimedOut && !c.Overflow && c.Exit == 0 {
+			continue
+		}
+		if c.Output == "" {
+			break
+		}
+		f, size, err := openKept(res.Dir, c.Output)
+		if err != nil {
+			break
+		}
+		defer f.Close()
+		buf := make([]byte, min(size, maxFailureOutput))
+		n, err := f.ReadAt(buf, size-int64(len(buf)))
+		if err != nil && !errors.Is(err, io.EOF) || n == 0 {
+			break
+		}
+		return []string{"the end of what the install printed:\n" + clean.Block(strings.ToValidUTF8(string(buf[:n]), "\uFFFD"))}
+	}
+	return nil
+}
+
 // readTests reads the run step's kept output files through the check's reader, here,
 // outside the place. A reader that fails is a note, never an error of the check. A check
-// with a list of expected tests is held to it.
-func readTests(ck Check, res workspace.RunResult) (*Tests, []string, judgement) {
+// with a list of expected tests is held to it. root is the served location as the commands
+// saw it, or "".
+func readTests(ck Check, res workspace.RunResult, root string) (*Tests, []string, judgement) {
 	var j judgement
 	name := ck.Reader
 	if name == "" || name == "exit" {
@@ -114,7 +157,7 @@ func readTests(ck Check, res workspace.RunResult) (*Tests, []string, judgement) 
 			notes = append(notes, "the output of a command could not be read for its tests")
 			continue
 		}
-		s, err := reader.Read(name, f, reader.Options{MaxFailures: maxFailuresShown * 2, MaxFailureBytes: maxFailureOutput, MaxRan: maxRan})
+		s, err := reader.Read(name, f, reader.Options{MaxFailures: maxFailuresShown * 2, MaxFailureBytes: maxFailureOutput, MaxRan: maxRan, Root: root})
 		f.Close()
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("the %s reader could not read a command's output; its tests are not reported", name))
@@ -151,10 +194,27 @@ func readTests(ck Check, res workspace.RunResult) (*Tests, []string, judgement) 
 		j.unproven = len(sum.Ran) >= maxRan
 		if !j.unproven {
 			missing, _, skipped := checks.Judge(ck.Expect, sum)
-			j.missing, j.skipped = missing, skipped
+			j.missing, j.skipped = withoutRedundant(missing, ck.Expect), skipped
 		}
 	}
 	return t, notes, j
+}
+
+// withoutRedundant is missing without the entry of a package (for Node, a test file) that is
+// listed as reporting no test where its own tests are listed too, so that a count of the
+// list is a count of tests.
+func withoutRedundant(missing []string, expect []checks.Expected) []string {
+	listed := map[string]bool{}
+	for _, m := range missing {
+		listed[m] = true
+	}
+	drop := map[string]bool{}
+	for _, e := range expect {
+		if slices.ContainsFunc(e.Tests, func(t string) bool { return listed[e.Package+"."+t] }) {
+			drop[e.Package] = true
+		}
+	}
+	return slices.DeleteFunc(missing, func(m string) bool { return drop[m] })
 }
 
 // applyExpect holds the run to the person's tests: a pass needs each of them reported, and
@@ -185,7 +245,7 @@ func (e *Engine) applyExpect(r *checkRun, ck Check, j judgement) {
 		var why []string
 		if len(j.missing) > 0 {
 			why = append(why, fmt.Sprintf("%d of the tests you started with did not run", len(j.missing)))
-			r.readNotes = append(r.readNotes, "tests of the person's that did not run are listed in tests.missing; the usual causes are a TestMain that does not run them, a test binary that exits early, or a build that left the package out")
+			r.readNotes = append(r.readNotes, "tests of the person's that did not run are listed in tests.missing; the usual causes are "+missingCauses(ck.Ecosystem))
 		}
 		if len(j.skipped) > 0 {
 			why = append(why, fmt.Sprintf("%d of the tests you started with were skipped, which they do not do of themselves", len(j.skipped)))
@@ -200,6 +260,24 @@ func (e *Engine) applyExpect(r *checkRun, ck Check, j judgement) {
 	if ck.InPlace && len(ck.Expect) > 0 {
 		notDef("the list of tests the run is held to was read from the served directory when the server started, which the session can write later")
 	}
+	for i, u := range ck.Unproven {
+		if i == maxUnprovenShown {
+			notDef(fmt.Sprintf("%d more reasons of the ecosystem's are not shown", len(ck.Unproven)-i))
+			break
+		}
+		notDef(ClipNote(u))
+	}
+}
+
+// missingCauses are why, in the ecosystem's own words, a test is usually not reported.
+func missingCauses(ecosystem string) string {
+	switch ecosystem {
+	case "go", "":
+		return "a TestMain that does not run them, a test binary that exits early, or a build that left the package out"
+	case "typescript":
+		return "a test or a module that ends the process early, a test file that did not load, or a runner setting or filter that left it out"
+	}
+	return "a test process that exits early, or a build or a setting that left them out"
 }
 
 // capNames is the first 20 of names, cleaned, and how many more there are.
@@ -315,11 +393,19 @@ func manifestNotes(paths []string) []string {
 	var out []string
 	for _, p := range paths {
 		what := "its dependency lines"
-		switch path.Base(p) {
+		switch base := path.Base(p); base {
 		case "go.mod":
 			what = "its replace or require lines"
-		case "go.sum":
+		case "go.sum", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml":
 			what = "the dependencies it lists"
+		case "package.json":
+			what = "its dependencies, scripts or test settings"
+		case "pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs":
+			what = "how it has the dependencies installed"
+		default:
+			if strings.HasPrefix(base, "tsconfig") || strings.HasPrefix(base, "vite") || strings.HasPrefix(base, "jest.") {
+				what = "its settings"
+			}
 		}
 		out = append(out, fmt.Sprintf("%s changed since the start: a pass may rest on %s", strconv.Quote(one(p)), what))
 	}

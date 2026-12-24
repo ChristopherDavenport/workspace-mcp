@@ -89,7 +89,8 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 			}
 		}
 	}
-	if len(ds) == 0 {
+	notes = append(notes, check.SkippedNotes(rep)...)
+	if len(ds) == 0 && len(rep.Skipped) == 0 {
 		notes = append(notes, fmt.Sprintf("ecosystem checks: no project of the enabled ecosystems (%s) was found", strings.Join(eco.Enabled, ", ")))
 	}
 	if found {

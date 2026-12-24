@@ -450,7 +450,12 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 	if err != nil {
 		return nil, fmt.Errorf("checks: %w", err)
 	}
+	real := root
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		real = r
+	}
 	e, err := New(Options{
+		Root:      func() string { return real },
 		Checks:    checks,
 		Late:      len(checks) == 0, // every derived check was left out: the notes say why
 		Source:    src,

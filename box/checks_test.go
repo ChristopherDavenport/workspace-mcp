@@ -1307,3 +1307,23 @@ func TestTheCheckToolsClaimSomethingBeforeAPlaceIsMade(t *testing.T) {
 		t.Errorf("check_status after make claims %+v, %v", f.Calls, err)
 	}
 }
+
+// The location a reader names a report's files from is the place's root less its work
+// directory, which is where a run's tree is mounted.
+func TestLocationRootIsTheLocationAsARunMountsIt(t *testing.T) {
+	for _, tc := range []struct {
+		made          bool
+		root, workdir string
+		want          string
+	}{
+		{false, "/work/repo", "", ""},
+		{true, "/work/repo", "", "/work/repo"},
+		{true, "/work/repo", ".", "/work/repo"},
+		{true, "/work/repo/svc/api", "svc/api", "/work/repo"},
+	} {
+		s := &session{made: tc.made, m: workspace.Made{Workdir: tc.workdir, Descriptor: workspace.Descriptor{Root: tc.root}}}
+		if got := s.locationRoot(); got != tc.want {
+			t.Errorf("root %q, workdir %q: %q, want %q", tc.root, tc.workdir, got, tc.want)
+		}
+	}
+}

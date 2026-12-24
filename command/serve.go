@@ -582,13 +582,16 @@ func assemble(ctx context.Context, o Options, so serveOptions) (*assembled, erro
 		switch {
 		case derr != nil:
 			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: "ecosystem checks: not derived: the directory could not be searched for projects"}})
-		case len(ds) == 0:
+		case len(ds) == 0 && len(rep.Skipped) == 0:
 			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: "ecosystem checks: no project of the enabled ecosystems (" + strings.Join(so.ecosystem, ", ") + ") was found"}})
 		default:
 			derived = ds
 			if rep.DirsCut || rep.EntriesCut || rep.ChecksCut {
 				made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: "ecosystem checks: the search for projects stopped short, so a project may be missing"}})
 			}
+		}
+		for _, n := range check.SkippedNotes(rep) {
+			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: n}})
 		}
 	}
 	if so.projectFile {
