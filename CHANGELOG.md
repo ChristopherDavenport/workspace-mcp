@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.24 - 2026-12-24
 
 - Changed: a Go check derived for a project, and a `workspace.md` check in one, runs on the Go version the project asks for (`GOTOOLCHAIN=auto`, not `local`). A `go.mod` that needs a newer Go than the installed one failed before anything compiled; go now takes that toolchain from the module cache, or downloads it where `GOPROXY` allows. A box still runs only its image's go, since it sets `GOSUMDB=off`.
 - Dependencies: requires agentecosystem and its `workspacemd` module v0.0.5 (from v0.0.4).
