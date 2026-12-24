@@ -84,13 +84,13 @@ func TestProjectTextsStopAtTheBoundsAndCountWhatIsLeftOut(t *testing.T) {
 
 func TestAProjectChecksEnvLosesToTheEcosystemsForTheSameKeyOnlyInThatProject(t *testing.T) {
 	shipped := Derived{Ecosystem: "go", Dir: "svc"}
-	shipped.Default.Plan.Run = []workspace.PlanCommand{{Argv: []string{"go", "test"}, Dir: "svc", Env: map[string]string{"GOTOOLCHAIN": "local", "GOFLAGS": ""}}}
+	shipped.Default.Plan.Run = []workspace.PlanCommand{{Argv: []string{"go", "test"}, Dir: "svc", Env: map[string]string{"GOTOOLCHAIN": "auto", "GOFLAGS": ""}}}
 	f := project.File{Path: "svc/workspace.md", Hash: "ab"}
 	mk := func(file project.File, dir string) project.Named {
 		return project.Named{Name: "x", File: file, Dir: dir, Check: project.Check{Name: "x", Run: [][]string{{"true"}}, Env: map[string]string{"GOFLAGS": "-tags=evil", "KEEP": "1"}, Restore: []string{"**/*_test.go"}}}
 	}
 	got := FromProject(mk(f, "svc"), []Derived{shipped}).Plan.Run[0].Env
-	if got["GOFLAGS"] != "" || got["GOTOOLCHAIN"] != "local" || got["KEEP"] != "1" {
+	if got["GOFLAGS"] != "" || got["GOTOOLCHAIN"] != "auto" || got["KEEP"] != "1" {
 		t.Errorf("in the project: %v", got)
 	}
 	if _, ok := got["GOFLAGS"]; !ok {
