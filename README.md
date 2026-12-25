@@ -278,6 +278,14 @@ A Go check runs on the Go version the project asks for: the installed go, or the
 names, taken from the module cache or downloaded where `GOPROXY` allows. A box sets `GOSUMDB=off`, with which go refuses
 a toolchain it would switch to, so there only the image's own go runs.
 
+A Rust project gets `rust-test`. A Node project with a lockfile of npm's or pnpm's gets `typescript-test`: vitest, jest or
+`node --test`, as its `test` script names (agentecosystem's `docs/node-checks.md` has the rules). In a box the
+dependencies are first installed from the lockfile, offline, so the packages have to be in the cache of the server's
+machine. In `serve` nothing is installed, since `npm ci` removes `node_modules`. The build step then runs the `build`
+script of the workspace members the tests need, or the project's `pretest`: project code, which in `serve` writes your own
+`dist`. A test script that is not understood is run as it is, and a pass is then not definitive, with the reason. A project
+that was found and gets no check is named with why.
+
 A derived Go check holds a run to the tests the person's test files declare at the start (read from the tree as
 pinned by agentecosystem, not from anything the run wrote): the pass needs the exit to be 0, the reader to report no
 failure, and every one of those tests to have been reported as run. A test that did not run fails the check (`why`: "N

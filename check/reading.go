@@ -220,8 +220,9 @@ func uninstalledReason(printed string) string {
 }
 
 // buildFailure is what a result says first when the tree did not build, or "": a build
-// command of the plan's own that failed, whose end of output goes in a note, or, for Rust,
-// whose check builds as it tests, cargo saying a package did not compile and no test run.
+// command of the plan's own that failed, whose end of output goes in a note, or, for Go and
+// Rust, whose checks build as they test, the tool saying a package did not compile. Cargo
+// then runs no test; go runs those of the other packages.
 func buildFailure(r *checkRun, ck Check, res workspace.RunResult) string {
 	if i := firstFailed(res.Build, ck.Setup, len(ck.Plan.Build)); i >= 0 && res.Build.Ran {
 		said := "the build failed (" + r.why + ")"
@@ -233,16 +234,29 @@ func buildFailure(r *checkRun, ck Check, res workspace.RunResult) string {
 		}
 		return said
 	}
-	if ck.Ecosystem == "rust" && r.state == StateFailed && r.tests != nil && r.tests.Passed == 0 && r.tests.Skipped == 0 && notCompiled(res) {
+	if r.state != StateFailed || r.tests == nil {
+		return ""
+	}
+	ran := r.tests.Passed > 0 || r.tests.Skipped > 0
+	if ck.Ecosystem == "rust" && !ran && printed(res, cargoNotCompiled) || ck.Ecosystem == "go" && printed(res, goNotCompiled) {
 		return "the build failed (" + r.why + "): a package did not compile; the compiler's errors are in tests.failures"
 	}
 	return ""
 }
 
-// notCompiled says whether a run command that failed printed cargo's line that a package
-// did not compile.
-func notCompiled(res workspace.RunResult) bool {
-	const said = "error: could not compile `"
+// cargoNotCompiled says whether a line is cargo's that a package did not compile.
+func cargoNotCompiled(line []byte) bool {
+	return bytes.HasPrefix(line, []byte("error: could not compile `"))
+}
+
+// goNotCompiled says whether a line is the event of go test -json that a package did not
+// compile. What a test prints is within an event of its own, and does not start a line so.
+func goNotCompiled(line []byte) bool {
+	return bytes.HasPrefix(line, []byte(`{"ImportPath":`)) && bytes.HasSuffix(bytes.TrimSpace(line), []byte(`"Action":"build-fail"}`))
+}
+
+// printed says whether a run command that failed printed a line that said holds of.
+func printed(res workspace.RunResult, said func(line []byte) bool) bool {
 	for _, c := range res.Run.Commands {
 		if !c.Ran || c.Exit == 0 || c.Output == "" {
 			continue
@@ -255,7 +269,7 @@ func notCompiled(res workspace.RunResult) bool {
 		start, found := true, false
 		for !found {
 			line, err := lines.ReadSlice('\n')
-			found = start && bytes.HasPrefix(line, []byte(said))
+			found = start && said(line)
 			// A line too long for the buffer comes in pieces, and only the first starts it.
 			start = !errors.Is(err, bufio.ErrBufferFull)
 			if err != nil && start {
@@ -357,8 +371,8 @@ func withoutRedundant(missing []string, expect []checks.Expected) []string {
 // applyExpect holds the run to the person's tests: a pass needs each of them reported, and
 // one that did not run fails the check. A list that could not be held to, or none where
 // there should be one, leaves the verdict as the exit and the reader gave it and the pass not
-// definitive, with the reason.
-func (e *Engine) applyExpect(r *checkRun, ck Check, j judgement) {
+// definitive, with the reason. built says that the build is known to have failed.
+func (e *Engine) applyExpect(r *checkRun, ck Check, j judgement, built bool) {
 	notDef := r.doubt
 	switch {
 	case len(ck.Expect) == 0 && len(ck.ExpectNotes) > 0 && ck.Ecosystem != "":
@@ -376,7 +390,11 @@ func (e *Engine) applyExpect(r *checkRun, ck Check, j judgement) {
 		var why []string
 		if len(j.missing) > 0 {
 			why = append(why, fmt.Sprintf("%d of the tests you started with did not run", len(j.missing)))
-			r.readNotes = append(r.readNotes, "tests of the person's that did not run are listed in tests.missing; the usual causes are "+missingCauses(ck.Ecosystem))
+			causes := "; the usual causes are " + missingCauses(ck.Ecosystem)
+			if built {
+				causes = ", which the failed build explains"
+			}
+			r.readNotes = append(r.readNotes, "tests of the person's that did not run are listed in tests.missing"+causes)
 		}
 		if len(j.skipped) > 0 {
 			why = append(why, fmt.Sprintf("%d of the tests you started with were skipped, which they do not do of themselves", len(j.skipped)))
@@ -398,6 +416,23 @@ func (e *Engine) applyExpect(r *checkRun, ck Check, j judgement) {
 		}
 		notDef(ClipNote(u))
 	}
+}
+
+// firstFailure names the first failure of a run, or is "".
+func (t *Tests) firstFailure(ecosystem string) string {
+	if len(t.Failures) == 0 {
+		return ""
+	}
+	f := t.Failures[0]
+	switch {
+	case f.Test == "" && f.Package == "":
+		return "; the first is of no test, and is in tests.failures"
+	case f.Test == "":
+		return fmt.Sprintf("; the first is of %s and of no one test", strconv.Quote(f.Package))
+	case f.Package == "":
+		return "; the first is " + strconv.Quote(f.Test)
+	}
+	return "; the first is " + strconv.Quote(f.Package+testSeparator(ecosystem)+f.Test)
 }
 
 // missingCauses are why, in the ecosystem's own words, a test is usually not reported.
@@ -531,6 +566,10 @@ func manifestNotes(paths []string) []string {
 			what = "the dependencies it lists"
 		case "package.json":
 			what = "its dependencies, scripts or test settings"
+		case "Cargo.toml":
+			what = "its dependencies, which files it says are tests, or a build script, which runs before the tests are compiled"
+		case "Cargo.lock":
+			what = "the dependencies it lists"
 		case "pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs":
 			what = "how it has the dependencies installed"
 		default:

@@ -349,6 +349,63 @@ func TestARustCompileErrorIsSaidBeforeTheMissingTests(t *testing.T) {
 	}
 }
 
+// Go says a package did not compile in an event of its own, and runs the others' tests.
+func TestAGoCompileErrorIsSaidBeforeTheMissingTests(t *testing.T) {
+	ck := Check{
+		Plan:      workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"go", "test"}}}},
+		Reader:    "go-test-json",
+		Ecosystem: "go",
+		Expect:    []checks.Expected{{Package: "m/a", Tests: []string{"TestA"}}, {Package: "m/b", Tests: []string{"TestB"}}},
+	}
+	passed := `{"Action":"run","Package":"m/b","Test":"TestB"}` + "\n" + `{"Action":"pass","Package":"m/b","Test":"TestB"}` + "\n"
+	out := `{"ImportPath":"m/a [m/a.test]","Action":"build-output","Output":"./a.go:2:23: cannot use x\n"}` + "\n" +
+		`{"ImportPath":"m/a [m/a.test]","Action":"build-fail"}` + "\n" + passed +
+		`{"Action":"fail","Package":"m/a","FailedBuild":"m/a [m/a.test]"}` + "\n"
+	rep := answered(t, map[string]Check{"t": ck}, answers{t: t, run: []answer{{out, 1}}})
+	want := "the build failed (run command 0 (go) exited 1): a package did not compile; the compiler's errors are in tests.failures; 1 of the tests you started with did not run"
+	if rep.State != StateFailed || !rep.Definitive || rep.Why != want {
+		t.Errorf("%s, %v, %q", rep.State, rep.Definitive, rep.Why)
+	}
+	notes := strings.Join(rep.Notes, "\n")
+	if !strings.Contains(notes, "which the failed build explains") || strings.Contains(notes, "TestMain") {
+		t.Errorf("notes: %q", notes)
+	}
+	// A test that prints such an event does not make its failure a build's.
+	forged := `{"Action":"output","Package":"m/b","Test":"TestB","Output":"{\"ImportPath\":\"m\",\"Action\":\"build-fail\"}\n"}` + "\n"
+	rep = answered(t, map[string]Check{"t": ck}, answers{t: t, run: []answer{{forged + passed, 1}}})
+	if strings.Contains(rep.Why, "build failed") {
+		t.Errorf("why: %q", rep.Why)
+	}
+}
+
+func TestAFailureAtExitZeroIsNamed(t *testing.T) {
+	for _, tt := range []struct {
+		failure   TestFailure
+		ecosystem string
+		want      string
+	}{
+		{TestFailure{Package: "m/a", Test: "TestA"}, "go", `; the first is "m/a.TestA"`},
+		{TestFailure{Package: "a.test.js", Test: "adds"}, "typescript", `; the first is "a.test.js > adds"`},
+		{TestFailure{Package: "p-a"}, "rust", `; the first is of "p-a" and of no one test`},
+		{TestFailure{Test: "adds"}, "", `; the first is "adds"`},
+		{TestFailure{}, "typescript", "; the first is of no test, and is in tests.failures"},
+	} {
+		if got := (&Tests{Failed: 1, Failures: []TestFailure{tt.failure}}).firstFailure(tt.ecosystem); got != tt.want {
+			t.Errorf("%+v: %q", tt.failure, got)
+		}
+	}
+	if got := (&Tests{Failed: 1}).firstFailure("go"); got != "" {
+		t.Errorf("no failure kept: %q", got)
+	}
+}
+
+func TestACargoManifestCanChangeMoreThanDependencies(t *testing.T) {
+	got := manifestNotes([]string{"a/Cargo.toml", "Cargo.lock"})
+	if len(got) != 2 || !strings.Contains(got[0], "which files it says are tests, or a build script") || !strings.Contains(got[1], "the dependencies it lists") {
+		t.Errorf("notes: %q", got)
+	}
+}
+
 func TestALockfileOutOfStepIsTheTreesFaultAndDefinitive(t *testing.T) {
 	ck := FromDerived(nodeDerived("npm ci", "node --test"), false)
 	usage := strings.Repeat("npm error [--option]\n", 200)

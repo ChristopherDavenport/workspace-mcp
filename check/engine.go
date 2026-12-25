@@ -422,7 +422,7 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	// Whether the commands failed, before the run is held to the list of tests.
 	exited := r.state == StateFailed
 	before := r.why
-	e.applyExpect(r, ck, judged)
+	e.applyExpect(r, ck, judged, built != "")
 	if built != "" {
 		if r.why != before {
 			built += "; " + r.why
@@ -434,7 +434,7 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 		case r.state == StatePassed && r.tests.Failed > 0:
 			// A reader that reports failed tests fails the check, whatever the exit status.
 			r.state = StateFailed
-			r.why = fmt.Sprintf("the commands exited 0 but the output reports %d failed tests", r.tests.Failed)
+			r.why = fmt.Sprintf("the commands exited 0 but the output reports %d failed tests", r.tests.Failed) + r.tests.firstFailure(r.ecosystem)
 		case exited && r.tests.Failed == 0 && r.tests.Passed > 0:
 			r.readNotes = append(r.readNotes, "the output reports no failed test but the run failed; the exit's verdict stands: failed")
 		}
