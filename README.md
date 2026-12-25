@@ -293,7 +293,7 @@ shared module cache has to hold the newer one, or the check fails.
 A Rust project gets `rust-test`. A Node project with a lockfile of npm's or pnpm's gets `typescript-test`: vitest, jest or
 `node --test`, as its `test` script names (agentecosystem's `docs/node-checks.md` has the rules). In a box the
 dependencies are first installed from the lockfile, offline, so the packages have to be in the cache of the server's
-machine. In `serve` nothing is installed, since `npm ci` removes `node_modules`. The build step then runs the `build`
+machine or brought by a `fetch` into the place (with pnpm 11 and later a fetch does not help yet). In `serve` nothing is installed, since `npm ci` removes `node_modules`. The build step then runs the `build`
 script of the workspace members the tests need, or the project's `pretest`: project code, which in `serve` writes your own
 `dist`. A build script runs with your tests already laid back. In a box a test it changed is put back before the tests
 run, and a note says so; in `serve` it is not. Either way its other output is what the tests run over, so read a changed

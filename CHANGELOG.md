@@ -8,6 +8,7 @@ versions may break the API.
 ## Unreleased
 
 - Fixed: a box over a folder whose project is below its root now gets that project's ecosystem: its caches, its offline variables and its registry's hosts for `fetch`, as at the root, so a nested Rust project's check finds its crates in the cache (#31). The place statement of `serve --observe` names such projects too. A manifest in a `testdata` or example directory counts. A persistent place found again keeps the ecosystems of its first make.
+- Fixed: a Node check whose install lacks a package says that a `fetch` into the place brings it. It still said that a fetch does not help, which is so no longer since v0.0.26, but for pnpm 11 and later (ChristopherDavenport/agentworkspace#86).
 - Added: the box server says on its log at start which ecosystems it found, each with its marker files.
 - Changed: `place.Declared` takes a context, `Declared(ctx, root, ecosystems)`, looks below the root (agentecosystem's `Detect`), gives one member a name, and its `Detected` names the marker files by their paths (`api/go.mod, cli/go.mod`), for any entry made by agentecosystem's `FromConfig`, not only a shipped one; each path is cleaned and capped as `Render` cleans a text. An entry made by agentworkspace's `ecosystem.FromConfig` no longer has its marker file named, only its directory (nothing at the root).
 - Dependencies: requires agentecosystem and its `workspacemd` module v0.0.8 (from v0.0.7). The shipped ecosystems are taken from agentecosystem, no longer from agentworkspace's `ecosystem`.

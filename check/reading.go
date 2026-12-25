@@ -210,15 +210,15 @@ var offlineMisses = []string{"ENOTCACHED", "ERR_PNPM_NO_OFFLINE"}
 
 // uninstalledReason is why a run whose setup failed is not definitive, and, when the package
 // manager says it was the cache, what fills it. A check's containers have no network and
-// read the caches of the maker's machine, not those of the place, so a fetch into the
-// place does not help. npm asks for what it knows of a package, and not for the package
+// read the caches of the maker's machine with what a fetch brought into the place laid
+// over them; pnpm 11 and later does not find those. npm asks for what it knows of a package, and not for the package
 // itself, when the lockfile does not hold it, and may find the cache lacks that too.
 func uninstalledReason(printed string) string {
 	why := "the dependencies could not be installed, so no test was judged"
 	if !slices.ContainsFunc(offlineMisses, func(code string) bool { return strings.Contains(printed, code) }) {
 		return why
 	}
-	why += ": a package is not in the cache the place was given; a check has no network and reads the cache of the server's machine, which an install there fills and a fetch into the place does not"
+	why += ": a package is not in the place's cache, and a check has no network; a fetch into the place brings it (not yet with pnpm 11 and later)"
 	if strings.Contains(printed, "ENOTCACHED") && !strings.Contains(printed, ".tgz") {
 		why += " (npm says this too of a package-lock.json that is not in step with package.json)"
 	}
