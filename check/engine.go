@@ -19,10 +19,12 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -96,6 +98,10 @@ type Options struct {
 	// lacks is refused when run, and the place statement says so. nil knows none, so no
 	// check is held to a list.
 	Services func() ([]string, bool)
+	// Root is the real path of the served location as the run's commands see it, so that a
+	// reader can name a test file of its report relative to it. nil or "" leaves the paths
+	// of a report as they are.
+	Root func() string
 }
 
 // Engine is the checks of one session: its state, and the tools over it.
@@ -390,7 +396,16 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	}
 	r.state, r.why = judge(ck.Plan, res)
 	var judged judgement
-	r.tests, r.readNotes, judged = readTests(ck, res)
+	installed := !setupFailed(ck, res)
+	if installed {
+		root := ""
+		if e.o.Root != nil {
+			root = e.o.Root()
+		}
+		r.tests, r.readNotes, judged = readTests(ck, res, root)
+	} else {
+		e.notInstalled(r, ck, res)
+	}
 	if res.NoPin && ck.Ecosystem != "" {
 		r.readNotes = append(r.readNotes, "the tests were NOT restored: this place has no pin of the person's tree, so the run is over the tree as it is and is not definitive")
 	}
@@ -398,17 +413,33 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	r.ecosystem = ck.Ecosystem
 	r.manifests = changedManifests(ck.Manifests, res.Changed)
 	r.readNotes = append(r.readNotes, removedNotes(ck.Plan, res.Removed)...)
-	e.applyExpect(r, ck, judged)
+	// A build that failed is said first, before what holding the run to the list of tests
+	// finds: the tests that did not run follow from it.
+	built := ""
+	if installed {
+		built = buildFailure(r, ck, res)
+	}
+	// Whether the commands failed, before the run is held to the list of tests.
+	exited := r.state == StateFailed
+	before := r.why
+	e.applyExpect(r, ck, judged, built != "")
+	if built != "" {
+		if r.why != before {
+			built += "; " + r.why
+		}
+		r.why = built
+	}
 	if r.tests != nil {
 		switch {
 		case r.state == StatePassed && r.tests.Failed > 0:
 			// A reader that reports failed tests fails the check, whatever the exit status.
 			r.state = StateFailed
-			r.why = fmt.Sprintf("the commands exited 0 but the output reports %d failed tests", r.tests.Failed)
-		case r.state == StateFailed && r.tests.Failed == 0 && r.tests.Passed > 0:
+			r.why = fmt.Sprintf("the commands exited 0 but the output reports %d failed tests", r.tests.Failed) + r.tests.firstFailure(r.ecosystem)
+		case exited && r.tests.Failed == 0 && r.tests.Passed > 0:
 			r.readNotes = append(r.readNotes, "the output reports no failed test but the run failed; the exit's verdict stands: failed")
 		}
 	}
+	e.unreached(r, ck, res.Changed)
 	e.mu.Lock()
 	if !e.told[name] {
 		e.told[name] = true
@@ -417,6 +448,69 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 	e.mu.Unlock()
 	e.st.record(r, true)
 	return done(e.checkResult(r), nil)
+}
+
+// notInstalled says that the setup failed. What the run step printed is of a place without
+// the dependencies: it says nothing of the tests, and none of them is said to be missing. A
+// lockfile that does not hold what package.json asks for is the tree's own fault; any other
+// failure leaves the tree untried, so the result is not definitive, that reason first.
+func (e *Engine) notInstalled(r *checkRun, ck Check, res workspace.RunResult) {
+	start, end := installText(ck, res)
+	said := "the dependencies could not be installed (" + r.why + "), so the tests are not judged"
+	if lockfileBehind(start + "\n" + end) {
+		r.why = said + ": the lockfile is not in step with package.json, which is the tree's own fault; the start of what the install printed is in notes"
+		r.readNotes = []string{"the start of what the install printed:\n" + clean.Block(clipStart(start, maxFailureOutput))}
+		return
+	}
+	r.why = said + "; the end of the install's output is in notes"
+	if end != "" {
+		r.readNotes = []string{"the end of what the install printed:\n" + clean.Block(end)}
+	}
+	reason := uninstalledReason(end)
+	if !r.definitive {
+		reason += "; " + r.notDef
+	}
+	r.definitive, r.notDef = false, reason
+}
+
+// unreached says, for a Node check, each package.json that changed since the start, or
+// appeared, and is a manifest of no check: no check was made from it, so a pass does not
+// say its tests ran.
+func (e *Engine) unreached(r *checkRun, ck Check, changed []string) {
+	if ck.Ecosystem != "typescript" {
+		return
+	}
+	checks, _ := e.snapshot()
+	known := map[string]bool{}
+	for _, c := range checks {
+		for _, m := range c.Manifests {
+			known[m] = true
+		}
+	}
+	var found []string
+	for _, p := range changed {
+		if path.Base(p) == "package.json" && !known[p] && !slices.Contains(strings.Split(p, "/"), "node_modules") {
+			found = append(found, strconv.Quote(one(p))+": no check was made from it: its tests may not run")
+		}
+	}
+	if more := len(found) - maxUnreachedShown; more > 0 {
+		found = append(found[:maxUnreachedShown], fmt.Sprintf("%d more package.json files have no check made from them", more))
+	}
+	for _, f := range found {
+		r.readNotes = append(r.readNotes, f)
+		if r.state == StatePassed {
+			r.doubt(f)
+		}
+	}
+}
+
+// doubt makes r not definitive for why, after the reasons it has already.
+func (r *checkRun) doubt(why string) {
+	if r.definitive {
+		r.definitive, r.notDef = false, why
+	} else if !strings.Contains(r.notDef, why) {
+		r.notDef += "; " + why
+	}
 }
 
 // --- the tool plumbing, as package box's lifecycle tools have it ---
@@ -588,6 +682,13 @@ type Check struct {
 	// InPlace says a derived check runs in place, so that its run claims check:derived.
 	InPlace bool     `json:"-"`
 	Notes   []string `json:"-"`
+	// Setup is how many of the plan's first build commands are the ecosystem's setup,
+	// which installs the dependencies: one that fails is said to be that and nothing the run
+	// step printed is read; the failure is not definitive, unless the lockfile is what is
+	// wrong. Unproven are the ecosystem's reasons why a pass is not
+	// definitive, whatever ran; each is said in the result.
+	Setup    int      `json:"-"`
+	Unproven []string `json:"-"`
 	// Project is the path of the workspace.md the check comes from ("" for a check that
 	// does not come from one), and ProjectHash that file's SHA-256. NotDefinitive, when set,
 	// is why a run of this check is never definitive, whatever the source says.
@@ -1317,7 +1418,7 @@ func (e *Engine) checkStatus(ctx context.Context) StatusReport {
 		ent := statusEntry{Check: n, Description: cs[n].Description, Origin: cs[n].Origin, Services: cs[n].Services, Running: running[n], Expects: countExpected(cs[n].Expect)}
 		r, a := last[n], attempt[n]
 		if r != nil {
-			li := &lastRunInfo{Tests: r.tests.brief(), Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}
+			li := &lastRunInfo{Tests: r.tests.brief(r.ecosystem), Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}
 			if !r.definitive && rep.Definitive {
 				rep.Definitive, rep.NotDefinitive = false, r.notDef
 			}

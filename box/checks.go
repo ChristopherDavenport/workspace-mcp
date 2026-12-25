@@ -144,6 +144,7 @@ func (s *session) newEngine() (*check.Engine, error) {
 		ClipBytes: o.ClipBytes,
 		OnError:   o.OnError,
 		Services:  s.placeServiceNames,
+		Root:      s.locationRoot,
 		Intro:     "Run a named check over a snapshot of this place: the person's tests, with the paths the check restores laid back from the pin, run by the maker outside your control. A pass means the check ran over the tree it names (tracked files and untracked files not ignored when the place was made) with the person's tests restored; it does not defend against a test process that deliberately forges the test tool's event stream, nor against a test whose own body can skip being made to skip by source. A command can still change the files a check restores; the run lays the person's version back and lists them in restored. The result gives the run's number and each command's status and the end of its output; check_output reads the rest. You name a check; you never give its plan. The checks:",
 		Covers:    "tracked files and untracked files not ignored when the place was made; a file outside that was in neither the run nor the tree it names. Not defended: a test process that deliberately forges the test tool's event stream, and a test whose own body can skip being made to skip by source",
 		Definitive: func(r workspace.RunResult) (bool, string) {
@@ -185,6 +186,21 @@ func (s *session) newEngine() (*check.Engine, error) {
 			return []string{"place:" + m.ID}
 		},
 	})
+}
+
+// locationRoot is the location as a run's commands see it: the maker mounts a run's tree
+// at the place's location, which is the place's root less its work directory. It is ""
+// before a place is made.
+func (s *session) locationRoot() string {
+	m, err := s.madePlace()
+	if err != nil {
+		return ""
+	}
+	root := m.Descriptor.Root
+	if w := normWorkdir(m.Workdir); w != "" {
+		root = strings.TrimSuffix(root, "/"+path.Clean(w))
+	}
+	return root
 }
 
 // checkSet is the session's check set, built once for the session's offering.

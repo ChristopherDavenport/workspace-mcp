@@ -89,7 +89,7 @@ func TestPassingOutputAndTheDisagreements(t *testing.T) {
 	}
 	// Exit 0 but the output reports failures: a note, and the exit's verdict stands.
 	rep, _ = runRecorded(t, "gotest-fail.jsonl", 0, "go-test-json")
-	if rep.State != StateFailed || !strings.Contains(rep.Why, "exited 0 but the output reports") || rep.Tests.Failed == 0 {
+	if rep.State != StateFailed || !strings.Contains(rep.Why, "exited 0 but the output reports") || !strings.Contains(rep.Why, "; the first is \"") || rep.Tests.Failed == 0 {
 		t.Errorf("exit 0 over failures: %v %q", rep.State, rep.Why)
 	}
 	// The exit reader is unchanged: its verdict is the status's.
@@ -121,7 +121,7 @@ func TestProjectTextIsCleanedAndFailuresAreCapped(t *testing.T) {
 	}
 	f := filepath.Join(dir, "o")
 	os.WriteFile(f, []byte(b.String()), 0o644)
-	tests, _, _ := readTests(Check{Reader: "go-test-json"}, workspace.RunResult{Dir: dir, Run: workspace.StepResult{Commands: []workspace.CommandResult{{Ran: true, Output: f}}}})
+	tests, _, _ := readTests(Check{Reader: "go-test-json"}, workspace.RunResult{Dir: dir, Run: workspace.StepResult{Commands: []workspace.CommandResult{{Ran: true, Output: f}}}}, "")
 	if tests == nil || len(tests.Failures) != maxFailuresShown || tests.MoreFailures != 10 || tests.Failed != 30 {
 		t.Fatalf("%+v", tests)
 	}

@@ -76,6 +76,17 @@ func TestAMissingTestOfThePersonsFailsTheCheck(t *testing.T) {
 	}
 }
 
+// The note that the exit's verdict stands is of a command that failed, not of a run the
+// list of tests failed though every command exited 0.
+func TestAMissingTestIsNotSaidToBeTheExitsVerdict(t *testing.T) {
+	for exit, want := range map[int]bool{0: false, 1: true} {
+		rep, _ := expectRun(t, Check{Expect: expecting("TestA", "TestGone")}, "gotest-pass.jsonl", exit, nil)
+		if got := strings.Contains(strings.Join(rep.Notes, "\n"), "the exit's verdict stands"); got != want || rep.State != StateFailed {
+			t.Errorf("exit %d: %s, notes %v", exit, rep.State, rep.Notes)
+		}
+	}
+}
+
 func TestAGuardThatIsOffMakesAPassNotDefinitive(t *testing.T) {
 	rep, _ := expectRun(t, Check{ExpectNotes: []string{"no test file could be listed: a test file is too large"}, Notes: []string{"no test file could be listed: a test file is too large"}}, "gotest-pass.jsonl", 0, nil)
 	if rep.State != StatePassed || rep.Definitive || !strings.Contains(rep.NotDefinitive, "a test file is too large") {
