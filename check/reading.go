@@ -415,15 +415,17 @@ func (e *Engine) applyExpect(r *checkRun, ck Check, j judgement, built bool) {
 	if ck.InPlace && len(ck.Expect) > 0 {
 		notDef("the list of tests the run is held to was read from the served directory when the server started, which the session can write later")
 	}
+	say := notDef
 	if r.definitive && (r.state != StatePassed || r.tests != nil && r.tests.Failed > 0) {
-		return // what was not run does not make a failure less of one
+		// What was not run does not make a failure less of one, and is said all the same.
+		say = func(why string) { r.readNotes = append(r.readNotes, "a pass would not be definitive: "+why) }
 	}
 	for i, u := range ck.Unproven {
 		if i == maxUnprovenShown {
-			notDef(fmt.Sprintf("%d more reasons of the ecosystem's are not shown", len(ck.Unproven)-i))
+			say(fmt.Sprintf("%d more reasons of the ecosystem's are not shown", len(ck.Unproven)-i))
 			break
 		}
-		notDef(ClipNote(u))
+		say(ClipNote(u))
 	}
 }
 

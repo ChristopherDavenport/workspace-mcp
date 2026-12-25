@@ -121,6 +121,8 @@ func TestAnUnprovenReasonLeavesAFailureDefinitive(t *testing.T) {
 	for _, exit := range []int{0, 1} {
 		if rep, _ := expectRun(t, ck, "gotest-fail.jsonl", exit, nil); rep.State != StateFailed || !rep.Definitive {
 			t.Errorf("exit %d: %s, %v, %q", exit, rep.State, rep.Definitive, rep.NotDefinitive)
+		} else if !slices.Contains(rep.Notes, "a pass would not be definitive: the tests of web are not run") {
+			t.Errorf("exit %d: the notes do not say what was not run: %q", exit, rep.Notes)
 		}
 	}
 }
