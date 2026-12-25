@@ -541,8 +541,30 @@ machine as you. Each derived plan is passed through an in-place form: its `resto
 dropped (they are the ecosystem's, not yours, so not refused as yours would be), and its line says "runs your tests
 as they are now; nothing is restored, so a pass is not definitive". A `--checks` entry of the same name replaces a
 derived one. A derived check's run also claims `check:derived:<ecosystem>`, so a harness can ask before the first
-run; the status and output claims are unchanged. A directory with no project offers no check set, and the
-statement says so.
+run; the output claim is unchanged. A directory with no project offers the set all the same, and the statement
+says so.
+
+#### Checks found when asked for
+
+A folder of many repositories or worktrees holds more projects than are listed at the start. `check_status {dir}`
+with a `dir` in which no derived check runs finds the project that holds it, adds its checks and gives them in
+the same answer; `check` then runs them by name. `dir` is relative to the root. A Go program sets
+`check.InPlaceOptions.Find` to the ecosystems. A box only filters by `dir`.
+
+- The directory must be in a git repository of the workspace that does not ignore it, and one whose
+  configuration would not run a program. The project is the nearest at or above it in that repository. `note`
+  says which directory it is in, or in one sentence why nothing was found.
+- A Node project is not found, since its check is read from a script that may have changed since the start.
+- A found check's run claims `check:found:<dir>:<kind>` (`.` is the root), not `check:derived:<ecosystem>`, so a
+  yes to the listed ones does not cover it. A run of a name the server does not know yet claims
+  `check:found:?:<name>`. To allow found checks for good, write a rule for `check:found:*`.
+- `check_status` claims `check:status:<dir>` with a `dir`, since finding reads the directory. A rule names the
+  directory asked about, not the project it lies in. A project whose directory holds `*`, `?`, `(`, `)` or `:`, or
+  would not read in a question as it is named, is not added.
+- The programs are those looked up at the start. A check's tests are listed when it is found, and its line says
+  when. A name stays with its directory for as long as the server runs.
+- The checks of at most 16 found projects are kept: past that those of the oldest with none running are dropped,
+  and `note` names them. Asking for their directory finds them again.
 
 ### Serving many connections
 
@@ -807,7 +829,8 @@ the servers are found by looking through the place for their marker files
 `pyproject.toml`, `setup.py` or `requirements.txt`): each Go module is a server of its
 own, except those a `go.work` at the root names, which are one at the root; for the
 others the top-most project of a nest. Discovery reads the file system alone, once
-when the manager is made (at the first use, or for the statement), and its cuts,
+when the manager is made (at the first use, or for the statement), lists 16 projects
+at most, skips directories whose names start with a dot, and its cuts,
 notes and unknown names are in the place statement and in `language_server status`,
 a line each. Only gopls has been run against it. The
 servers are the project's own tools, and a language server runs the project's
@@ -815,12 +838,36 @@ code to analyse it, so naming an ecosystem in the flag is the consent to start i
 server. One manager serves the workspace, shared by every session of the server,
 and ends with it.
 
+A call of a query that names a file looks for the project that holds it in its git
+repository, the nearest `.git` above it (`lsp.Locate`), and adds its server when it
+lies deeper than the server that covers the file now, or none does: a worktree or a
+nested repository under a project at the root, or a module discovery did not
+reach. A file of a listed project adds nothing. A project is added only when git
+says its directory is in a repository inside the workspace that does not ignore it, and
+whose configuration the tree naming would read (see Checks in place); any other
+answer, an error or five seconds gone among them, adds none. A file in no
+repository, such as one of a module cache, adds none. The project is added while
+the call's claim is made, so its start is asked about as
+`language_server:start:<ecosystem>:<dir>` like any other; for a client that never
+claims, as the call runs. When the repository is not taken because its
+configuration would run a program (git-lfs installed in it, say), the answer says
+so. A project git would not have is remembered, so git is asked once, until a
+`rescan`. A directory whose name would not read in a question as it is (a newline,
+a control character, a run of spaces) gets no server. `status` marks an added
+server, `start` and `stop` name it, and `rescan` keeps it while its directory is
+there. A server above an added one may still list its files in the diagnostics of
+the whole place. The servers are shared, so every session sees it, also when the
+claim that added it was denied. An answer that no server covers a file lists 12
+servers at most.
+
 - `language_server {action, ecosystem?, dir?}`: `status` lists every server (state
   off, starting, ready or failed, its command, how many times it was started, for
   a failed one what it printed, and for one stopped to make room what for) and what
   discovery cut or noted; `start` and `stop` act on the named one, or on all. A server
   that failed stays failed until `start`; nothing restarts it. `rescan` runs discovery
-  again (after a project is added) and reports the servers added and removed. It stops
+  again (after a project is added) and reports the servers added and removed; the ones
+  added for a file are kept, and are not counted as removed; one whose directory is
+  gone is removed, or, while its server runs, kept and said to be gone. It stops
   nothing, and the manager cannot change its servers once made, so a changed set is
   refused while a server is starting or ready, with a message naming `stop`; then the
   manager is made again (a set that has not changed leaves everything as it is).
@@ -860,7 +907,7 @@ Claims never say nothing (a policy reads an empty claim as one that could not sa
 `language_server:<start|stop>:<ecosystem>:<dir>` for each server (or the bare action
 when there is none, or the action is not ours), and the check tools claim
 `check:run:<name>`, `check:status` and `check:output`, beside `place:<id>` once a
-box's place is made. Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing). A query claims the file it reads, and, when the server that covers the
+box's place is made. Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing), and a query's claim may add the file's project, which reads the file system and asks git. A query claims the file it reads, and, when the server that covers the
 file is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
 policy that allows reads does not thereby allow a start; `language_server` claims
 `language_server:<action>:<ecosystem>:<dir>` (dir `.` is the root), for each pair

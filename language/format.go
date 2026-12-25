@@ -59,6 +59,9 @@ func statusLines(ps []lsp.PairStatus) []string {
 	var out []string
 	for _, p := range ps {
 		l := fmt.Sprintf("%s dir=%s state=%s starts=%d command: %s", one(p.Ecosystem), one(dirName(p.Dir)), p.State, p.Starts, one(strings.Join(p.Command, " ")))
+		if p.Added {
+			l += "; added when a file in it was asked about"
+		}
 		if p.StoppedFor != "" {
 			l += "; stopped to make room for " + one(p.StoppedFor)
 		}
@@ -73,6 +76,9 @@ func statusLines(ps []lsp.PairStatus) []string {
 	return out
 }
 
+// maxPairsListed is the most servers an answer that was not given lists.
+const maxPairsListed = 12
+
 // header is the lines a result begins with, from what the query's Meta says,
 // and whether the question was answered.
 func header(m lsp.Meta) (lines []string, answered bool) {
@@ -85,7 +91,10 @@ func header(m lsp.Meta) (lines []string, answered bool) {
 		if m.State != "" {
 			lines = append(lines, "state: "+string(m.State))
 		}
-		if len(m.Pairs) > 0 {
+		if n := len(m.Pairs); n > maxPairsListed {
+			lines = append(lines, fmt.Sprintf("language servers: %d, the first %d (language_server status lists them all):", n, maxPairsListed))
+			lines = append(lines, statusLines(m.Pairs[:maxPairsListed])...)
+		} else if n > 0 {
 			lines = append(lines, "language servers:")
 			lines = append(lines, statusLines(m.Pairs)...)
 		}

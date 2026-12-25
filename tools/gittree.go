@@ -194,12 +194,21 @@ func treeGit(ctx context.Context, f *Files) func(at string, args ...string) (*wo
 // ErrTreeTooBig. A submodule is named by its own repository. A top above the
 // workspace's root is outside it, and nothing there is read further.
 func GitTreeName(ctx context.Context, f *Files, dir string) (top, name string, err error) {
-	return gitTreeName(ctx, f, dir, true)
+	return gitTreeName(ctx, f, dir, true, true)
+}
+
+// GitTop is GitTreeName without the name, reading none of the tree's files: the
+// top of the work tree holding dir, when its repository is one GitTreeName reads
+// and does not ignore dir.
+func GitTop(ctx context.Context, f *Files, dir string) (string, error) {
+	top, _, err := gitTreeName(ctx, f, dir, true, false)
+	return top, err
 }
 
 // gitTreeName is GitTreeName; withhold false skips the check of the repository's
-// configuration, which a test uses to show that nothing it names would run anyway.
-func gitTreeName(ctx context.Context, f *Files, dir string, withhold bool) (top, name string, err error) {
+// configuration, which a test uses to show that nothing it names would run anyway,
+// and hash false reads no file and gives no name.
+func gitTreeName(ctx context.Context, f *Files, dir string, withhold, hash bool) (top, name string, err error) {
 	rel, err := f.Rel(dir)
 	if err != nil {
 		return "", "", err
@@ -239,6 +248,9 @@ func gitTreeName(ctx context.Context, f *Files, dir string, withhold bool) (top,
 		case out.ExitCode != 1:
 			return "", "", fmt.Errorf("git check-ignore: exit status %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
 		}
+	}
+	if !hash {
+		return filepath.ToSlash(topRel), "", nil
 	}
 	fsys := f.Workspace().FS()
 	d := f.Workspace().Descriptor()

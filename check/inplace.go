@@ -450,6 +450,9 @@ type InPlaceOptions struct {
 	// (project.Merge) against the configured and shipped names. They run in place and are
 	// never definitive; a check that names services is left out, in words for the statement.
 	Project []project.Named
+	// Find are the ecosystems ("all" for every one) whose checks check_status with a
+	// dir finds; empty finds none.
+	Find []string
 }
 
 // NewInPlaceEngine is the checks that serve offers: the engine over the served directory,
@@ -485,8 +488,33 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 	if root == "" {
 		root = f.Workspace().Descriptor().Root
 	}
+	dirs := ""
+	for _, e := range f.Workspace().Env() {
+		if v, ok := strings.CutPrefix(e, "PATH="); ok {
+			dirs = v
+		}
+	}
+	programs := map[string]string{}
+	look := func(name string) (string, error) {
+		abs, err := lookPath(dirs, name)
+		programs[name] = abs
+		return abs, err
+	}
 	var refused []string
-	checks, refused = resolvePrograms(checks, f.Workspace().Env(), root)
+	checks, refused = resolvePrograms(checks, look, root)
+	var find func(context.Context, string) projectFound
+	if len(o.Find) > 0 {
+		lookUpShipped(o.Find, look)
+		// Nothing is looked up after the start: a PATH entry the session can write may
+		// hold a new program by then.
+		known := func(name string) (string, error) {
+			if abs := programs[name]; abs != "" {
+				return abs, nil
+			}
+			return "", fs.ErrNotExist
+		}
+		find = func(ctx context.Context, dir string) projectFound { return findIn(ctx, f, o.Find, known, root, dir) }
+	}
 	state := o.StateDir
 	if state == "" {
 		var err error
@@ -507,6 +535,7 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 		real = r
 	}
 	e, err := New(Options{
+		find:      find,
 		Root:      func() string { return real },
 		Checks:    checks,
 		Late:      len(checks) == 0, // every derived check was left out: the notes say why
@@ -535,20 +564,14 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 }
 
 // resolvePrograms gives each derived check's commands the absolute path of their program,
-// found on the PATH of env (an absolute entry only, as the workspace's own lookup does:
+// as look gives it (an absolute PATH entry only, as the workspace's own lookup does:
 // serve is local, so the host's file system is the one the commands run in). A derived
 // check whose program is not found, or is inside root, is left out and named in refused,
 // in words for the statement. A program with a slash is kept as it is, and a configured
 // check is not touched: it is the user's own.
-func resolvePrograms(cs map[string]Check, env []string, root string) (map[string]Check, []string) {
+func resolvePrograms(cs map[string]Check, look func(string) (string, error), root string) (map[string]Check, []string) {
 	out := map[string]Check{}
 	var refused []string
-	path := ""
-	for _, e := range env {
-		if v, ok := strings.CutPrefix(e, "PATH="); ok {
-			path = v
-		}
-	}
 	for _, n := range slices.Sorted(maps.Keys(cs)) {
 		ck := cs[n]
 		if (ck.Ecosystem == "" && ck.Project == "") || !ck.InPlace {
@@ -563,7 +586,7 @@ func resolvePrograms(cs map[string]Check, env []string, root string) (map[string
 				if len(c[i].Argv) == 0 || strings.Contains(c[i].Argv[0], "/") {
 					continue
 				}
-				abs, err := lookPath(path, c[i].Argv[0])
+				abs, err := look(c[i].Argv[0])
 				switch {
 				case err != nil:
 					fail = fmt.Sprintf("%s was not found on this machine's PATH", strconv.Quote(one(c[i].Argv[0])))

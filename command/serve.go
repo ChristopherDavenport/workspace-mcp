@@ -624,7 +624,9 @@ func assemble(ctx context.Context, o Options, so serveOptions) (*assembled, erro
 			made = withNotes(made, []workspace.Note{{Source: workspace.SourceMade, Text: fmt.Sprintf("workspace.md: the text of %d more files is left out of this statement: read the files", leftOut)}})
 		}
 	}
-	if len(so.checks) > 0 || len(derived) > 0 || len(so.projectChecks) > 0 {
+	// With ecosystem checks on, the set is offered with none derived too: check_status
+	// may find some later.
+	if len(so.checks) > 0 || len(derived) > 0 || len(so.projectChecks) > 0 || len(so.ecosystem) > 0 {
 		so.derived = derived
 		eng, err := inPlaceChecks(dir, files, so)
 		if err != nil {
@@ -738,7 +740,7 @@ func loadChecks(path string) (checksFile, error) {
 // a harness that builds the set in process says the same.
 func inPlaceChecks(dir string, files *tools.Files, so serveOptions) (*check.Engine, error) {
 	return check.NewInPlaceEngine(files, so.checks, check.InPlaceOptions{
-		Dir: dir, StateDir: so.checkState, KeptRuns: so.checkKept, ClipBytes: so.checkClip, Derived: so.derived, Project: so.projectChecks,
+		Dir: dir, StateDir: so.checkState, KeptRuns: so.checkKept, ClipBytes: so.checkClip, Derived: so.derived, Project: so.projectChecks, Find: so.ecosystem,
 		OnError: func(ref string, err error) {
 			if so.stderr != nil {
 				fmt.Fprintf(so.stderr, "workspace-mcp: check %s: %v\n", ref, err)

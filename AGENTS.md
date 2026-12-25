@@ -68,8 +68,12 @@ until it is switched to this one.
   `hover`, `symbols`, `rename`, `diagnostics`). A `Provider` holds one manager
   for each workspace, shared by every session of a server, made at first use
   and ended by `Provider.Close`; `discover` is the one function that decides which
-  pairs there are (`lsp.Discover`, once when the manager is made; `rescan` makes the
-  manager again only while no server runs, discovery outside the provider's lock). Tools only: nothing is pushed, no event and nothing
+  pairs there are at the start (`lsp.Discover`, once when the manager is made; `rescan` makes the
+  manager again only while no server runs, discovery outside the provider's lock). The
+  project of a file a call names (`lsp.Locate`), when it is deeper than the pair that covers
+  the file or none does, is held to git (`tools.GitTop`: a repository in the workspace that
+  does not ignore it) and added (`Manager.Add`), while the claim is made and as the call
+  runs (`locate`). Tools only: nothing is pushed, no event and nothing
   attached to a write's result. Its tools' text is one `path:line:col: text`
   a line with a first line for what the model must know. `command`'s `serve`
   offers it with `--language-servers`, and `command.Options.AllowStart` is a
@@ -135,7 +139,8 @@ until it is switched to this one.
   through an `os.Root`, never following a link). A check's `reader` reads the run's
   output here (agentecosystem's `reader`), and `derived.go` derives checks from a
   tree's projects (agentecosystem's `checks`), added to an engine made `Late` at `make`
-  (box) or at start (serve). `project.go` reads a project's `workspace.md` files (agentecosystem's
+  (box) or at start (serve), or in place when `check_status` is asked about a `dir` (`found.go`: git first, then
+  agentecosystem's `checks.Locate`; the engine keeps them by project, at most 16). `project.go` reads a project's `workspace.md` files (agentecosystem's
   `project`, read by its nested module `workspacemd`, which brings only `go.yaml.in/yaml/v3`) into checks. Project text is cleaned by `internal/clean`, which
   `language` shares. It imports `tools` and `toolset`.
 - `box`: a made place as one MCP server (`docs/plans/box-offering.md`), with

@@ -104,6 +104,9 @@ type Options struct {
 	// reader can name a test file of its report relative to it. nil or "" leaves the paths
 	// of a report as they are.
 	Root func() string
+	// find, when set, searches for the project that holds dir, a clean path relative
+	// to the root, so that check_status with a dir finds the checks of one not listed.
+	find func(ctx context.Context, dir string) projectFound
 }
 
 // Engine is the checks of one session: its state, and the tools over it.
@@ -116,6 +119,9 @@ type Engine struct {
 	names  []string
 	extra  []string        // notes of the engine's own: derived checks it left out
 	told   map[string]bool // the checks whose derivation notes a result has said
+	found  [][]string      // the names of each project Find added, the oldest first
+	// bound is the directory of each name ever found, which it keeps.
+	bound map[string]string
 }
 
 // New is an Engine for o, which must name at least one check, a source and the
@@ -151,7 +157,7 @@ func New(o Options) (*Engine, error) {
 		}
 		return true, ""
 	}
-	e := &Engine{o: o, checks: maps.Clone(o.Checks), st: newCheckState(), told: map[string]bool{}}
+	e := &Engine{o: o, checks: maps.Clone(o.Checks), st: newCheckState(), told: map[string]bool{}, bound: map[string]string{}}
 	if e.checks == nil {
 		e.checks = map[string]Check{}
 	}
@@ -330,7 +336,14 @@ func (e *Engine) facts(action, name string) agenttool.Facts {
 	if action == "run" {
 		if ck, ok := e.get(name); ok && ck.InPlace && ck.Ecosystem != "" {
 			// A derived check that runs project code here: a harness may ask before the first run.
-			calls = append(calls, subject("check:derived:"+one(ck.Ecosystem)))
+			s := "check:derived:" + one(ck.Ecosystem)
+			if ck.Found != "" {
+				s = "check:found:" + ck.Found
+			}
+			calls = append(calls, subject(s))
+		} else if !ok && e.o.find != nil {
+			// A find may add the name before the call runs.
+			calls = append(calls, subject("check:found:?:"+one(name)))
 		}
 		if ck, ok := e.get(name); ok && ck.InPlace && ck.Project != "" {
 			// A project's check runs the project's own commands here: a harness may ask before the
@@ -346,13 +359,16 @@ func (e *Engine) facts(action, name string) agenttool.Facts {
 }
 
 type statusArgs struct {
-	Dir   string `json:"dir,omitempty" desc:"Give only the checks whose commands run at or below this directory, relative to the root"`
+	Dir   string `json:"dir,omitempty" desc:"Give only the checks at or below this directory, relative to the root"`
 	Stamp string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
 func (e *Engine) checkTool() agenttool.Tool {
 	late := ""
-	if e.o.Late {
+	switch {
+	case e.o.find != nil:
+		late = "\ncheck_status with a dir finds the checks of a project not listed."
+	case e.o.Late:
 		late = "\nChecks derived from the place's ecosystems are added when the place is made; check_status lists every check."
 	}
 	return tool(ToolCheck, e.o.Intro+e.list()+late,
@@ -376,8 +392,12 @@ func (e *Engine) checkTool() agenttool.Tool {
 }
 
 func (e *Engine) statusTool() agenttool.Tool {
+	finds := ""
+	if e.o.find != nil {
+		finds = " A dir also finds the checks of a project not listed."
+	}
 	return tool(ToolCheckStatus,
-		"Report each check's last run (its number, state and tree), whether it is running, and whether the tree now is the tree that run was of (tree_is_run: true, false or unknown). done lists the checks whose last run passed and whose tree is still that run's. Naming the tree costs a hash of every changed and untracked file; past a time bound, or where there is no way to name it, the answer is unknown, never true. With more than "+strconv.Itoa(maxListed)+" checks, only those that ran or were tried are given in full, and the rest by name in not_run; dir gives in full those of a directory.",
+		"Report each check's last run (its number, state and tree), whether it is running, and whether the tree now is the tree that run was of (tree_is_run: true, false or unknown). done lists the checks whose last run passed and whose tree is still that run's. Naming the tree costs a hash of every changed and untracked file; past a time bound, or where there is no way to name it, the answer is unknown, never true. With more than "+strconv.Itoa(maxListed)+" checks, only those that ran or were tried are given in full, and the rest by name in not_run; dir gives in full those of a directory."+finds,
 		func(ctx context.Context, a statusArgs) (agenttool.Result, error) {
 			if e.o.Live != nil {
 				if err := e.o.Live(); err != nil {
@@ -386,7 +406,14 @@ func (e *Engine) statusTool() agenttool.Tool {
 			}
 			return done(e.checkStatus(ctx, a.Dir), nil)
 		},
-		func(statusArgs) agenttool.Facts { return e.facts("status", "") })
+		func(a statusArgs) agenttool.Facts {
+			// The directory is named, so a rule can hold what a find reads.
+			dir := a.Dir
+			if dir != "" {
+				dir = one(path.Clean(dir))
+			}
+			return e.facts("status", dir)
+		})
 }
 
 func (e *Engine) outputTool() agenttool.Tool {
@@ -400,9 +427,15 @@ func (e *Engine) outputTool() agenttool.Tool {
 
 // run runs the check name and records its outcome.
 func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error) {
-	ck, _ := e.get(name)
+	// Begun under the lock a drop takes, so that a check that runs is not dropped.
+	e.mu.RLock()
+	ck, ok := e.checks[name]
 	e.st.begin(name)
+	e.mu.RUnlock()
 	defer e.st.finish(name)
+	if !ok {
+		return failed(fmt.Errorf("no check named %q; check_status with its directory finds it again", name))
+	}
 	if err := e.servicesExist(name, ck); err != nil {
 		e.st.record(&checkRun{check: name, state: StateRefused, why: err.Error(), plan: ck.RunPlan()}, false)
 		return failed(fmt.Errorf("check %s %s: %s", name, StateRefused, err))
@@ -717,6 +750,9 @@ type Check struct {
 	// definitive, whatever ran; each is said in the result.
 	Setup    int      `json:"-"`
 	Unproven []string `json:"-"`
+	// Found is "<dir>:<kind>" for a derived check found when its directory was asked
+	// about, "." the root.
+	Found string `json:"-"`
 	// Project is the path of the workspace.md the check comes from ("" for a check that
 	// does not come from one), and ProjectHash that file's SHA-256. NotDefinitive, when set,
 	// is why a run of this check is never definitive, whatever the source says.
@@ -1438,6 +1474,11 @@ type StatusReport struct {
 // attempt that made no run does not change it: done comes from the last runs
 // only. With dir, the report is of the checks at or below it.
 func (e *Engine) checkStatus(ctx context.Context, dir string) StatusReport {
+	var found projectFound
+	if dir != "" && e.o.find != nil {
+		dir = path.Clean(dir)
+		found = e.find(ctx, dir)
+	}
 	last, attempt, running := e.st.snapshot()
 	now := e.o.Source.Tree(ctx)
 	rep := StatusReport{Checks: []statusEntry{}, Done: []string{}}
@@ -1446,7 +1487,7 @@ func (e *Engine) checkStatus(ctx context.Context, dir string) StatusReport {
 	cs, names := e.snapshot()
 	short := dir == "" && len(names) > maxListed
 	for _, n := range names {
-		if dir != "" && !runsUnder(cs[n].Plan, dir) {
+		if dir != "" && !runsUnder(cs[n].Plan, dir) && !(found.dir != "" && runsIn(cs[n].Plan, found.dir)) {
 			continue
 		}
 		r, a := last[n], attempt[n]
@@ -1482,10 +1523,19 @@ func (e *Engine) checkStatus(ctx context.Context, dir string) StatusReport {
 		rep.Note = "not_run names the checks that have not run or been tried; dir gives in full those at or below a directory"
 	case dir != "":
 		rep.Dir = clean.Text(dir)
-		rep.Note = "done and definitive are of the checks at or below dir alone"
-		if len(rep.Checks) == 0 {
-			rep.Note = fmt.Sprintf("no check runs at or below %q", rep.Dir)
+		said := found.notes
+		switch {
+		case found.dir != "":
+			said = append([]string{"done and definitive are of these checks alone"}, said...)
+			if found.dir != dir {
+				said = append([]string{fmt.Sprintf("the project is in %q", found.dir)}, said...)
+			}
+		case len(rep.Checks) > 0:
+			said = append([]string{"done and definitive are of the checks at or below dir alone"}, said...)
+		case len(said) == 0:
+			said = []string{fmt.Sprintf("no check runs at or below %q", rep.Dir)}
 		}
+		rep.Note = strings.Join(said, "; ")
 	}
 	return rep
 }
