@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ChristopherDavenport/agentecosystem"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
 )
@@ -138,7 +139,7 @@ func TestStatementDeclaresTheEcosystemsOfALocalDirectory(t *testing.T) {
 // TestObserveNamesAToolchainForItsProgram pins the name a toolchain takes: the
 // base name of its command's first word, not the ecosystem's.
 func TestObserveNamesAToolchainForItsProgram(t *testing.T) {
-	eco, err := ecosystem.FromConfig("nodejs", ecosystem.Config{Detect: []string{"package.json"}, Version: []string{"/usr/local/bin/node", "--version"}})
+	eco, err := agentecosystem.FromConfig("nodejs", agentecosystem.Config{Detect: []string{"package.json"}, Version: []string{"/usr/local/bin/node", "--version"}})
 	if err != nil {
 		t.Fatal(err)
 	}

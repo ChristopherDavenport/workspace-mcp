@@ -175,7 +175,7 @@ func TestAFailedSetupIsSaidAsThatAndNotAsMissingTests(t *testing.T) {
 	if rep.State != StateFailed || !strings.HasPrefix(rep.Why, "the dependencies could not be installed (build command 0 (sh) exited 1)") {
 		t.Errorf("the verdict: %s %q", rep.State, rep.Why)
 	}
-	if rep.Definitive || !strings.HasPrefix(rep.NotDefinitive, "the dependencies could not be installed, so no test was judged: a package is not in the cache") {
+	if rep.Definitive || !strings.HasPrefix(rep.NotDefinitive, "the dependencies could not be installed, so no test was judged: a package is not in the place's cache, and a check has no network; a fetch into the place brings it") {
 		t.Errorf("definitive %v: %q", rep.Definitive, rep.NotDefinitive)
 	}
 	notes := strings.Join(rep.Notes, "\n")
@@ -243,7 +243,7 @@ func TestOnlyACacheMissIsSaidToBeOneAndTheReasonComesFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 		rep := runNamed(t, e, "t")
-		if got := strings.Contains(rep.NotDefinitive, "not in the cache"); got != miss {
+		if got := strings.Contains(rep.NotDefinitive, "not in the place's cache"); got != miss {
 			t.Errorf("%q: %q", out, rep.NotDefinitive)
 		}
 		if rep.State != StateFailed || rep.Definitive || !strings.HasPrefix(rep.NotDefinitive, "the dependencies could not be installed") || !strings.HasSuffix(rep.NotDefinitive, "; the tests of web are not run") {

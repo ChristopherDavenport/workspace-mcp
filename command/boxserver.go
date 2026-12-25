@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
@@ -109,7 +110,7 @@ func (o Options) NewBoxServer(ctx context.Context, b BoxServerOptions) (*BoxServ
 		}
 		bs.Units = units
 	}
-	plan, nw, names, err := o.boxPlan(cfg, b.Dir, self)
+	plan, nw, eco, err := o.boxPlan(ctx, cfg, b.Dir, self)
 	if err != nil {
 		return fail(err, true)
 	}
@@ -138,7 +139,7 @@ func (o Options) NewBoxServer(ctx context.Context, b BoxServerOptions) (*BoxServ
 	}
 	// The language set and the flags that make the place's program run the servers are
 	// the box's own to add when box.Options.Language names them.
-	opts := o.boxOptions(cfg, boxFlags{dir: b.Dir, maxRead: b.MaxRead, allowRW: b.AllowRW, allowPersistent: b.AllowPersistent}, m, nw, names, sets)
+	opts := o.boxOptions(cfg, boxFlags{dir: b.Dir, maxRead: b.MaxRead, allowRW: b.AllowRW, allowPersistent: b.AllowPersistent}, m, nw, eco, sets)
 	if err := checkRequest(opts.Request); err != nil {
 		return fail(err, true)
 	}
@@ -157,6 +158,14 @@ func (o Options) NewBoxServer(ctx context.Context, b BoxServerOptions) (*BoxServ
 		return fail(err, false)
 	}
 	bs.Server = srv
+	// The person is told what a new place gets, and by which of the project's files.
+	if len(eco) > 0 && b.Stderr != nil {
+		found := make([]string, len(eco))
+		for i, e := range eco {
+			found[i] = e.Name + " (" + e.Detected + ")"
+		}
+		fmt.Fprintf(b.Stderr, "%s: ecosystems: %s\n", o.name()+" box", strings.Join(found, ", "))
+	}
 	return bs, nil
 }
 

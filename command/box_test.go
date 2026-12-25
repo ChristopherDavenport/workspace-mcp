@@ -3,6 +3,7 @@ package command
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -342,12 +343,32 @@ func TestBoxExportSkill(t *testing.T) {
 func TestBoxPlan(t *testing.T) {
 	goDir := t.TempDir()
 	writeFile(t, goDir, "go.mod", "module example.com/x\n\ngo 1.26\n")
+	// A folder of a Rust project and two Go ones, none at its root.
+	folder := t.TempDir()
+	for _, f := range []string{"rs/Cargo.toml", "api/go.mod", "cli/go.mod"} {
+		if err := os.Mkdir(filepath.Join(folder, filepath.Dir(f)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, folder, f, "")
+	}
+	// A Go project at the root with a Rust one below it.
+	mixed := t.TempDir()
+	writeFile(t, mixed, "go.mod", "module example.com/x\n\ngo 1.26\n")
+	if err := os.Mkdir(filepath.Join(mixed, "rs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, mixed, "rs/Cargo.toml", "")
+	ended, end := context.WithCancel(context.Background())
+	end()
+	if _, _, _, err := (Options{}).boxPlan(ended, boxConfig{Image: "i"}, folder, "/bin/self"); !errors.Is(err, context.Canceled) {
+		t.Errorf("boxPlan with an ended context: %v, want context.Canceled", err)
+	}
 	const self = "/usr/local/bin/workspace-mcp"
 	for _, tc := range []struct {
 		name         string
 		internet     string
 		hosts        []string
-		dir          string // "go", "empty" or "missing"
+		dir          string // "go", "folder", "mixed", "empty" or "missing"
 		wantErr      bool
 		wantMode     string
 		wantHosts    []string
@@ -361,12 +382,14 @@ func TestBoxPlan(t *testing.T) {
 		{"on", "on", nil, "empty", false, "allow", []string{"*"}, []string{"none", "allow"}, true, nil},
 		{"an internet that is not one", "some", nil, "go", true, "", nil, nil, false, nil},
 		{"a location that is not there", "off", nil, "missing", true, "", nil, nil, false, nil},
+		{"projects below the location", "off", nil, "folder", false, "none", nil, []string{"none"}, false, []string{"cargo", "go"}},
+		{"a project at the root and another ecosystem below it", "off", nil, "mixed", false, "none", nil, []string{"none"}, false, []string{"cargo", "go"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := boxConfig{Image: "i"}
 			cfg.Network.Internet, cfg.Network.Allow = tc.internet, tc.hosts
-			dir := map[string]string{"go": goDir, "empty": t.TempDir(), "missing": filepath.Join(t.TempDir(), "missing")}[tc.dir]
-			opts, nw, names, err := Options{}.boxPlan(cfg, dir, self)
+			dir := map[string]string{"go": goDir, "folder": folder, "mixed": mixed, "empty": t.TempDir(), "missing": filepath.Join(t.TempDir(), "missing")}[tc.dir]
+			opts, nw, eco, err := Options{}.boxPlan(context.Background(), cfg, dir, self)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("no error")
@@ -397,6 +420,10 @@ func TestBoxPlan(t *testing.T) {
 			if len(opts.Ecosystems) == 0 {
 				t.Errorf("no ecosystems: the shipped ones are the maker's")
 			}
+			var names []string
+			for _, e := range eco {
+				names = append(names, e.Name)
+			}
 			if !slices.Equal(names, tc.wantNames) {
 				t.Errorf("ecosystem names %q, want %q", names, tc.wantNames)
 			}
@@ -408,9 +435,44 @@ func TestBoxPlan(t *testing.T) {
 // place's network and the ecosystem names boxPlan gave.
 func TestBoxRequestNamesTheNetworkAndEcosystems(t *testing.T) {
 	nw := &workspace.PlaceNetwork{Mode: "allow", Hosts: []string{"a.example"}}
-	opts := Options{}.boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, testMaker(t), nw, []string{"go"}, standardSets(t))
+	opts := Options{}.boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, testMaker(t), nw, []workspace.Ecosystem{{Name: "go"}}, standardSets(t))
 	if opts.Request.Network != nw || !slices.Equal(opts.Request.Ecosystems, []string{"go"}) {
 		t.Errorf("request network %+v ecosystems %q", opts.Request.Network, opts.Request.Ecosystems)
+	}
+}
+
+// TestBoxServerSaysItsEcosystems: a box server says on its log at start the
+// ecosystems its places get, each with its marker files, and nothing when there
+// are none.
+func TestBoxServerSaysItsEcosystems(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{"none", nil, ""},
+		{"at the root and below", []string{"go.mod", "tools/x/Cargo.toml"}, "workspace-mcp box: ecosystems: cargo (tools/x/Cargo.toml), go (go.mod)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, root := t.TempDir(), t.TempDir()
+			for _, f := range tc.files {
+				if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(f)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, dir, f, "")
+			}
+			cfg := writeFile(t, root, "box.json", fmt.Sprintf(`{"image": "i", "state_dir": %q, "lock_dir": %q}`,
+				filepath.Join(root, "state"), filepath.Join(root, "lock")))
+			var stderr bytes.Buffer
+			bs, err := Options{}.NewBoxServer(context.Background(), BoxServerOptions{Config: cfg, Dir: dir, Self: "/bin/self", Stderr: &stderr})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer bs.Close()
+			if got := stderr.String(); got != tc.want {
+				t.Errorf("the log says %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -456,11 +518,11 @@ func TestBoxRequestIsCheckedAtStart(t *testing.T) {
 				dir = goDir
 			}
 			const self = "/usr/local/bin/workspace-mcp"
-			_, nw, names, err := Options{}.boxPlan(tc.cfg, dir, self)
+			_, nw, eco, err := Options{}.boxPlan(context.Background(), tc.cfg, dir, self)
 			if err != nil {
 				t.Fatal(err)
 			}
-			opts := Options{}.boxOptions(tc.cfg, boxFlags{dir: dir}, testMaker(t), nw, names, standardSets(t))
+			opts := Options{}.boxOptions(tc.cfg, boxFlags{dir: dir}, testMaker(t), nw, eco, standardSets(t))
 			err = checkRequest(opts.Request)
 			if tc.want == "" {
 				if err != nil {

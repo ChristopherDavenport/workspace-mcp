@@ -5,6 +5,14 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: a box over a folder whose project is below its root now gets that project's ecosystem: its caches, its offline variables and its registry's hosts for `fetch`, as at the root, so a nested Rust project's check finds its crates in the cache (#31). The place statement of `serve --observe` names such projects too. A manifest in a `testdata` or example directory counts. A persistent place found again keeps the ecosystems of its first make.
+- Fixed: a Node check whose install lacks a package says that a `fetch` into the place brings it. It still said that a fetch does not help, which is so no longer since v0.0.26, but for pnpm 11 and later (ChristopherDavenport/agentworkspace#86).
+- Added: the box server says on its log at start which ecosystems it found, each with its marker files.
+- Changed: `place.Declared` takes a context, `Declared(ctx, root, ecosystems)`, looks below the root (agentecosystem's `Detect`), gives one member a name, and its `Detected` names the marker files by their paths (`api/go.mod, cli/go.mod`), for any entry made by agentecosystem's `FromConfig`, not only a shipped one; each path is cleaned and capped as `Render` cleans a text. An entry made by agentworkspace's `ecosystem.FromConfig` no longer has its marker file named, only its directory (nothing at the root).
+- Dependencies: requires agentecosystem and its `workspacemd` module v0.0.8 (from v0.0.7). The shipped ecosystems are taken from agentecosystem, no longer from agentworkspace's `ecosystem`.
+
 ## v0.0.26 - 2026-12-25
 
 - Fixed: the task a background process becomes says what it runs (`running: …`) as soon as it is handed back, so a client that reads its status at once is told (#37).
@@ -15,7 +23,7 @@ versions may break the API.
   - Security: a project's own files can no longer make a pnpm fetch run dependencies' build scripts or another pnpm, or load a global pnpmfile. Earlier versions let them.
   - A fetched package, of any ecosystem, reaches the place's checks and the places derived from it (ChristopherDavenport/agentworkspace#80).
   - An offline `pnpm install` after a fetch finds the metadata it needs (ChristopherDavenport/agentworkspace#81), on pnpm 10 and earlier; with pnpm 11 and later it cannot succeed yet (ChristopherDavenport/agentworkspace#86).
-  - A test file or other restored file that a build step changed is put back before the tests run, and a file it left at a literal path the check removes is taken out (ChristopherDavenport/agentworkspace#82). A check whose removed path is a link that leads out of its repository cannot run.
+  - A test file or other restored file that a build step changed is put back before the tests run, and a file it left at a literal path the check removes is taken out (ChristopherDavenport/agentworkspace#82). A check with a removed path that runs through a link out of its repository cannot run.
   - go runs on the version the project names when the shared module cache holds it, and fails where a newer one is named and the cache lacks it.
 
 ## v0.0.25 - 2026-12-25

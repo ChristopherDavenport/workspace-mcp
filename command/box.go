@@ -11,8 +11,8 @@ package command
 // goes through an egress proxy, which is this binary's hidden subcommand
 // `box egress ARGS...`: a sidecar runs it, and it serves
 // container.ProxyMain. The place's fetch goes through the same proxy, and its
-// ecosystems are the shipped ones, of which those the location is are
-// detected from --dir. The egress subcommand is internal: a person does not run
+// ecosystems are the shipped ones, of which those of --dir and the projects
+// below it are named. The egress subcommand is internal: a person does not run
 // it, and its flags are ProxyMain's.
 
 import (
@@ -32,15 +32,16 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ChristopherDavenport/agentecosystem"
 	"github.com/ChristopherDavenport/agentecosystem/checks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
 	"github.com/ChristopherDavenport/agentworkspace/container"
-	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/box"
 	lang "github.com/ChristopherDavenport/workspace-mcp/language"
+	"github.com/ChristopherDavenport/workspace-mcp/place"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
@@ -347,16 +348,16 @@ func boxNetwork(cfg boxConfig, sidecar *container.ProxySidecar) (*workspace.Plac
 
 // boxPlan is the maker's options for cfg over dir, with self, this binary, as
 // the place's offering and as the program of the egress sidecar and the fetch
-// proxy, which it runs as o's words followed by box egress. It also returns the place's network and the names of the ecosystems
-// dir is, which the request names. It reads dir, to detect the ecosystems, and
-// makes nothing.
-func (o Options) boxPlan(cfg boxConfig, dir, self string) (checkout.DockerOptions, *workspace.PlaceNetwork, []string, error) {
+// proxy, which it runs as o's words followed by box egress. It also returns the place's network and the ecosystems
+// of dir and the projects below it (place.Declared), which the request names. It
+// reads dir, to detect the ecosystems, and makes nothing.
+func (o Options) boxPlan(ctx context.Context, cfg boxConfig, dir, self string) (checkout.DockerOptions, *workspace.PlaceNetwork, []workspace.Ecosystem, error) {
 	sidecar := &container.ProxySidecar{Binary: self, Args: o.words("box", "egress")}
 	nw, networks, placeProxy, err := boxNetwork(cfg, sidecar)
 	if err != nil {
 		return checkout.DockerOptions{}, nil, nil, err
 	}
-	all, err := ecosystem.Defaults()
+	all, err := agentecosystem.Defaults()
 	if err != nil {
 		return checkout.DockerOptions{}, nil, nil, fmt.Errorf("ecosystems: %w", err)
 	}
@@ -365,9 +366,10 @@ func (o Options) boxPlan(cfg boxConfig, dir, self string) (checkout.DockerOption
 		return checkout.DockerOptions{}, nil, nil, fmt.Errorf("--dir %s: %w", dir, err)
 	}
 	defer root.Close()
-	var names []string
-	for _, e := range ecosystem.Detect(root) {
-		names = append(names, e.Name())
+	eco := place.Declared(ctx, root, all)
+	// An ended ctx gives none, which must not pass for a dir with none.
+	if err := ctx.Err(); err != nil {
+		return checkout.DockerOptions{}, nil, nil, err
 	}
 	opts := checkout.DockerOptions{
 		StateDir:   cfg.StateDir,
@@ -384,18 +386,22 @@ func (o Options) boxPlan(cfg boxConfig, dir, self string) (checkout.DockerOption
 	if cfg.Services != nil {
 		opts.Services = cfg.Services.Options()
 	}
-	return opts, nw, names, nil
+	return opts, nw, eco, nil
 }
 
 // boxOptions are the box's options for cfg, the flags f, the maker m, the
-// place's network nw, the ecosystem names the request names (from boxPlan) and
-// sets, the sets the places' offering serves.
+// place's network nw, the ecosystems whose names the request names (from
+// boxPlan) and sets, the sets the places' offering serves.
 // Each place is made over f.dir from cfg's image and limits. Its offering is
 // this binary, mounted in the place, which serves the place's own directory:
 // the directory the maker starts the place in, which is the descriptor's root.
 // Offer omits --max-read when the read limit is zero. MaxReadBytes is the
 // read limit; the box sets no MaxLimits.
-func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, nw *workspace.PlaceNetwork, names []string, sets []toolset.Builder) box.Options {
+func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, nw *workspace.PlaceNetwork, eco []workspace.Ecosystem, sets []toolset.Builder) box.Options {
+	var names []string
+	for _, e := range eco {
+		names = append(names, e.Name)
+	}
 	maxRead := f.maxRead
 	var services box.Services
 	if cfg.Services != nil {

@@ -186,11 +186,21 @@ The config is one JSON object, and an unknown field is refused:
 | `check_kept_runs` | how many runs' output the maker keeps for each place; zero is the maker's default (8). The box reads the number back from the maker, which the result reports and `check_output` expires by |
 | `check_clip_bytes` | how much of the end of a command's output a check's result carries; zero is 4096 |
 
-A place's ecosystems are the shipped ones, and those the `--dir` project is
-(its `go.mod`, for one), detected when the server starts and named in each
-`make`. `fetch` brings in the dependencies of those ecosystems through the
-fetch proxy, which is always set, whatever `network.internet` says. The
-config names no ecosystem.
+A place's ecosystems are those of the shipped ones that the `--dir` project is
+(its `go.mod`, for one), at its root or in a directory below it (agentecosystem's
+`Detect`), found when the server starts. A project below the root brings what
+one at the root does: the host's caches of its ecosystem are laid into the
+place, its offline variables are set there, and `fetch` may ask its registry's
+hosts. The search goes at most 4 directories down and reads at most 5000, skips
+`node_modules`, `vendor`, `target`, `dist`, `build`, `venv`, `__pycache__` and
+names starting with `.`, and of a nest counts only the top; files git ignores or
+does not track count too, as do those in a `testdata` or example directory. The
+names are in each `make`'s request, in the place statement and, with their
+files, on a line of the server's log at start, for you to see. A persistent
+place found again keeps the ecosystems of its first make; return or abandon it
+for new ones. `fetch` brings in the dependencies of those ecosystems through the
+fetch proxy, which is always set, whatever `network.internet` says. The config
+names no ecosystem.
 
 A session serves these tool sets, one **set for the harness** only when it asks for it
 by ID (see below), one more when checks are configured, and the
@@ -283,7 +293,7 @@ shared module cache has to hold the newer one, or the check fails.
 A Rust project gets `rust-test`. A Node project with a lockfile of npm's or pnpm's gets `typescript-test`: vitest, jest or
 `node --test`, as its `test` script names (agentecosystem's `docs/node-checks.md` has the rules). In a box the
 dependencies are first installed from the lockfile, offline, so the packages have to be in the cache of the server's
-machine. In `serve` nothing is installed, since `npm ci` removes `node_modules`. The build step then runs the `build`
+machine or brought by a `fetch` into the place (with pnpm 11 and later a fetch does not help yet). In `serve` nothing is installed, since `npm ci` removes `node_modules`. The build step then runs the `build`
 script of the workspace members the tests need, or the project's `pretest`: project code, which in `serve` writes your own
 `dist`. A build script runs with your tests already laid back. In a box a test it changed is put back before the tests
 run, and a note says so; in `serve` it is not. Either way its other output is what the tests run over, so read a changed
@@ -1009,8 +1019,10 @@ Three things a host must know about the offering:
   `Remote.Place` reads the place statement a server serves, and `SSH` dials
   a directory on another machine.
 - `place`: the place statement: `Render`, the one fixed text a model reads,
-  `Declared`, the ecosystems a local project declares, and `Observe`, the
-  toolchains on the place's path.
+  `Declared`, the ecosystems a local project declares at its root or below it
+  (the names a box puts in its `make` request and its statement, for the person
+  to see; each brings its caches, offline variables and registry hosts wherever
+  the project is), and `Observe`, the toolchains on the place's path.
 - `unit`: MCP servers in containers of their own, a box's units. `box` takes
   them through an interface and imports no docker code.
 - `command`: `serve` and `box` as a library.

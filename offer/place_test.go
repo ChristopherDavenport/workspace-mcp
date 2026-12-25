@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ChristopherDavenport/agentecosystem"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -160,7 +161,7 @@ func TestObservingAddsTheDeclaredAndObservedMembers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "tool.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	eco, err := ecosystem.FromConfig("tool", ecosystem.Config{Detect: []string{"tool.json"}, Version: []string{"sh", "-c", "echo tool-1.0"}})
+	eco, err := agentecosystem.FromConfig("tool", agentecosystem.Config{Detect: []string{"tool.json"}, Version: []string{"sh", "-c", "echo tool-1.0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +172,7 @@ func TestObservingAddsTheDeclaredAndObservedMembers(t *testing.T) {
 	cs := placeClient(t, srv)
 	want := strings.Join([]string{
 		"The place you work in:",
-		"Ecosystem tool [declared].",
+		"Ecosystem tool [declared]: detected by tool.json.",
 		"Toolchains [observed]: sh tool-1.0.",
 	}, "\n")
 	if got := cs.InitializeResult().Instructions; got != want {
@@ -191,7 +192,7 @@ func TestTheObservationEndsWithTheServersDone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "tool.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	eco, err := ecosystem.FromConfig("tool", ecosystem.Config{Detect: []string{"tool.json"}, Version: []string{"sleep", "60"}})
+	eco, err := agentecosystem.FromConfig("tool", agentecosystem.Config{Detect: []string{"tool.json"}, Version: []string{"sleep", "60"}})
 	if err != nil {
 		t.Fatal(err)
 	}

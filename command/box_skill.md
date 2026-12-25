@@ -31,8 +31,8 @@ Use the standard tools as you would on any machine. The place usually has
 no network, so bring in dependencies with `fetch`. Its arguments are:
 
 - `ecosystem`: the ecosystem. The box's ecosystems are the shipped ones; the
-  place's are those the location's project is (detected at start, e.g. `go`
-  for a go.mod), which the place statement lists.
+  place's are those of the location's projects, at its root or below it
+  (detected at start, e.g. `go` for a go.mod), which the place statement lists.
 - `dir`: the directory the dependencies are added in, relative to the
   location. Empty means the location itself.
 - `add`: the packages to add, as the ecosystem names them.

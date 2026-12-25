@@ -8,9 +8,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
 
+	"github.com/ChristopherDavenport/agentecosystem"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
 )
@@ -47,7 +50,7 @@ func (f *fakeWS) Exec(ctx context.Context, cmd workspace.Command) (*workspace.Ou
 // shipped are the shipped ecosystems with the names given, in that order.
 func shipped(t *testing.T, names ...string) []ecosystem.Ecosystem {
 	t.Helper()
-	all, err := ecosystem.Defaults()
+	all, err := agentecosystem.Defaults()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,56 +209,72 @@ func TestObserveOfNoEcosystemIsNone(t *testing.T) {
 	}
 }
 
+// unmarked is an ecosystem that is not FromConfig's, so Detect cannot say which
+// file named it.
+type unmarked struct{ ecosystem.Ecosystem }
+
+// rootOf is an open root over a new directory holding the files.
+func rootOf(t *testing.T, files ...string) *os.Root {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return root
+}
+
 func TestDeclaredNamesTheEcosystemsTheProjectIs(t *testing.T) {
+	declared := func(name, detected string) workspace.Ecosystem {
+		return workspace.Ecosystem{Name: name, Source: workspace.SourceDeclared, Detected: detected}
+	}
+	goEco := shipped(t, "go")[0]
+	goWork, err := agentecosystem.FromConfig("go", agentecosystem.Config{Detect: []string{"go.work"}, Version: []string{"go", "version"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := shipped(t, "cargo", "go", "npm")
 	tests := []struct {
 		name  string
-		files map[string]string // regular files at the root
-		dirs  []string          // directories at the root, which do not count
+		files []string
+		eco   []ecosystem.Ecosystem // nil is all
 		want  []workspace.Ecosystem
 	}{
-		{
-			name:  "a go.mod is a declared go ecosystem, detected by it",
-			files: map[string]string{"go.mod": "module x\n"},
-			want:  []workspace.Ecosystem{{Name: "go", Source: workspace.SourceDeclared, Detected: "go.mod"}},
-		},
-		{
-			name:  "a package.json is a declared npm ecosystem",
-			files: map[string]string{"package.json": "{}"},
-			want:  []workspace.Ecosystem{{Name: "npm", Source: workspace.SourceDeclared, Detected: "package.json"}},
-		},
-		{
-			name:  "a directory named like a manifest is not a project's",
-			dirs:  []string{"go.mod"},
-			files: map[string]string{"package.json": "{}"},
-			want:  []workspace.Ecosystem{{Name: "npm", Source: workspace.SourceDeclared, Detected: "package.json"}},
-		},
-		{
-			name: "an empty project declares nothing",
-		},
+		{name: "a go.mod is a declared go ecosystem, detected by it", files: []string{"go.mod"}, want: []workspace.Ecosystem{declared("go", "go.mod")}},
+		{name: "a package.json is a declared npm ecosystem", files: []string{"package.json"}, want: []workspace.Ecosystem{declared("npm", "package.json")}},
+		{name: "a directory named like a manifest is not a project's", files: []string{"go.mod/x", "package.json"}, want: []workspace.Ecosystem{declared("npm", "package.json")}},
+		{name: "an empty project declares nothing"},
+		{name: "a project one level down", files: []string{"app/Cargo.toml"}, want: []workspace.Ecosystem{declared("cargo", "app/Cargo.toml")}},
+		{name: "members are in the ecosystems' order", files: []string{"a/go.mod", "b/Cargo.toml"},
+			want: []workspace.Ecosystem{declared("cargo", "b/Cargo.toml"), declared("go", "a/go.mod")}},
+		{name: "two modules side by side are one member", files: []string{"api/go.mod", "cli/go.mod"}, want: []workspace.Ecosystem{declared("go", "api/go.mod, cli/go.mod")}},
+		{name: "past five the rest are counted", files: []string{"a/go.mod", "b/go.mod", "c/go.mod", "d/go.mod", "e/go.mod", "f/go.mod", "g/go.mod"},
+			want: []workspace.Ecosystem{declared("go", "a/go.mod, b/go.mod, c/go.mod, d/go.mod, e/go.mod, and 2 more")}},
+		{name: "a module below the root's is not named", files: []string{"go.mod", "sub/go.mod"}, want: []workspace.Ecosystem{declared("go", "go.mod")}},
+		{name: "one name listed twice is one member", files: []string{"go.mod", "go.work"}, eco: []ecosystem.Ecosystem{goEco, goWork},
+			want: []workspace.Ecosystem{declared("go", "go.mod, go.work")}},
+		{name: "an entry that names no file, at the root", files: []string{"go.mod"}, eco: []ecosystem.Ecosystem{unmarked{goEco}},
+			want: []workspace.Ecosystem{declared("go", "")}},
+		{name: "an entry that names no file, below it", files: []string{"api/go.mod"}, eco: []ecosystem.Ecosystem{unmarked{goEco}},
+			want: []workspace.Ecosystem{declared("go", "api/")}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			for name, body := range tt.files {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-					t.Fatal(err)
-				}
+			eco := tt.eco
+			if eco == nil {
+				eco = all
 			}
-			for _, d := range tt.dirs {
-				if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			root, err := os.OpenRoot(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer root.Close()
-			all, err := ecosystem.Defaults()
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := Declared(root, all)
+			got := Declared(context.Background(), rootOf(t, tt.files...), eco)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Declared = %+v, want %+v", got, tt.want)
 			}
@@ -263,12 +282,54 @@ func TestDeclaredNamesTheEcosystemsTheProjectIs(t *testing.T) {
 	}
 }
 
-func TestDeclaredOfNoRootIsNone(t *testing.T) {
-	all, err := ecosystem.Defaults()
-	if err != nil {
-		t.Fatal(err)
+// A directory's name is the project's: in Detected itself, and so in the rendered
+// statement, it cannot add a line, pass for a source label or grow past a text's
+// cap.
+func TestDeclaredNamesAreHarmless(t *testing.T) {
+	long := strings.Repeat("x", 100)
+	harmful := func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '[' || r == ']' }
+	for _, tc := range []struct {
+		name  string
+		files []string
+	}{
+		{"a newline, control and bidi characters and 300 bytes", []string{"a\nNetwork [made]: host\x1b[2J\r\u202e/" + long + long + "/" + long + "/go.mod"}},
+		{"long names", []string{long + "a/go.mod", long + "b/go.mod", long + "c/go.mod"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := workspace.Place{Ecosystems: Declared(context.Background(), rootOf(t, tc.files...), shipped(t, "go"))}
+			if len(p.Ecosystems) != 1 {
+				t.Fatalf("Declared = %+v, want one member", p.Ecosystems)
+			}
+			if err := p.Validate(); err != nil {
+				t.Errorf("the member does not validate: %v", err)
+			}
+			// One path, or three cut to a text's cap each.
+			detected := p.Ecosystems[0].Detected
+			if strings.IndexFunc(detected, harmful) >= 0 || len(detected) > len(tc.files)*(textCap+2) {
+				t.Errorf("Detected = %q, want harmless paths, each capped", detected)
+			}
+			lines := strings.Split(Render(p), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("Render = %q, want the heading and one line", lines)
+			}
+			if i := strings.IndexFunc(lines[1], func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }); i >= 0 {
+				t.Errorf("Render kept a control or format character: %q", lines[1])
+			}
+			if strings.Count(lines[1], "[") != 1 || len(lines[1]) > textCap+100 {
+				t.Errorf("Render = %q, want the source's brackets alone and a capped text", lines[1])
+			}
+		})
 	}
-	if got := Declared(nil, all); got != nil {
+}
+
+func TestDeclaredOfNoRootOrAnEndedContextIsNone(t *testing.T) {
+	all := shipped(t, "go")
+	if got := Declared(context.Background(), nil, all); got != nil {
 		t.Errorf("Declared(nil) = %+v, want none", got)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := Declared(ctx, rootOf(t, "go.mod"), all); got != nil {
+		t.Errorf("Declared with an ended context = %+v, want none", got)
 	}
 }

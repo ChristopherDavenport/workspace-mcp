@@ -87,7 +87,7 @@ func TestSelfReachesMainInTheBoxesCommandLines(t *testing.T) {
 	o := Options{Self: []string{"workspace-mcp"}}
 	cfg := boxConfig{Image: "i"}
 	cfg.Network.Internet = "on"
-	plan, nw, names, err := o.boxPlan(cfg, t.TempDir(), "/usr/local/bin/dax")
+	plan, nw, eco, err := o.boxPlan(context.Background(), cfg, t.TempDir(), "/usr/local/bin/dax")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestSelfReachesMainInTheBoxesCommandLines(t *testing.T) {
 	if plan.FetchProxy == nil || !slices.Equal(plan.FetchProxy.Args, egress) {
 		t.Errorf("fetch proxy %+v, want args %q", plan.FetchProxy, egress)
 	}
-	opts := o.boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nw, names, standardSets(t))
+	opts := o.boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nw, eco, standardSets(t))
 	want := []string{offeringPath, "workspace-mcp", "serve", "--dir", "/work", "--processes", "--observe"}
 	if got := opts.Offer(workspace.Made{Descriptor: workspace.Descriptor{Root: "/work"}}); !slices.Equal(got, want) {
 		t.Errorf("offer argv %q, want %q", got, want)

@@ -85,7 +85,7 @@ type ServeOptions struct {
 	// default: a server reads nothing of the place unless the program asks.
 	Observe bool
 	// Ecosystems are the languages that Observe looks for. nil is
-	// ecosystem.Defaults.
+	// agentecosystem.Defaults.
 	Ecosystems []ecosystem.Ecosystem
 	// Statement, when set, is the place statement read at each read of the
 	// resource workspace:///place, for a place made after the server starts
