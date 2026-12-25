@@ -277,16 +277,17 @@ against a test process that deliberately forges the test tool's event stream, no
 is accepted. A pass is "definitive" only in the narrow sense the result says, never a proof of correctness.
 
 A Go check runs on the Go version the project asks for: the installed go, or the newer one its `go.mod` (or `go.work`)
-names, taken from the module cache or downloaded where `GOPROXY` allows. A box sets `GOSUMDB=off`, with which go refuses
-a toolchain it would switch to, so there only the image's own go runs.
+names, taken from the module cache or downloaded where `GOPROXY` allows. A box sets `GOPROXY=off`, so there the
+shared module cache has to hold the newer one, or the check fails.
 
 A Rust project gets `rust-test`. A Node project with a lockfile of npm's or pnpm's gets `typescript-test`: vitest, jest or
 `node --test`, as its `test` script names (agentecosystem's `docs/node-checks.md` has the rules). In a box the
 dependencies are first installed from the lockfile, offline, so the packages have to be in the cache of the server's
 machine. In `serve` nothing is installed, since `npm ci` removes `node_modules`. The build step then runs the `build`
 script of the workspace members the tests need, or the project's `pretest`: project code, which in `serve` writes your own
-`dist`. A build script runs with your tests already laid back and could change them, so read a changed one as you would
-a changed test. Where no `test` script is understood, `npm test` or `pnpm test` runs as it is; one member's that is not
+`dist`. A build script runs with your tests already laid back. In a box a test it changed is put back before the tests
+run, and a note says so; in `serve` it is not. Either way its other output is what the tests run over, so read a changed
+build script as you would a changed test. Where no `test` script is understood, `npm test` or `pnpm test` runs as it is; one member's that is not
 is left out. Either way a pass is not definitive, with the reason, as it is where a `package.json` changed or appeared
 that no check was made from. An
 install that fails fails the check, and is not definitive, unless the lockfile is out of step with `package.json`. A
@@ -329,9 +330,11 @@ runs, and a program that resolves inside the served directory, or is not found, 
 `checks` in the config names checks: `{ "<name>": {"plan": ..., "refuse_writes":
 bool, "description": "..."} }`. A name is `[a-z][a-z0-9_-]{0,39}`. The plan is
 agentworkspace's `Plan` as JSON: a `build` step (commands run in one container,
-no project code meant to run in it), a `run` step (each command in a container
+which may run project code), a `run` step (each command in a container
 of its own, where the person's tests run), the `restore` patterns laid over the
-tree from the pin, the `remove` patterns, and bounds. Paths are relative to the
+tree from the pin, before the build and again before the run step, the `remove`
+patterns, and bounds. What else a build writes stays, so a hostile one can still
+forge a pass. Paths are relative to the
 location, and `{out}` names a directory the build step writes and the run step
 reads. A restore pattern is agentworkspace's `RestorePattern`: a path, `**/name`
 (a file name at any depth), `**/<glob>` (`**/*_test.go`: a glob in the final

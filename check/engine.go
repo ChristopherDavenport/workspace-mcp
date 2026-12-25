@@ -986,6 +986,7 @@ var knownNotes = []*regexp.Regexp{
 	regexp.MustCompile(`^[^/\x00-\x1f][^\x00-\x1f]* has no tree name: its exclude rules are over the \d+ bytes the maker records$`),
 	regexp.MustCompile(`^the baseline build did not finish cleanly: (command \d+ exited -?\d+|its output passed the bound|it timed out|its exit statuses are not known|\d+ commands did not run)(, (command \d+ exited -?\d+|its output passed the bound|it timed out|its exit statuses are not known|\d+ commands did not run))*; what was built is kept$`),
 	regexp.MustCompile(`^the build container ended during build command \d+, so the commands after it did not run$`),
+	regexp.MustCompile(`^the build step changed what the plan restores or removes: \d+ put back or removed again before the run step: [^/\x00-\x1f][^\x00-\x1f]*$`),
 	regexp.MustCompile(`^the plan's time was spent in the build step, so the run step did not run$`),
 	regexp.MustCompile(`^the output of \{out\} was dropped because the place ended$`),
 	regexp.MustCompile(`^out/[^/\x00-\x1f][^\x00-\x1f]* (is not a regular file, so it was not kept|could not be opened, so it was not kept|would pass the \d+ bytes kept in all, so it was not kept)$`),
