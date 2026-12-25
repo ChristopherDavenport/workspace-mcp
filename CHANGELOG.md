@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.27 - 2026-12-25
 
 - Fixed: a box over a folder whose project is below its root now gets that project's ecosystem: its caches, its offline variables and its registry's hosts for `fetch`, as at the root, so a nested Rust project's check finds its crates in the cache (#31). The place statement of `serve --observe` names such projects too. A manifest in a `testdata` or example directory counts. A persistent place found again keeps the ecosystems of its first make.
 - Fixed: a Node check whose install lacks a package says that a `fetch` into the place brings it. It still said that a fetch does not help, which is so no longer since v0.0.26, but for pnpm 11 and later (ChristopherDavenport/agentworkspace#86).
