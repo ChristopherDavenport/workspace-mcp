@@ -162,6 +162,36 @@ func TestAPlaceFoundAgainIsReadAsFoundAndSaysSo(t *testing.T) {
 	}
 }
 
+// An earlier session can have changed the script a Node check is read from, so a pass in a
+// place found again is no proof; in a place just made it can be.
+func TestANodeCheckOfAPlaceFoundAgainIsNotProof(t *testing.T) {
+	for _, found := range []bool{false, true} {
+		m := newCheckMaker(t)
+		writeTree(t, m.dir, map[string]string{
+			"package.json": `{"name":"m","scripts":{"test":"node --test"}}`,
+			"a.test.js":    "import { test } from 'node:test'\ntest('adds', () => {})\n",
+			"go.mod":       "module m\n",
+		})
+		o := m.options()
+		o.KeptRuns = 8
+		o.Allow.Persistent = true
+		o.EcosystemChecks = EcosystemChecks{Enabled: []string{"go", "typescript"}}
+		o.Persistent = func(context.Context, string) (workspace.Made, bool, error) {
+			return workspace.Made{ID: "0123456789ff", Descriptor: workspace.Descriptor{Root: m.dir}, Place: fakePlace(), Persistent: true}, found, nil
+		}
+		srv := newBox(t, o)
+		mustOK(t, cli{t: t, r: client(t, srv)}, "make", `{"persistent":true}`)
+		cs := lastEngineChecks(t, srv)
+		node, ok := cs["typescript-test"]
+		if !ok || slices.Contains(node.Unproven, foundNodeCheck) != found {
+			t.Errorf("found %v: %v, %q", found, ok, node.Unproven)
+		}
+		if u := cs["go-test"].Unproven; len(u) != 0 {
+			t.Errorf("go, found %v: %q", found, u)
+		}
+	}
+}
+
 func TestANoPinPlaceRunsADerivedCheckAndSaysTheTestsWereNotRestored(t *testing.T) {
 	m, c := ecoKit(t, map[string]string{"go.mod": "module m\n"}, []string{"go"}, nil)
 	calls := 0

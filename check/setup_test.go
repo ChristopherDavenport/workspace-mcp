@@ -116,6 +116,26 @@ func TestEveryUnprovenReasonMakesAPassNotDefinitive(t *testing.T) {
 	}
 }
 
+func TestAnUnprovenReasonLeavesAFailureDefinitive(t *testing.T) {
+	ck := Check{Unproven: []string{"the tests of web are not run"}}
+	for _, exit := range []int{0, 1} {
+		if rep, _ := expectRun(t, ck, "gotest-fail.jsonl", exit, nil); rep.State != StateFailed || !rep.Definitive {
+			t.Errorf("exit %d: %s, %v, %q", exit, rep.State, rep.Definitive, rep.NotDefinitive)
+		}
+	}
+}
+
+func TestAPackageNamedLikePnpmsErrorIsNotALockfileOutOfStep(t *testing.T) {
+	if lockfileBehind(" ERR_PNPM_NO_OFFLINE_TARBALL  https://registry.npmjs.org/ERR_PNPM_NO_LOCKFILE/-/x.tgz\n") {
+		t.Error("a package's name is taken for pnpm's error")
+	}
+	for _, said := range []string{" ERR_PNPM_NO_LOCKFILE  Cannot install", "Scope: all\n[ERR_PNPM_OUTDATED_LOCKFILE] Cannot install"} {
+		if !lockfileBehind(said) {
+			t.Errorf("not seen: %q", said)
+		}
+	}
+}
+
 // installer answers a run whose setup command printed out and exited with exit; the run
 // step runs all the same, as a maker's does, without what was to be installed.
 type installer struct {
@@ -393,6 +413,10 @@ func TestAFailureAtExitZeroIsNamed(t *testing.T) {
 		if got := (&Tests{Failed: 1, Failures: []TestFailure{tt.failure}}).firstFailure(tt.ecosystem); got != tt.want {
 			t.Errorf("%+v: %q", tt.failure, got)
 		}
+	}
+	long := strings.Repeat("é", 5000)
+	if got := (&Tests{Failures: []TestFailure{{Package: long, Test: long}}}).firstFailure("go"); len(got) > 500 {
+		t.Errorf("%d bytes of a name", len(got))
 	}
 	if got := (&Tests{Failed: 1}).firstFailure("go"); got != "" {
 		t.Errorf("no failure kept: %q", got)

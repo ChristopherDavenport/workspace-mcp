@@ -8,6 +8,7 @@ import (
 	"io"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,8 @@ const (
 	maxFailuresShown = 20
 	maxFailureOutput = 1 << 10
 	maxUnprovenShown = 10
+	// maxNameInWhy bounds a package's or a test's name in a result's why, which the status repeats.
+	maxNameInWhy = 200
 	// maxUnreachedShown is how many package.json files with no check are named.
 	maxUnreachedShown = 5
 	// maxInstallRead is how much of the start of a failed setup's output is searched for
@@ -192,10 +195,13 @@ func clipStart(s string, n int) string {
 	return strings.ToValidUTF8(s[:n], "")
 }
 
+// pnpm starts a line with the name of its error; a package's name may hold it elsewhere.
+var pnpmLockfileBehind = regexp.MustCompile(`(?m)^\W*ERR_PNPM_(OUTDATED|NO)_LOCKFILE\b`)
+
 // lockfileBehind says whether the package manager refused to install because the lockfile
 // is not there or does not hold what package.json asks for.
 func lockfileBehind(printed string) bool {
-	return strings.Contains(printed, "ERR_PNPM_OUTDATED_LOCKFILE") || strings.Contains(printed, "ERR_PNPM_NO_LOCKFILE") ||
+	return pnpmLockfileBehind.MatchString(printed) ||
 		strings.Contains(printed, "code EUSAGE") && strings.Contains(printed, "`npm ci`") && strings.Contains(printed, "can only install")
 }
 
@@ -409,6 +415,9 @@ func (e *Engine) applyExpect(r *checkRun, ck Check, j judgement, built bool) {
 	if ck.InPlace && len(ck.Expect) > 0 {
 		notDef("the list of tests the run is held to was read from the served directory when the server started, which the session can write later")
 	}
+	if r.definitive && (r.state != StatePassed || r.tests != nil && r.tests.Failed > 0) {
+		return // what was not run does not make a failure less of one
+	}
 	for i, u := range ck.Unproven {
 		if i == maxUnprovenShown {
 			notDef(fmt.Sprintf("%d more reasons of the ecosystem's are not shown", len(ck.Unproven)-i))
@@ -424,6 +433,7 @@ func (t *Tests) firstFailure(ecosystem string) string {
 		return ""
 	}
 	f := t.Failures[0]
+	f.Package, f.Test = clipStart(f.Package, maxNameInWhy), clipStart(f.Test, maxNameInWhy)
 	switch {
 	case f.Test == "" && f.Package == "":
 		return "; the first is of no test, and is in tests.failures"

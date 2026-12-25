@@ -19,6 +19,9 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/check"
 )
 
+// foundNodeCheck is why a pass of a Node check is not definitive in a place found again.
+const foundNodeCheck = "what this check runs was read from this place's own package.json and lockfile when the place was opened again, which an earlier session could have changed"
+
 // deriveChecks completes the session's check set from the place's projects, at make and
 // before any call of the model: the checks an ecosystem has (go-test, go-vet for a Go
 // module) found by their marker files through the place's own files, and added to the
@@ -48,6 +51,12 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 		return nil
 	}
 	if found {
+		for i := range ds {
+			// A Node check's commands are read from package.json, not fixed as the others' are.
+			if ds[i].Ecosystem == "typescript" {
+				ds[i].Default.Unproven = append(ds[i].Default.Unproven, foundNodeCheck)
+			}
+		}
 		// The list of tests is the one recorded when the place was first made: the files now
 		// may have lost tests the model deleted in an earlier session, which the run restores.
 		if rec, ok := s.srv.keptChecks(made.ID); ok {
