@@ -69,13 +69,29 @@ func newKitFiles(t *testing.T, content map[string]string, edit func(*Options)) *
 		}
 	}
 	// The servers are told of what changed through git, so the place is a repository.
-	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
+	initRepo(t, dir)
+	return newKitAt(t, dir, edit)
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
+}
+
+func initRepo(t *testing.T, dir string) {
+	t.Helper()
+	git(t, dir, "init", "-q")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-q", "--allow-empty", "-m", "init")
+}
+
+// newKitAt is a kit that serves dir as it is.
+func newKitAt(t *testing.T, dir string, edit func(*Options)) *kit {
+	t.Helper()
 	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
 	if err != nil {
 		t.Fatal(err)

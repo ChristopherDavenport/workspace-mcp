@@ -1311,6 +1311,14 @@ func TestTheCheckToolsClaimSomethingBeforeAPlaceIsMade(t *testing.T) {
 	if err != nil || len(f.Calls) != 2 || !strings.HasPrefix(f.Calls[0].Text, "place:") || f.Calls[1].Text != "check:status" {
 		t.Errorf("check_status after make claims %+v, %v", f.Calls, err)
 	}
+	// A dir only filters in a box: it is claimed, and nothing is looked for.
+	f, err = r.Facts(bounded(t), call(toolCheckStatus, `{"dir":"nope"}`))
+	if err != nil || len(f.Calls) != 2 || f.Calls[1].Text != "check:status:nope" {
+		t.Errorf("check_status with a dir claims %+v, %v", f.Calls, err)
+	}
+	if text, isErr := callText(t, r, toolCheckStatus, `{"dir":"nope"}`); isErr || !strings.Contains(text, `"note":"no check runs at or below \"nope\""`) {
+		t.Errorf("check_status with a dir: %q, %v", text, isErr)
+	}
 }
 
 // The location a reader names a report's files from is the place's root less its work

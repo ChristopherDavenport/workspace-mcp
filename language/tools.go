@@ -144,6 +144,7 @@ func (t *toolkit) position(ctx context.Context, name, stamp, file string, line, 
 func (t *toolkit) server() agenttool.Tool {
 	desc := "Show, start or stop the language servers of this workspace. " +
 		"action status lists every server: its ecosystem, directory, state (off, starting, ready or failed), command and how many times it was started; for a failed one, what it printed; for one stopped to make room, what for; and what the search for the servers cut or noted. " +
+		"A query of a file adds the server of the file's own project, marked added, when that project lies deeper than the one whose server covers the file, or none does, and it is in a git repository of the workspace that does not ignore it. " +
 		"action rescan searches the workspace for projects again (after you add one): it stops nothing, reports the servers added and removed, and is refused while a server is starting or ready, since a changed set of servers makes the manager again: stop them first. " +
 		"Starting a server runs it, and a language server runs the project's code to analyse it; a start needs the server's own configuration to allow it. " +
 		"A query (definition, references, hover, symbols of a file, rename, diagnostics of a file) starts the server that covers its file when it is allowed; nothing restarts a server that failed, and start does. " +
@@ -308,10 +309,19 @@ func fileTool[A any](t *toolkit, name, desc, def, field string, run func(ctx con
 			if err != nil {
 				return agenttool.Result{}, err
 			}
+			raw, _ := json.Marshal(in) // arguments just read from JSON
+			rel, named := t.relOf(raw, field)
+			// A session that claims has had the project looked for in the claim.
+			if named && !t.claimed.Load() {
+				t.locate(ctx, m, rel)
+			}
 			before := m.Status()
 			a, err := run(ctx, m, in)
 			if err != nil {
 				return agenttool.Result{}, err
+			}
+			if named {
+				a.lines = append(a.lines, t.withheld(ctx, m, rel)...)
 			}
 			return t.result(append(startedLines(a.meta, before), a.lines...)), nil
 		}, t.claim(name, def, field)))
@@ -341,26 +351,30 @@ func (t *toolkit) claim(name, def, field string) agenttool.Option {
 	})
 }
 
+// relOf is the file raw's field names, as the manager names it; false for none.
+func (t *toolkit) relOf(raw json.RawMessage, field string) (string, bool) {
+	var m map[string]json.RawMessage
+	var file string
+	if json.Unmarshal(raw, &m) != nil || json.Unmarshal(m[field], &file) != nil || file == "" {
+		return "", false
+	}
+	rel, err := t.files.Rel(file)
+	return rel, err == nil
+}
+
 // startSubject is the subject of the start a query on the file in raw's field
 // would make, and the pair it starts; "" and none when there is none: no file,
 // no pair covers it, or its server runs.
 func (t *toolkit) startSubject(ctx context.Context, raw json.RawMessage, field string) (string, []string) {
-	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) != nil {
-		return "", nil
-	}
-	var file string
-	if json.Unmarshal(m[field], &file) != nil || file == "" {
-		return "", nil
-	}
-	rel, err := t.files.Rel(file)
-	if err != nil {
+	rel, ok := t.relOf(raw, field)
+	if !ok {
 		return "", nil
 	}
 	mgr, err := t.p.manager(ctx, t.ws)
 	if err != nil {
 		return "", nil
 	}
+	t.locate(ctx, mgr, rel)
 	best, ok := mgr.PairFor(rel)
 	if !ok || (best.State != lsp.StateOff && best.State != lsp.StateFailed) {
 		return "", nil

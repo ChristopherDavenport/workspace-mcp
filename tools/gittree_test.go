@@ -209,12 +209,12 @@ func TestGitTreeNameRunsNoFilter(t *testing.T) {
 	}
 	write("b.txt", "untracked\n")
 	f := newWS(t, dir)
-	_, n1, err := gitTreeName(context.Background(), f, ".", false)
+	_, n1, err := gitTreeName(context.Background(), f, ".", false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	write("a.txt", "changed\n")
-	_, n2, err := gitTreeName(context.Background(), f, ".", false)
+	_, n2, err := gitTreeName(context.Background(), f, ".", false, true)
 	if err != nil || n1 == n2 {
 		t.Fatalf("a change under a filter attribute: %v, same %v", err, n1 == n2)
 	}

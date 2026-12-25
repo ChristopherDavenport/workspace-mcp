@@ -18,9 +18,12 @@
 package language
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -75,10 +78,11 @@ type Options struct {
 	// is no cap.
 	MaxRunning int
 
-	// pairs replaces discovery, and overrides replaces the commands it gives, in
-	// tests.
-	pairs     func(ws workspace.Workspace, enabled []string) []lsp.Pair
-	overrides map[string][]string
+	// pairs replaces discovery, overrides replaces the commands it gives, and
+	// locateWithin the bound on finding one file's project, in tests.
+	pairs        func(ws workspace.Workspace, enabled []string) []lsp.Pair
+	overrides    map[string][]string
+	locateWithin time.Duration
 }
 
 // Resolve checks the names a flag or a caller gives and returns the ecosystems
@@ -122,9 +126,64 @@ const (
 // discoverTimeout bounds one discovery, which reads the file system alone.
 const discoverTimeout = 30 * time.Second
 
+// locateTimeout bounds the search for one file's project, which reads the file
+// system and asks git while a claim is made.
+const locateTimeout = 5 * time.Second
+
+// locate adds to m the pair of the project that holds rel, when it lies deeper
+// than the pair that covers rel now, or none does: a worktree or a repository
+// under a project above it, or a project discovery did not list. lsp.Locate
+// finds it, and before it is added git must say that its directory is in a
+// repository in the workspace that does not ignore it (tools.GitTop). Any other
+// answer, an error or the time bound among them, adds none, and what git would
+// not have is remembered. Nor is a project added whose directory would not read
+// in a question as it is named.
+func (t *toolkit) locate(ctx context.Context, m *lsp.Manager, rel string) {
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(t.p.o.locateWithin, locateTimeout))
+	defer cancel()
+	e, err := t.p.entry(ctx, t.ws)
+	if err != nil {
+		return
+	}
+	pr, found, _ := lsp.Locate(ctx, t.ws, rel, lsp.DiscoverOptions{Ecosystems: t.p.o.Enabled, Overrides: t.p.o.overrides})
+	best, covered := m.PairFor(rel)
+	if !found || covered && len(pr.Dir) <= len(best.Dir) || one(pr.Dir) != pr.Dir || e.st.notAdded(pr.Dir) != nil {
+		return
+	}
+	switch _, err := tools.GitTop(ctx, t.files, dirName(pr.Dir)); {
+	case ctx.Err() != nil:
+	case err == nil:
+		_ = m.Add(pr) // at the manager's bound none is added
+	case errors.Is(err, tools.ErrTreeIgnored), errors.Is(err, tools.ErrTreeWithheld), errors.Is(err, tools.ErrNotRepo):
+		e.st.keepNotAdded(pr.Dir, err)
+	}
+}
+
+// withheld is what the answer about rel says when its project was not added for
+// its repository's configuration.
+func (t *toolkit) withheld(ctx context.Context, m *lsp.Manager, rel string) []string {
+	e, err := t.p.entry(ctx, t.ws)
+	if err != nil {
+		return nil
+	}
+	best, covered := m.PairFor(rel)
+	for dir := rel; dir != ""; {
+		if dir = path.Dir(dir); dir == "." {
+			dir = ""
+		}
+		if covered && len(dir) <= len(best.Dir) {
+			break
+		}
+		if errors.Is(e.st.notAdded(dir), tools.ErrTreeWithheld) {
+			return []string{fmt.Sprintf("no language server is added for %s: %s", one(dirName(dir)), tools.ErrTreeWithheld)}
+		}
+	}
+	return nil
+}
+
 // discover finds the pairs on offer over ws for the enabled ecosystems, from the
-// project's marker files (lsp.Discover): the one place that decides which pairs
-// there are.
+// project's marker files (lsp.Discover), as the manager is made. A project it
+// does not list is added when a call names a file in it (locate).
 func (p *Provider) discover(ctx context.Context, ws workspace.Workspace) ([]lsp.Pair, lsp.DiscoverReport, error) {
 	if p.o.pairs != nil {
 		return p.o.pairs(ws, p.o.Enabled), lsp.DiscoverReport{}, nil
@@ -158,9 +217,30 @@ type entryState struct {
 	// refused are the starts a query asked for that the policy refused, by pair,
 	// with the reason.
 	refused map[string]string
+	// unadded are the directories of the projects git would not have (locate),
+	// with why, so that it is asked once. A rescan forgets them.
+	unadded map[string]error
 }
 
+// maxUnadded bounds them: past it they are forgotten, and asked of git again.
+const maxUnadded = 256
+
 func newEntryState() *entryState { return &entryState{refused: map[string]string{}} }
+
+func (s *entryState) notAdded(dir string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unadded[dir]
+}
+
+func (s *entryState) keepNotAdded(dir string, why error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unadded == nil || len(s.unadded) >= maxUnadded {
+		s.unadded = map[string]error{}
+	}
+	s.unadded[dir] = why
+}
 
 func (s *entryState) report() lsp.DiscoverReport {
 	s.mu.Lock()
@@ -251,7 +331,7 @@ func reportLines(r lsp.DiscoverReport) []string {
 		out = append(out, "language server discovery: the walk read its bound of directory entries")
 	}
 	if r.PairsCut {
-		out = append(out, "language server discovery: more projects were found than are served")
+		out = append(out, "language server discovery: more projects were found than are listed")
 	}
 	for _, n := range r.Notes {
 		out = append(out, "language server discovery: "+one(n))
@@ -351,6 +431,9 @@ func (p *Provider) manager(ctx context.Context, ws workspace.Starter) (*lsp.Mana
 // a changed set of pairs means a new manager; that is refused while any server is
 // starting or ready, since it would end them. A set that has not changed leaves
 // the manager, and what it knows, as it is. It returns the pairs added and removed.
+// The pairs locate added are not discovery's to remove: they are carried into the
+// new manager. One whose directory is gone is removed, or, while its server runs,
+// kept and said in the report. What locate did not add is forgotten.
 //
 // Discovery and the making of the new manager run outside the provider's lock;
 // under it the set is compared, nothing is checked to be starting or ready, and
@@ -369,6 +452,9 @@ func (p *Provider) rescan(ctx context.Context, ws workspace.Starter) (added, rem
 		st = old.st
 	}
 	p.mu.Unlock()
+	st.mu.Lock()
+	st.unadded = nil
+	st.mu.Unlock()
 
 	fresh, rep, err := p.build(ctx, ws, st)
 	if err != nil {
@@ -388,21 +474,43 @@ func (p *Provider) rescan(ctx context.Context, ws workspace.Starter) (added, rem
 		p.mu.Unlock()
 		return fresh.Pairs(), nil, rep, nil
 	}
-	added, removed = diffPairs(cur.m.Pairs(), fresh.Pairs())
-	if len(added) == 0 && len(removed) == 0 {
-		cur.st.setReport(rep)
-		p.mu.Unlock()
-		fresh.Close()
-		return nil, nil, rep, nil
-	}
+	pairs, onDemand := cur.m.Pairs(), map[string]bool{}
 	for _, s := range cur.m.Status() {
-		if s.State == lsp.StateStarting || s.State == lsp.StateReady {
+		if s.Added {
+			onDemand[pairKey(lsp.Pair{Ecosystem: s.Ecosystem, Dir: s.Dir})] = true
+		}
+	}
+	added, removed = diffPairs(pairs, fresh.Pairs())
+	removed = slices.DeleteFunc(removed, func(pr lsp.Pair) bool { return onDemand[pairKey(pr)] })
+	changed := len(added)+len(removed) > 0
+	for _, s := range cur.m.Status() {
+		if changed && (s.State == lsp.StateStarting || s.State == lsp.StateReady) {
 			p.mu.Unlock()
 			fresh.Close()
 			return nil, nil, rep, fmt.Errorf("the language server %s in %s is %s, and a changed set of servers needs the manager made again, which would end it: stop it first with %s, then rescan", one(s.Ecosystem), one(dirName(s.Dir)), s.State, stopHint)
 		}
 	}
+	for _, pr := range pairs {
+		if _, err := fs.Stat(ws.FS(), dirName(pr.Dir)); !onDemand[pairKey(pr)] || !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if cur.m.Remove(pr) {
+			removed = append(removed, pr)
+		} else {
+			rep.Notes = append(rep.Notes, fmt.Sprintf("the directory %s of a running %s server is gone", dirName(pr.Dir), pr.Ecosystem))
+		}
+	}
 	cur.st.setReport(rep)
+	if !changed {
+		p.mu.Unlock()
+		fresh.Close()
+		return nil, removed, rep, nil
+	}
+	for _, pr := range cur.m.Pairs() {
+		if onDemand[pairKey(pr)] {
+			_ = fresh.Add(pr) // one that discovery found is left as it is
+		}
+	}
 	p.mgrs[key] = &entry{m: fresh, st: cur.st}
 	p.mu.Unlock()
 	cur.m.Close()

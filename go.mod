@@ -3,18 +3,18 @@ module github.com/ChristopherDavenport/workspace-mcp
 go 1.26
 
 require (
-	github.com/ChristopherDavenport/agentecosystem v0.0.8
-	github.com/ChristopherDavenport/agentecosystem/workspacemd v0.0.8
+	github.com/ChristopherDavenport/agentecosystem v0.0.9
+	github.com/ChristopherDavenport/agentecosystem/workspacemd v0.0.9
 	github.com/ChristopherDavenport/agentpolicy v0.0.22
 	github.com/ChristopherDavenport/agentredact/secrets v0.0.8
 	github.com/ChristopherDavenport/agenttool v0.0.46
 	github.com/ChristopherDavenport/agenttool/mcpclient v0.0.46
 	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.46
 	github.com/ChristopherDavenport/agentturn v0.0.52
-	github.com/ChristopherDavenport/agentworkspace v0.0.31
-	github.com/ChristopherDavenport/agentworkspace/compose v0.0.31
-	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.31
-	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.31
+	github.com/ChristopherDavenport/agentworkspace v0.0.32
+	github.com/ChristopherDavenport/agentworkspace/compose v0.0.32
+	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.32
+	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.32
 	github.com/ChristopherDavenport/openresponses v0.0.26
 	github.com/ChristopherDavenport/toolbundle v0.0.4
 	github.com/modelcontextprotocol/go-sdk v1.8.0

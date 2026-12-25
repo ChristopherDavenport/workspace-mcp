@@ -221,11 +221,20 @@ func TestServeEcosystemChecksAreOffByDefaultAndRefuseUnknownNames(t *testing.T) 
 	if code := Serve(context.Background(), []string{"--dir", dir, "--ecosystem-checks", "cobol"}, Stdio{In: strings.NewReader(""), Out: &out, Err: &out}, Options{}); code != 2 || !strings.Contains(out.String(), "cobol") {
 		t.Errorf("%d %q", code, out.String())
 	}
-	// A directory with no project offers no check set and says so.
-	s = startServer(t, "--dir", t.TempDir(), "--ecosystem-checks", "all")
+	// A directory with no project offers the set all the same, empty, and says so; a
+	// project's checks are found by its directory.
+	empty := t.TempDir()
+	s = startServerWith(t, Options{CheckStateDir: filepath.Join(t.TempDir(), "s")}, "--dir", empty, "--ecosystem-checks", "all")
 	p, _ := s.r.Place(s.ctx)
-	if hasSet(s.r, check.SetID) || p == nil || !strings.Contains(strings.Join(noteTexts(p), "\n"), "no project of the enabled ecosystems") {
+	if !hasSet(s.r, check.SetID) || p == nil || !strings.Contains(strings.Join(noteTexts(p), "\n"), "no project of the enabled ecosystems") {
 		t.Errorf("no project: %v", p)
+	}
+	writeFile(t, empty, "go.mod", "module m\ngo 1.21\n")
+	if out, err := exec.Command("git", "-C", empty, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if text := callTool(t, s, "check_status", `{"dir":"."}`); !strings.Contains(text, `"check":"go-test"`) {
+		t.Errorf("found at the root: %s", text)
 	}
 }
 
