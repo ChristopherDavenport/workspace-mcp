@@ -766,7 +766,7 @@ func pathFacts(f *Files, name, field, def string) func(context.Context, json.Raw
 		if err != nil {
 			return agenttool.Facts{}, err
 		}
-		rewrite, err := withStamp(args, factsStamp(name, calls))
+		rewrite, err := WithStamp(args, factsStamp(name, calls))
 		return agenttool.Facts{Calls: calls, Rewrite: rewrite}, err
 	}
 }
@@ -805,7 +805,7 @@ func pathsFacts(f *Files, name, def string) func(context.Context, json.RawMessag
 		if err != nil {
 			return agenttool.Facts{}, err
 		}
-		rewrite, err := withStamp(args, factsStamp(name, calls))
+		rewrite, err := WithStamp(args, factsStamp(name, calls))
 		return agenttool.Facts{Calls: calls, Rewrite: rewrite}, err
 	}
 }
@@ -837,7 +837,7 @@ func (f *Files) checkTouchedPaths(name, def string, paths []string, stamp string
 	}
 	calls, err := pathsCalls(f.view(), def, paths, readsRoots(name))
 	if err != nil || !hmac.Equal([]byte(factsStamp(name, calls)), []byte(stamp)) {
-		return errTouched
+		return ErrTouched
 	}
 	return nil
 }
@@ -845,7 +845,7 @@ func (f *Files) checkTouchedPaths(name, def string, paths []string, stamp string
 // checkTouched is a file tool's side of its stamp: a call that carries
 // one runs only if the facts of path, read now, are the facts it was
 // allowed on, so a path that became a link to somewhere else since is
-// refused (errTouched). A call with no stamp, one run with the policy
+// refused (ErrTouched). A call with no stamp, one run with the policy
 // off, is not checked. What is left is the moment between this reading
 // and the tool's own open.
 func (f *Files) checkTouched(name, def, path, stamp string) error {
@@ -858,7 +858,7 @@ func (f *Files) checkTouched(name, def, path, stamp string) error {
 	}
 	calls, err := pathCalls(f.view(), "path", def, args, readsRoots(name))
 	if err != nil || !hmac.Equal([]byte(factsStamp(name, calls)), []byte(stamp)) {
-		return errTouched
+		return ErrTouched
 	}
 	return nil
 }

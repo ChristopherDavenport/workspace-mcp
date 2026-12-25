@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/ChristopherDavenport/agentecosystem/lsp"
 	"github.com/ChristopherDavenport/agenttool"
@@ -79,6 +80,9 @@ type toolkit struct {
 	p     *Provider
 	files *tools.Files
 	ws    workspace.Starter
+	// claimed says the session has been asked for a claim: from then on a call
+	// with no stamp starts nothing.
+	claimed atomic.Bool
 }
 
 func (t *toolkit) tools() []agenttool.Tool {
@@ -119,21 +123,22 @@ func (t *toolkit) rel(file string) (string, error) {
 
 // position reads a position's arguments: a file, a line and a column or a
 // symbol, not both.
-func (t *toolkit) position(name, stamp, file string, line, column int, symbol string, occurrence int) (lsp.Position, error) {
-	if err := t.files.CheckFile(name, "", file, stamp); err != nil {
-		return lsp.Position{}, err
+func (t *toolkit) position(ctx context.Context, name, stamp, file string, line, column int, symbol string, occurrence int) (context.Context, lsp.Position, error) {
+	ctx, err := t.check(ctx, name, "", file, stamp)
+	if err != nil {
+		return ctx, lsp.Position{}, err
 	}
 	rel, err := t.rel(file)
 	if err != nil {
-		return lsp.Position{}, err
+		return ctx, lsp.Position{}, err
 	}
 	if (column > 0) == (symbol != "") {
-		return lsp.Position{}, errors.New("give either column or symbol, one of the two")
+		return ctx, lsp.Position{}, errors.New("give either column or symbol, one of the two")
 	}
 	if column < 0 || occurrence < 0 {
-		return lsp.Position{}, errors.New("column and occurrence are 1-based, not negative")
+		return ctx, lsp.Position{}, errors.New("column and occurrence are 1-based, not negative")
 	}
-	return lsp.Position{File: rel, Line: line, Column: column, Symbol: symbol, Occurrence: occurrence}, nil
+	return ctx, lsp.Position{File: rel, Line: line, Column: column, Symbol: symbol, Occurrence: occurrence}, nil
 }
 
 func (t *toolkit) server() agenttool.Tool {
@@ -158,11 +163,13 @@ func (t *toolkit) server() agenttool.Tool {
 			return t.result(lines), nil
 		},
 		agenttool.WithFacts(func(ctx context.Context, raw json.RawMessage) (agenttool.Facts, error) {
+			t.claimed.Store(true)
 			var in serverArgs
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return agenttool.Facts{}, err
 			}
 			calls := []agenttool.FactCall{}
+			var rewrite json.RawMessage
 			if in.Action == "status" {
 				calls = append(calls, subject("language_server:status"))
 			}
@@ -174,11 +181,19 @@ func (t *toolkit) server() agenttool.Tool {
 				if m, err := t.p.manager(ctx, t.ws); err == nil {
 					pairs = m.Pairs()
 				}
+				var named []string
 				for _, pr := range pairs {
 					if in.Ecosystem != "" && (pr.Ecosystem != in.Ecosystem || pr.Dir != strings.Trim(in.Dir, "/")) {
 						continue
 					}
 					calls = append(calls, subject("language_server:"+in.Action+":"+pr.Ecosystem+":"+dirName(pr.Dir)))
+					named = append(named, pairKey(pr))
+				}
+				if in.Action == "start" {
+					var err error
+					if rewrite, err = sealArgs(raw, serverScope(in), sealed{Pairs: named}); err != nil {
+						return agenttool.Facts{}, err
+					}
 				}
 				if len(calls) == 0 && in.Ecosystem != "" {
 					// A pair that does not exist is still named, so a policy sees it.
@@ -191,7 +206,7 @@ func (t *toolkit) server() agenttool.Tool {
 				// as it was given, and the call refuses it.
 				calls = append(calls, subject("language_server:"+oneAction(in.Action)))
 			}
-			return agenttool.Facts{Calls: calls}, nil
+			return agenttool.Facts{Calls: calls, Rewrite: rewrite}, nil
 		})))
 }
 
@@ -222,6 +237,12 @@ func (t *toolkit) serverAction(ctx context.Context, m *lsp.Manager, in serverArg
 		}
 		if len(targets) == 0 {
 			return nil, fmt.Errorf("no language server for ecosystem %q in dir %q; language_server status lists them", in.Ecosystem, in.Dir)
+		}
+	}
+	if in.Action == "start" {
+		var err error
+		if ctx, _, err = t.may(ctx, serverScope(in), in.Stamp); err != nil {
+			return nil, err
 		}
 	}
 	var lines []string
@@ -302,48 +323,57 @@ func fileTool[A any](t *toolkit, name, desc, def, field string, run func(ctx con
 func (t *toolkit) claim(name, def, field string) agenttool.Option {
 	base := tools.FileFacts(t.files, name, field, def)
 	return agenttool.WithFacts(func(ctx context.Context, raw json.RawMessage) (agenttool.Facts, error) {
+		t.claimed.Store(true)
 		f, err := base(ctx, raw)
 		if err != nil {
 			return f, err
 		}
-		if sub := t.startSubject(ctx, raw, field); sub != "" {
+		sub, pairs := t.startSubject(ctx, raw, field)
+		if sub != "" {
 			f.Calls = append(f.Calls, subject(sub))
 		}
-		return f, nil
+		var file struct{ Stamp string }
+		if err := json.Unmarshal(f.Rewrite, &file); err != nil {
+			return f, err
+		}
+		f.Rewrite, err = sealArgs(f.Rewrite, name, sealed{File: file.Stamp, Pairs: pairs})
+		return f, err
 	})
 }
 
 // startSubject is the subject of the start a query on the file in raw's field
-// would make, or "" when none: no file, no pair covers it, or its server runs.
-func (t *toolkit) startSubject(ctx context.Context, raw json.RawMessage, field string) string {
+// would make, and the pair it starts; "" and none when there is none: no file,
+// no pair covers it, or its server runs.
+func (t *toolkit) startSubject(ctx context.Context, raw json.RawMessage, field string) (string, []string) {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(raw, &m) != nil {
-		return ""
+		return "", nil
 	}
 	var file string
 	if json.Unmarshal(m[field], &file) != nil || file == "" {
-		return ""
+		return "", nil
 	}
 	rel, err := t.files.Rel(file)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	mgr, err := t.p.manager(ctx, t.ws)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	best, ok := mgr.PairFor(rel)
 	if !ok || (best.State != lsp.StateOff && best.State != lsp.StateFailed) {
-		return ""
+		return "", nil
 	}
-	return "language_server:start:" + best.Ecosystem + ":" + dirName(best.Dir)
+	pair := pairKey(lsp.Pair{Ecosystem: best.Ecosystem, Dir: best.Dir})
+	return "language_server:start:" + best.Ecosystem + ":" + dirName(best.Dir), []string{pair}
 }
 
 func (t *toolkit) definition() agenttool.Tool {
 	return fileTool(t, toolDefinition,
 		"Find where the symbol at a position is defined, from the language server. "+posHelp,
 		"", "file", func(ctx context.Context, m *lsp.Manager, in posArgs) (answer, error) {
-			p, err := t.position(toolDefinition, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
+			ctx, p, err := t.position(ctx, toolDefinition, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
 			if err != nil {
 				return answer{}, err
 			}
@@ -359,7 +389,7 @@ func (t *toolkit) references() agenttool.Tool {
 	return fileTool(t, toolReferences,
 		"Find the references to the symbol at a position, from the language server. "+posHelp,
 		"", "file", func(ctx context.Context, m *lsp.Manager, in referencesArgs) (answer, error) {
-			p, err := t.position(toolReferences, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
+			ctx, p, err := t.position(ctx, toolReferences, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
 			if err != nil {
 				return answer{}, err
 			}
@@ -375,7 +405,7 @@ func (t *toolkit) hover() agenttool.Tool {
 	return fileTool(t, toolHover,
 		"Show what the language server says about the symbol at a position: its type and documentation. "+posHelp,
 		"", "file", func(ctx context.Context, m *lsp.Manager, in posArgs) (answer, error) {
-			p, err := t.position(toolHover, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
+			ctx, p, err := t.position(ctx, toolHover, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
 			if err != nil {
 				return answer{}, err
 			}
@@ -391,14 +421,14 @@ func (t *toolkit) symbols() agenttool.Tool {
 	return fileTool(t, toolSymbols,
 		"List the symbols of a file (file), or search the workspace's symbols (query) across the language servers that are running; a query starts none.",
 		".", "file", func(ctx context.Context, m *lsp.Manager, in symbolsArgs) (answer, error) {
-			if err := t.files.CheckFile(toolSymbols, ".", in.File, in.Stamp); err != nil {
+			ctx, err := t.check(ctx, toolSymbols, ".", in.File, in.Stamp)
+			if err != nil {
 				return answer{}, err
 			}
 			if (in.File == "") == (in.Query == "") {
 				return answer{}, errors.New("give either file or query, one of the two")
 			}
 			var res lsp.SymbolsResult
-			var err error
 			if in.File != "" {
 				var rel string
 				if rel, err = t.rel(in.File); err != nil {
@@ -419,7 +449,7 @@ func (t *toolkit) rename() agenttool.Tool {
 	return fileTool(t, toolRename,
 		"Ask the language server for the edits that rename the symbol at a position. It applies nothing and writes nothing: it returns the edit list, and you apply each edit yourself with the edit tool (within a file from the last edit to the first, so the lines you have not reached keep their places). "+posHelp,
 		"", "file", func(ctx context.Context, m *lsp.Manager, in renameArgs) (answer, error) {
-			p, err := t.position(toolRename, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
+			ctx, p, err := t.position(ctx, toolRename, in.Stamp, in.File, in.Line, in.Column, in.Symbol, in.Occurrence)
 			if err != nil {
 				return answer{}, err
 			}
@@ -438,7 +468,8 @@ func (t *toolkit) diagnostics() agenttool.Tool {
 	return fileTool(t, toolDiagnostics,
 		"Read the language server's diagnostics (errors, warnings) for a file, or with no file for the whole place from the servers that are running (that starts none). Nothing is pushed to you: edit, then call this. A file the server has not answered for since its last change is listed as unsettled, and the list is not final until it is settled.",
 		".", "file", func(ctx context.Context, m *lsp.Manager, in diagnosticsArgs) (answer, error) {
-			if err := t.files.CheckFile(toolDiagnostics, ".", in.File, in.Stamp); err != nil {
+			ctx, err := t.check(ctx, toolDiagnostics, ".", in.File, in.Stamp)
+			if err != nil {
 				return answer{}, err
 			}
 			rel := ""

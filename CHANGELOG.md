@@ -5,6 +5,14 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: a language server is no longer started by a call that nobody was asked about. A server running when the claim was made and stopped before the call (to make room for another) was started unasked. A claim now binds what its call may start into the stamp of its rewrite, and `language_server start` gets a rewrite that binds the servers it listed. A call starts no other, and a stamp that does not verify is refused. In a session that has been asked for a claim, a call with no stamp starts nothing, so a client that asks for claims and drops the rewrite starts no server.
+- Fixed: a check run in place is named by the repository that holds its commands' directory, not by the served directory. A folder that holds several repositories now has tree names, and an edit in a nested repository is no longer reported as `tree_is_run: true`. A run whose commands are in several repositories, in none, or in a directory its repository ignores has no tree name and says why. A directory in a submodule is named by the submodule's repository.
+- Changed: with more than 12 checks, `check_status` gives in full only those that ran or were tried, and the names of the rest (`not_run`, `note`). The `check` tool's description and the place statement name at most 12. `check_status` takes `dir`, which gives the checks at or below a directory, with `done` and `definitive` of those alone.
+- Changed: `check.Source.Tree` is `Tree(ctx) func(workspace.Plan) ([]workspace.RepoTree, error)`, one reading that names what a run of a plan would be of; `(*check.InPlace).Tree` follows. `tools.GitTreeName` also returns the repository's top, and is `tools.ErrTreeIgnored` (added) for a directory the repository ignores. It names a submodule, and a repository whose `core.worktree` is its own directory, both refused before; `tools.ErrTreeWithheld` now covers a work tree elsewhere than the directory holding its `.git`, and its text says so. Added `tools.ErrTouched`, what a call with a stamp that does not verify gets, `tools.Sign` and `tools.WithStamp`. `check.InPlaceCovers` says that a sibling repository reached by a `replace` or a `go.work` is not covered.
+- Changed: a host that asks for facts but drops the rewrite (facts as hints) can no longer start a language server through a call.
+
 ## v0.0.27 - 2026-12-25
 
 - Fixed: a box over a folder whose project is below its root now gets that project's ecosystem: its caches, its offline variables and its registry's hosts for `fetch`, as at the root, so a nested Rust project's check finds its crates in the cache (#31). The place statement of `serve --observe` names such projects too. A manifest in a `testdata` or example directory counts. A persistent place found again keeps the ecosystems of its first make.

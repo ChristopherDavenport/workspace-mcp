@@ -46,11 +46,13 @@ type Source interface {
 	// Run runs the plan. An error is a run that could not be made (refused) or was
 	// cancelled; the engine tells them apart from its own context.
 	Run(ctx context.Context, plan workspace.Plan) (workspace.RunResult, error)
-	// Tree names the tree now, one RepoTree for each repository, as a RunResult's
-	// Trees are named. workspace.ErrNoTreeName, workspace.ErrTreeTooLarge and the
-	// tools' ErrNotRepo are said to the model in their own sentences, and any other
-	// error is a tree that could not be named.
-	Tree(ctx context.Context) ([]workspace.RepoTree, error)
+	// Tree is one reading of the trees now: the function it gives names what a run
+	// of plan would be of, one RepoTree for each repository, as a RunResult's Trees
+	// are named, and does not name again what it has named.
+	// workspace.ErrNoTreeName, workspace.ErrTreeTooLarge and the tools' ErrNotRepo
+	// and ErrTreeIgnored are said to the model in their own sentences, and any
+	// other error is a tree that could not be named.
+	Tree(ctx context.Context) func(plan workspace.Plan) ([]workspace.RepoTree, error)
 }
 
 // Options configure an Engine.
@@ -230,13 +232,31 @@ func (e *Engine) Set() toolset.Set {
 	}
 }
 
-// Notes are the check notes of the place statement, one for each check.
+// maxListed is the most checks that are all listed. With more, the tool
+// description and the place statement name this many, and check_status gives in
+// full those that ran or were tried.
+const maxListed = 12
+
+// listed are the checks the tool description and the place statement name, the
+// first maxListed by name, and how many they leave out.
+func listed(names []string) ([]string, int) {
+	n := min(len(names), maxListed)
+	return names[:n], len(names) - n
+}
+
+// moreChecks says how to see the checks a list leaves out.
+func moreChecks(n int) string {
+	return fmt.Sprintf("%d more checks are not listed here: %s names them, and with dir gives in full those at or below a directory", n, ToolCheckStatus)
+}
+
+// Notes are the check notes of the place statement, one for each check listed.
 func (e *Engine) Notes() []workspace.Note {
 	var out []workspace.Note
 	cs, names := e.snapshot()
 	for _, x := range e.extra {
 		out = append(out, workspace.Note{Source: workspace.SourceMade, Text: x})
 	}
+	names, more := listed(names)
 	for _, n := range names {
 		ck := cs[n]
 		t := "check " + n
@@ -257,6 +277,9 @@ func (e *Engine) Notes() []workspace.Note {
 			out = append(out, workspace.Note{Source: workspace.SourceMade, Text: "check " + n + " cannot run: " + err.Error()})
 		}
 	}
+	if more > 0 {
+		out = append(out, workspace.Note{Source: workspace.SourceMade, Text: moreChecks(more)})
+	}
 	return out
 }
 
@@ -264,6 +287,7 @@ func (e *Engine) Notes() []workspace.Note {
 func (e *Engine) list() string {
 	var b strings.Builder
 	cs, names := e.snapshot()
+	names, more := listed(names)
 	for _, n := range names {
 		ck := cs[n]
 		b.WriteString("\n- " + n)
@@ -279,6 +303,9 @@ func (e *Engine) list() string {
 		if len(ck.Services) > 0 {
 			b.WriteString(" (runs with the services " + strings.Join(cleanAll(ck.Services), ", ") + ")")
 		}
+	}
+	if more > 0 {
+		b.WriteString("\n" + moreChecks(more))
 	}
 	return b.String()
 }
@@ -318,7 +345,8 @@ func (e *Engine) facts(action, name string) agenttool.Facts {
 	return agenttool.Facts{Calls: calls}
 }
 
-type noArgs struct {
+type statusArgs struct {
+	Dir   string `json:"dir,omitempty" desc:"Give only the checks whose commands run at or below this directory, relative to the root"`
 	Stamp string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
@@ -349,16 +377,16 @@ func (e *Engine) checkTool() agenttool.Tool {
 
 func (e *Engine) statusTool() agenttool.Tool {
 	return tool(ToolCheckStatus,
-		"Report each check's last run (its number, state and tree), whether it is running, and whether the tree now is the tree that run was of (tree_is_run: true, false or unknown). done lists the checks whose last run passed and whose tree is still that run's. Naming the tree costs a hash of every changed and untracked file; past a time bound, or where there is no way to name it, the answer is unknown, never true.",
-		func(ctx context.Context, _ noArgs) (agenttool.Result, error) {
+		"Report each check's last run (its number, state and tree), whether it is running, and whether the tree now is the tree that run was of (tree_is_run: true, false or unknown). done lists the checks whose last run passed and whose tree is still that run's. Naming the tree costs a hash of every changed and untracked file; past a time bound, or where there is no way to name it, the answer is unknown, never true. With more than "+strconv.Itoa(maxListed)+" checks, only those that ran or were tried are given in full, and the rest by name in not_run; dir gives in full those of a directory.",
+		func(ctx context.Context, a statusArgs) (agenttool.Result, error) {
 			if e.o.Live != nil {
 				if err := e.o.Live(); err != nil {
 					return failed(err)
 				}
 			}
-			return done(e.checkStatus(ctx), nil)
+			return done(e.checkStatus(ctx, a.Dir), nil)
 		},
-		func(noArgs) agenttool.Facts { return e.facts("status", "") })
+		func(statusArgs) agenttool.Facts { return e.facts("status", "") })
 }
 
 func (e *Engine) outputTool() agenttool.Tool {
@@ -980,8 +1008,10 @@ func NewRef() string {
 // note is the maker's free text and may name a host path.
 var knownNotes = []*regexp.Regexp{
 	regexp.MustCompile(`^the directory is not a git repository, so the run has no tree name$`),
-	regexp.MustCompile(`^the repository's configuration would run a program, so the run has no tree name$`),
+	regexp.MustCompile(`^the repository's configuration would run a program or move its work tree, so the run has no tree name$`),
 	regexp.MustCompile(`^the run has no tree name: the tree could not be named$`),
+	regexp.MustCompile(`^the run has no tree name: its commands are in several repositories: [^/\x00-\x1f][^\x00-\x1f]*$`),
+	regexp.MustCompile(`^[^/\x00-\x1f][^\x00-\x1f]* (is not in a git repository|is ignored by its repository), so the run has no tree name$`),
 	regexp.MustCompile(`^the place was made before trees had names, so the run has no tree name$`),
 	regexp.MustCompile(`^[^/\x00-\x1f][^\x00-\x1f]* has no tree name: its exclude rules are over the \d+ bytes the maker records$`),
 	regexp.MustCompile(`^the baseline build did not finish cleanly: (command \d+ exited -?\d+|its output passed the bound|it timed out|its exit statuses are not known|\d+ commands did not run)(, (command \d+ exited -?\d+|its output passed the bound|it timed out|its exit statuses are not known|\d+ commands did not run))*; what was built is kept$`),
@@ -1393,43 +1423,49 @@ type StatusReport struct {
 	Covers string        `json:"covers"`
 	Checks []statusEntry `json:"checks"`
 	Done   []string      `json:"done"`
+	// NotRun names, above maxListed checks, those left out of Checks because
+	// nothing of theirs ran or was tried.
+	NotRun []string `json:"not_run,omitempty"`
+	// Dir is the dir asked for: Checks, Done and Definitive are of the checks at
+	// or below it alone.
+	Dir string `json:"dir,omitempty"`
+	// Note says how to see in full what is only named, or that the report is of the
+	// checks at Dir alone.
+	Note string `json:"note,omitempty"`
 }
 
 // checkStatus compares the place's tree now with each check's last run. An
 // attempt that made no run does not change it: done comes from the last runs
-// only.
-func (e *Engine) checkStatus(ctx context.Context) StatusReport {
+// only. With dir, the report is of the checks at or below it.
+func (e *Engine) checkStatus(ctx context.Context, dir string) StatusReport {
 	last, attempt, running := e.st.snapshot()
-	var now []workspace.RepoTree
-	var nameErr error
-	named := false
-	for _, r := range last {
-		if len(r.trees) > 0 {
-			named = true
-		}
-	}
-	if named {
-		now, nameErr = e.o.Source.Tree(ctx)
-	}
+	now := e.o.Source.Tree(ctx)
 	rep := StatusReport{Checks: []statusEntry{}, Done: []string{}}
 	rep.Covers = e.o.Covers
 	rep.Definitive, rep.NotDefinitive = e.o.Definitive(workspace.RunResult{})
 	cs, names := e.snapshot()
+	short := dir == "" && len(names) > maxListed
 	for _, n := range names {
-		ent := statusEntry{Check: n, Description: cs[n].Description, Origin: cs[n].Origin, Services: cs[n].Services, Running: running[n], Expects: countExpected(cs[n].Expect)}
+		if dir != "" && !runsUnder(cs[n].Plan, dir) {
+			continue
+		}
 		r, a := last[n], attempt[n]
+		if short && r == nil && a == nil && !running[n] {
+			rep.NotRun = append(rep.NotRun, n)
+			continue
+		}
+		ent := statusEntry{Check: n, Description: cs[n].Description, Origin: cs[n].Origin, Services: cs[n].Services, Running: running[n], Expects: countExpected(cs[n].Expect)}
 		if r != nil {
 			li := &lastRunInfo{Tests: r.tests.brief(r.ecosystem), Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}
 			if !r.definitive && rep.Definitive {
 				rep.Definitive, rep.NotDefinitive = false, r.notDef
 			}
-			switch {
-			case len(r.trees) == 0:
+			if len(r.trees) == 0 {
 				li.Reason = "the run has no tree name"
-			case nameErr != nil:
-				li.Reason = treeReason(nameErr)
-			default:
-				li.TreeIsRun = triState(sameTrees(r.trees, now))
+			} else if trees, err := now(r.plan); err != nil {
+				li.Reason = treeReason(err)
+			} else {
+				li.TreeIsRun = triState(sameTrees(r.trees, trees))
 			}
 			ent.LastRun = li
 			if li.TreeIsRun == "true" && r.state == StatePassed {
@@ -1441,7 +1477,27 @@ func (e *Engine) checkStatus(ctx context.Context) StatusReport {
 		}
 		rep.Checks = append(rep.Checks, ent)
 	}
+	switch {
+	case len(rep.NotRun) > 0:
+		rep.Note = "not_run names the checks that have not run or been tried; dir gives in full those at or below a directory"
+	case dir != "":
+		rep.Dir = clean.Text(dir)
+		rep.Note = "done and definitive are of the checks at or below dir alone"
+		if len(rep.Checks) == 0 {
+			rep.Note = fmt.Sprintf("no check runs at or below %q", rep.Dir)
+		}
+	}
 	return rep
+}
+
+// runsUnder says whether a command of p runs at or below dir, a directory
+// relative to the root. A command with no directory runs at the root.
+func runsUnder(p workspace.Plan, dir string) bool {
+	dir = path.Clean(dir)
+	return slices.ContainsFunc(slices.Concat(p.Build, p.Run), func(c workspace.PlanCommand) bool {
+		at := path.Clean(c.Dir) // "." for none
+		return dir == "." || at == dir || strings.HasPrefix(at, dir+"/")
+	})
 }
 
 func triState(b bool) string {
@@ -1460,8 +1516,12 @@ func treeReason(err error) string {
 		return "the tree is too large to compare: it has more files or bytes than are hashed"
 	case errors.Is(err, tools.ErrNotRepo):
 		return "the directory is not a git repository, so its tree has no name"
+	case errors.Is(err, errSeveralRepos):
+		return "the check's commands are now in several repositories, so there is no one tree to compare"
+	case errors.Is(err, tools.ErrTreeIgnored):
+		return "the repository ignores the check's directory, so its tree has no name"
 	case errors.Is(err, tools.ErrTreeWithheld):
-		return "the repository's configuration would run a program, so its tree is not named"
+		return "the repository's configuration would run a program or move its work tree, so its tree is not named"
 	case errors.Is(err, tools.ErrNoGit):
 		return "git is not installed where the check runs, so the tree has no name"
 	case errors.Is(err, workspace.ErrNoTreeName):

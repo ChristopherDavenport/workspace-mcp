@@ -709,7 +709,7 @@ func TestAQueryClaimsTheStartItWouldMake(t *testing.T) {
 	if got := subjects("hover", q); !has(got, "language_server:start:go:.") || len(got) < 2 {
 		t.Errorf("a query of an off server claims %v; want the file and the start", got)
 	}
-	k.must("hover", q)
+	k.decided("hover", q)
 	if got := subjects("hover", q); has(got, "language_server:start:go:.") {
 		t.Errorf("a query of a running server claims a start: %v", got)
 	}
@@ -1225,5 +1225,160 @@ func TestAnOwnedBuilderEndsTheServersWithTheExecutor(t *testing.T) {
 	}
 	if _, err := prov2.manager(context.Background(), ws); err != nil {
 		t.Errorf("Builder's executor closed the provider: %v", err)
+	}
+}
+
+// claim asks for a call's claim, as a client that asks a person does before it
+// calls, and gives the subjects and the arguments the call then runs with.
+func (k *kit) claim(tool, args string) (string, string) {
+	k.t.Helper()
+	f, err := k.r.Facts(k.bounded(), connect.Call{Tool: tool, Call: agenttool.Call{ID: "x", Args: json.RawMessage(args)}})
+	if err != nil {
+		k.t.Fatalf("facts %s %s: %v", tool, args, err)
+	}
+	var out []string
+	for _, c := range f.Calls {
+		out = append(out, c.Text)
+	}
+	if f.Rewrite != nil {
+		args = string(f.Rewrite)
+	}
+	return strings.Join(out, " "), args
+}
+
+// decided is a call as a harness makes it: claimed, and run with the claim's arguments.
+func (k *kit) decided(tool, args string) string {
+	k.t.Helper()
+	_, run := k.claim(tool, args)
+	return k.must(tool, run)
+}
+
+// with is args with the member key set to value.
+func with(t *testing.T, args, key, value string) string {
+	t.Helper()
+	m := map[string]any{}
+	if err := json.Unmarshal([]byte(args), &m); err != nil {
+		t.Fatal(err)
+	}
+	m[key] = value
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+const (
+	hoverA    = `{"file":"a/a.go","line":2,"symbol":"A"}`
+	hoverB    = `{"file":"b/b.go","line":2,"symbol":"B"}`
+	status    = `{"action":"status"}`
+	unnamed   = "it was not among what this call was asked about; call again"
+	unstamped = "this call came without its stamp"
+	touched   = "changed since it was allowed"
+)
+
+func oneAtATime(o *Options) { discovering(o); o.MaxRunning = 1 }
+
+func TestADeniedClaimDoesNotLetAnEarlierCallStartAServer(t *testing.T) {
+	k := newKitFiles(t, twoModules(), oneAtATime)
+	k.decided("hover", hoverA)
+	got, callA := k.claim("hover", hoverA)
+	if strings.Contains(got, "language_server:start:") {
+		t.Fatalf("a running server's claim: %s", got)
+	}
+	// Another call makes room by stopping a's server, and another claim of the
+	// same tool and file names the start, and is denied.
+	k.decided("hover", hoverB)
+	if got, _ := k.claim("hover", hoverA); !strings.Contains(got, "language_server:start:go:a") {
+		t.Fatalf("the second claim: %s", got)
+	}
+	if text := k.must("hover", callA); !strings.HasPrefix(text, "not answered: ") || !strings.Contains(text, unnamed) {
+		t.Errorf("the call whose claim named no start: %q", text)
+	}
+	if st := k.must("language_server", status); !hasLine(st, "go dir=a state=off starts=1") || !hasLine(st, "go dir=b state=ready") {
+		t.Errorf("a server was started unasked: %s", st)
+	}
+	if text := k.decided("hover", hoverA); !strings.Contains(text, "started during this call: go a (start 2)") {
+		t.Errorf("the call after its own claim: %q", text)
+	}
+}
+
+func TestOnlyTheClaimsOwnStampIsTaken(t *testing.T) {
+	k := newKitFiles(t, twoModules(), discovering)
+	_, run := k.claim("hover", hoverA)
+	k.write("a/other.go", "package a\n")
+	bad := map[string][2]string{
+		"another tool":      {"definition", run},
+		"another file":      {"hover", with(t, run, "file", "a/other.go")},
+		"the caller's own":  {"hover", with(t, hoverA, "stamp", "0123456789abcdef")},
+		"a forged payload":  {"hover", with(t, hoverA, "stamp", "eyJwYWlycyI6WyJnb1x1MDAwMGEiXX0.00")},
+		"the server's tool": {"language_server", with(t, `{"action":"start"}`, "stamp", "x")},
+	}
+	for name, c := range bad {
+		if text, isErr := k.do(c[0], c[1]); !isErr || !strings.Contains(text, touched) {
+			t.Errorf("%s: %q, %v", name, text, isErr)
+		}
+	}
+	if st := k.must("language_server", status); !hasLine(st, "go dir=a state=off starts=0") {
+		t.Errorf("a refused stamp started a server: %s", st)
+	}
+	// One claim serves identical calls.
+	for range 2 {
+		if text := k.must("hover", run); !strings.Contains(text, "hover text:") {
+			t.Errorf("an identical call: %q", text)
+		}
+	}
+}
+
+func TestACallWithNoStamp(t *testing.T) {
+	// A client that never claims starts as it did.
+	k := newKitFiles(t, twoModules(), oneAtATime)
+	for _, q := range []string{hoverA, hoverB, hoverA} {
+		if text := k.must("hover", q); !strings.Contains(text, "started during this call") {
+			t.Errorf("%s: %q", q, text)
+		}
+	}
+	if text := k.must("language_server", `{"action":"start","ecosystem":"go","dir":"b"}`); !hasLine(text, "go dir=b state=ready") {
+		t.Errorf("start: %q", text)
+	}
+	// Once the session has been asked for a claim, one starts nothing, and is not
+	// told to call again. A query that needs no start is answered.
+	k.claim("diagnostics", `{}`)
+	if text := k.must("hover", hoverB); !strings.Contains(text, "hover text:") {
+		t.Errorf("a query of a ready server: %q", text)
+	}
+	for tool, args := range map[string]string{"hover": hoverA, "language_server": `{"action":"start","ecosystem":"go","dir":"a"}`} {
+		if text := k.must(tool, args); !strings.Contains(text, unstamped) || strings.Contains(text, "call again") || !strings.Contains(text, "state=off") && !strings.Contains(text, "state: off") {
+			t.Errorf("%s with no stamp: %q", tool, text)
+		}
+	}
+}
+
+func TestStartStartsOnlyWhatItsClaimListed(t *testing.T) {
+	k := newKitFiles(t, twoModules(), discovering)
+	got, one := k.claim("language_server", `{"action":"start","ecosystem":"go","dir":"a"}`)
+	if got != "language_server:start:go:a" {
+		t.Fatalf("claim: %s", got)
+	}
+	// The stamp is of the ecosystem and dir it was claimed for.
+	for _, other := range []string{with(t, one, "dir", "b"), with(t, with(t, one, "ecosystem", ""), "dir", "")} {
+		if text, isErr := k.do("language_server", other); !isErr || !strings.Contains(text, touched) {
+			t.Errorf("%s: %q, %v", other, text, isErr)
+		}
+	}
+	if st := k.must("language_server", status); !hasLine(st, "go dir=a state=off starts=0") || !hasLine(st, "go dir=b state=off starts=0") {
+		t.Errorf("a pair not in the claim was started: %s", st)
+	}
+	_, all := k.claim("language_server", `{"action":"start"}`)
+	// A module appears after the claim.
+	k.write("c/go.mod", "module c\n")
+	k.write("c/c.go", "package c\nfunc C() {}\n")
+	k.must("language_server", `{"action":"rescan"}`)
+	text := k.must("language_server", all)
+	if !hasLine(text, "go dir=a state=ready") || !hasLine(text, "go dir=b state=ready") || !hasLine(text, "go dir=c state=off starts=0") || !strings.Contains(text, unnamed) {
+		t.Errorf("start all: %q", text)
+	}
+	if text := k.decided("language_server", `{"action":"start","ecosystem":"go","dir":"c"}`); !hasLine(text, "go dir=c state=ready starts=1") {
+		t.Errorf("start after a claim that lists it: %q", text)
 	}
 }

@@ -33,7 +33,11 @@ func (r *recorded) Run(_ context.Context, plan workspace.Plan) (workspace.RunRes
 	return workspace.RunResult{Dir: dir, Run: workspace.StepResult{Ran: true, Commands: []workspace.CommandResult{{Ran: true, Exit: r.exit, Output: f, Bytes: int64(len(data))}}}}, nil
 }
 
-func (r *recorded) Tree(context.Context) ([]workspace.RepoTree, error) { return nil, nil }
+func (r *recorded) Tree(context.Context) func(workspace.Plan) ([]workspace.RepoTree, error) {
+	return noTrees
+}
+
+func noTrees(workspace.Plan) ([]workspace.RepoTree, error) { return nil, nil }
 
 func runRecorded(t *testing.T, out string, exit int, reader string) (Report, *Engine) {
 	t.Helper()
@@ -67,7 +71,7 @@ func TestTheReaderReadsTheRunsOutputAndTheExitJudges(t *testing.T) {
 	if !strings.Contains(strings.Join(rep.Notes, "\n"), "a note of the derivation") {
 		t.Errorf("the derivation's note is not in the first result: %v", rep.Notes)
 	}
-	st := e.checkStatus(context.Background())
+	st := e.checkStatus(context.Background(), "")
 	li := st.Checks[0].LastRun
 	if li.Tests == nil || li.Tests.Failed != rep.Tests.Failed || len(li.Tests.FailingTests) == 0 {
 		t.Errorf("status: %+v", li.Tests)
@@ -195,7 +199,7 @@ func TestNotDefinitiveIsSaidOnlyWhenNotDefinitive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		st := e.checkStatus(context.Background())
+		st := e.checkStatus(context.Background(), "")
 		stb, _ := json.Marshal(st)
 		for what, text := range map[string]string{"the result": res.Output.Text, "the status": string(stb)} {
 			if got := strings.Contains(text, "not_definitive"); got == definitive {

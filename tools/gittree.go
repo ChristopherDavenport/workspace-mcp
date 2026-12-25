@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,13 +26,18 @@ import (
 var ErrNotRepo = errors.New("the directory is not in a git repository")
 
 // ErrTreeWithheld is GitTreeName's error for a repository whose own
-// configuration would run a program (a filter, a fsmonitor), so that it is not
-// read.
-var ErrTreeWithheld = errors.New("the repository's configuration would run a program")
+// configuration would run a program (a filter, a fsmonitor), or whose work tree
+// (core.worktree) is not the directory that holds its .git, so that it is not
+// read. The wrapped text says which.
+var ErrTreeWithheld = errors.New("the repository's configuration would run a program or move its work tree")
 
 // ErrTreeTooBig is GitTreeName's error for a tree with more files, or bigger files,
 // than it hashes: it is not named, never guessed.
 var ErrTreeTooBig = errors.New("the tree is too large to name")
+
+// ErrTreeIgnored is GitTreeName's error for a directory its repository's ignore rules
+// hide: what changes in it need not change the tree's name.
+var ErrTreeIgnored = errors.New("the repository ignores the directory")
 
 // The bounds of a tree's name: how many files, how big one, and how many bytes in
 // all are hashed.
@@ -85,8 +92,88 @@ func keepMark(k hashKey, mark string, mtime time.Time) {
 	hashCache.m[k] = mark
 }
 
-// GitTreeName names the state of the git work tree holding dir (a name relative
-// to the workspace's root, "." for the root) as a hash of the commit HEAD is on
+// holderScript prints the nearest directory, from the current one up, that has a
+// .git, with its links resolved.
+const holderScript = `d=$(pwd -P) || exit 1
+while [ ! -e "$d/.git" ] && [ ! -L "$d/.git" ]; do
+	p=$(dirname -- "$d")
+	[ "$p" = "$d" ] && exit 1
+	d=$p
+done
+printf '%s\n' "$d"`
+
+// workTree is what git says of the directory rel: the top of its work tree,
+// absolute, the directory's name below it ("" at the top) and the git directory.
+// core.worktree can put the work tree elsewhere than the directory that holds
+// the .git git goes by, whose tree would not be this directory's: that is
+// ErrTreeWithheld.
+func workTree(ctx context.Context, f *Files, rel string) (top, prefix, gitDir string, err error) {
+	out, err := treeGit(ctx, f)(rel, "rev-parse", "--show-prefix", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir")
+	if err != nil {
+		return "", "", "", fmt.Errorf("git rev-parse: %w", err)
+	}
+	lines := strings.Split(string(out.Stdout), "\n")
+	if out.ExitCode != 0 || len(lines) != 4 || lines[1] == "" {
+		return "", "", "", ErrNotRepo
+	}
+	holder, err := gitExec(ctx, f, rel)("sh", "-c", holderScript)
+	if err != nil {
+		return "", "", "", fmt.Errorf("looking for .git: %w", err)
+	}
+	if holder.ExitCode != 0 || string(holder.Stdout) != lines[1]+"\n" {
+		return "", "", "", fmt.Errorf("%w: its work tree is not the directory that holds its .git", ErrTreeWithheld)
+	}
+	return filepath.Clean(lines[1]), lines[0], lines[2], nil
+}
+
+// moduleGitDir matches the name of a submodule's git directory.
+var moduleGitDir = regexp.MustCompile(`(^|/)\.git/(worktrees/[^/]+/)?modules/`)
+
+// treeConfigKey is checkoutConfigKey for a tree's name, at the work tree's top,
+// which also names a repository that sets core.worktree to its own directory, as
+// git does in a submodule's: a submodule, whose .git is a file naming a git directory under a
+// .git/modules in the workspace, or a .git directory. workTree has found that the
+// work tree, top, is the directory that holds the .git, so the checks of a nested
+// repository, which leave core.worktree out, are made in their place.
+func treeConfigKey(ctx context.Context, f *Files, top, gitDir string) (string, error) {
+	key, err := checkoutConfigKey(ctx, f, top)
+	if err != nil || key == "" {
+		return key, err
+	}
+	info, err := fs.Lstat(f.Workspace().FS(), path.Join(filepath.ToSlash(top), ".git"))
+	switch {
+	case err != nil:
+		return key, nil
+	case info.Mode().IsRegular():
+		if at, err := f.Rel(gitDir); err != nil || !moduleGitDir.MatchString(filepath.ToSlash(at)) {
+			return key, nil
+		}
+	case !info.IsDir():
+		return key, nil
+	}
+	exec, at := gitExec(ctx, f, top), filepath.Join(f.Dir(), top)
+	if why, isRepo := nestedRepoWhy(exec, at, false); why != "" || !isRepo {
+		return cmp.Or(why, key), nil
+	}
+	return cmp.Or(submoduleConfigs(exec, gitDir, false), nestedKey(exec, at, false)), nil
+}
+
+// treeGit runs git at a directory of the workspace for a tree's name, in the
+// auto-allow environment with the programs a repository could name switched off.
+func treeGit(ctx context.Context, f *Files) func(at string, args ...string) (*workspace.Output, error) {
+	return func(at string, args ...string) (*workspace.Output, error) {
+		full := append([]string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
+		out, err := f.Workspace().Exec(ctx, workspace.Command{Args: full, Dir: at, Env: append(gitEnv(), "CDPATH=", "LC_ALL=C")})
+		if err != nil && errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %v", ErrNoGit, err)
+		}
+		return out, err
+	}
+}
+
+// GitTreeName is the top of the git work tree holding dir (a name relative to the
+// workspace's root, "." for the root), relative to that root with slashes, and the
+// name of the tree's state: a hash of the commit HEAD is on
 // and of every file git lists: the tracked files and the untracked files git's
 // ignore rules (the tree's .gitignore files, the repository's exclude file and
 // core.excludesFile) do not hide. A file's mark is its content's hash, the text of
@@ -101,67 +188,71 @@ func keepMark(k hashKey, mark string, mtime time.Time) {
 // repository's configuration was read is never run. Names are read as NUL separated
 // bytes and never pass through a shell. It writes nothing.
 //
-// A directory outside a work tree is ErrNotRepo, a workspace with no git ErrNoGit, a
-// repository whose configuration would run a program ErrTreeWithheld (wrapped with
-// why), and a tree over the bounds ErrTreeTooBig.
-func GitTreeName(ctx context.Context, f *Files, dir string) (string, error) {
+// A directory outside a work tree is ErrNotRepo, a workspace with no git ErrNoGit,
+// one below the top that the repository ignores ErrTreeIgnored, a repository that
+// is not read ErrTreeWithheld (wrapped with why), and a tree over the bounds
+// ErrTreeTooBig. A submodule is named by its own repository. A top above the
+// workspace's root is outside it, and nothing there is read further.
+func GitTreeName(ctx context.Context, f *Files, dir string) (top, name string, err error) {
 	return gitTreeName(ctx, f, dir, true)
 }
 
 // gitTreeName is GitTreeName; withhold false skips the check of the repository's
 // configuration, which a test uses to show that nothing it names would run anyway.
-func gitTreeName(ctx context.Context, f *Files, dir string, withhold bool) (string, error) {
+func gitTreeName(ctx context.Context, f *Files, dir string, withhold bool) (top, name string, err error) {
 	rel, err := f.Rel(dir)
 	if err != nil {
-		return "", err
+		return "", "", err
+	}
+	if _, err := fs.Stat(f.Workspace().FS(), filepath.ToSlash(rel)); errors.Is(err, fs.ErrNotExist) {
+		return "", "", ErrGone
+	}
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	at, prefix, gitDir, err := workTree(ctx, f, rel)
+	if err != nil {
+		return "", "", err
+	}
+	topRel, err := f.Rel(at)
+	if err != nil {
+		return "", "", err
+	}
+	if withhold {
+		key, err := treeConfigKey(ctx, f, topRel, gitDir)
+		if err != nil {
+			return "", "", err
+		}
+		if key != "" {
+			return "", "", fmt.Errorf("%w: %s", ErrTreeWithheld, key)
+		}
+	}
+	git := treeGit(ctx, f)
+	if prefix != "" {
+		// --no-index: a tracked file in an ignored directory does not make a new
+		// one there seen.
+		out, err := git(topRel, "check-ignore", "-q", "--no-index", "--", "./"+strings.TrimSuffix(prefix, "/"))
+		switch {
+		case err != nil:
+			return "", "", fmt.Errorf("git check-ignore: %w", err)
+		case out.ExitCode == 0:
+			return "", "", ErrTreeIgnored
+		case out.ExitCode != 1:
+			return "", "", fmt.Errorf("git check-ignore: exit status %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
+		}
 	}
 	fsys := f.Workspace().FS()
 	d := f.Workspace().Descriptor()
 	wsName := d.Kind + "\x00" + d.Root
-	if _, err := fs.Stat(fsys, filepath.ToSlash(rel)); errors.Is(err, fs.ErrNotExist) {
-		return "", ErrGone
-	}
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	git := func(at string, args ...string) (*workspace.Output, error) {
-		full := append([]string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
-		out, err := f.Workspace().Exec(ctx, workspace.Command{Args: full, Dir: at, Env: append(gitEnv(), "CDPATH=", "LC_ALL=C")})
-		if err != nil && errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("%w: %v", ErrNoGit, err)
-		}
-		return out, err
-	}
-	out, err := git(rel, "rev-parse", "--path-format=absolute", "--show-toplevel")
-	if err != nil {
-		return "", fmt.Errorf("git rev-parse: %w", err)
-	}
-	top := strings.TrimRight(string(out.Stdout), "\n")
-	if out.ExitCode != 0 || top == "" {
-		return "", ErrNotRepo
-	}
-	topRel, err := f.Rel(filepath.Clean(top))
-	if err != nil {
-		return "", err
-	}
-	if withhold {
-		key, err := checkoutConfigKey(ctx, f, rel)
-		if err != nil {
-			return "", err
-		}
-		if key != "" {
-			return "", fmt.Errorf("%w: %s", ErrTreeWithheld, key)
-		}
-	}
 	head := ""
 	if out, err := git(topRel, "rev-parse", "-q", "--verify", "HEAD^{commit}"); err == nil && out.ExitCode == 0 {
 		head = strings.TrimSpace(string(out.Stdout))
 	}
-	out, err = git(topRel, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate")
+	out, err := git(topRel, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate")
 	if err != nil {
-		return "", fmt.Errorf("naming the tree: %w", err)
+		return "", "", fmt.Errorf("naming the tree: %w", err)
 	}
 	if out.ExitCode != 0 {
-		return "", fmt.Errorf("naming the tree: git ls-files exit status %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
+		return "", "", fmt.Errorf("naming the tree: git ls-files exit status %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
 	}
 	var names []string
 	for _, n := range strings.Split(string(out.Stdout), "\x00") {
@@ -170,7 +261,7 @@ func gitTreeName(ctx context.Context, f *Files, dir string, withhold bool) (stri
 		}
 	}
 	if len(names) > treeMaxFiles {
-		return "", fmt.Errorf("%w: %d files", ErrTreeTooBig, len(names))
+		return "", "", fmt.Errorf("%w: %d files", ErrTreeTooBig, len(names))
 	}
 	sort.Strings(names)
 	h := sha256.New()
@@ -179,14 +270,14 @@ func gitTreeName(ctx context.Context, f *Files, dir string, withhold bool) (stri
 	for _, name := range names {
 		mark, size, err := fileMark(f, fsys, wsName, path.Join(topRel, strings.TrimSuffix(name, "/")), strings.HasSuffix(name, "/"))
 		if err != nil {
-			return "", fmt.Errorf("naming the tree: %w", err)
+			return "", "", fmt.Errorf("naming the tree: %w", err)
 		}
 		if total += size; total > treeMaxBytes {
-			return "", fmt.Errorf("%w: more than %d bytes", ErrTreeTooBig, treeMaxBytes)
+			return "", "", fmt.Errorf("%w: more than %d bytes", ErrTreeTooBig, treeMaxBytes)
 		}
 		fmt.Fprintf(h, "%s %s\n", mark, strconv.Quote(name))
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return filepath.ToSlash(topRel), hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // fileMark is what a listed path is, for the name: the hash of a regular file's

@@ -39,7 +39,7 @@ func TestGitTreeNameFollowsContent(t *testing.T) {
 	ctx := context.Background()
 	name := func() string {
 		t.Helper()
-		n, err := GitTreeName(ctx, f, ".")
+		_, n, err := GitTreeName(ctx, f, ".")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +99,7 @@ func TestGitTreeNameRefusals(t *testing.T) {
 		t.Skip("no git")
 	}
 	ctx := context.Background()
-	if _, err := GitTreeName(ctx, newWS(t, t.TempDir()), "."); !errors.Is(err, ErrNotRepo) {
+	if _, _, err := GitTreeName(ctx, newWS(t, t.TempDir()), "."); !errors.Is(err, ErrNotRepo) {
 		t.Errorf("a directory with no repository: %v", err)
 	}
 	dir := t.TempDir()
@@ -113,7 +113,7 @@ func TestGitTreeNameRefusals(t *testing.T) {
 	// A repository with no commit has a name too.
 	empty := t.TempDir()
 	gitRun(t, empty, "init", "-q", "-b", "main")
-	if n, err := GitTreeName(ctx, newWS(t, empty), "."); err != nil || n == "" {
+	if _, n, err := GitTreeName(ctx, newWS(t, empty), "."); err != nil || n == "" {
 		t.Errorf("a repository with no commit: %q, %v", n, err)
 	}
 	// A filter the repository sets is a program: the tree is not named, and it never runs.
@@ -125,7 +125,7 @@ func TestGitTreeNameRefusals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := GitTreeName(ctx, f, ".")
+	_, _, err := GitTreeName(ctx, f, ".")
 	if !errors.Is(err, ErrTreeWithheld) || !strings.Contains(err.Error(), "filter") && err.Error() == "" {
 		t.Errorf("a filter: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestGitTreeNameSeesFilesWhoseNamesWouldBreakAShell(t *testing.T) {
 	ctx := context.Background()
 	name := func() string {
 		t.Helper()
-		n, err := GitTreeName(ctx, f, ".")
+		_, n, err := GitTreeName(ctx, f, ".")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -209,12 +209,12 @@ func TestGitTreeNameRunsNoFilter(t *testing.T) {
 	}
 	write("b.txt", "untracked\n")
 	f := newWS(t, dir)
-	n1, err := gitTreeName(context.Background(), f, ".", false)
+	_, n1, err := gitTreeName(context.Background(), f, ".", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	write("a.txt", "changed\n")
-	n2, err := gitTreeName(context.Background(), f, ".", false)
+	_, n2, err := gitTreeName(context.Background(), f, ".", false)
 	if err != nil || n1 == n2 {
 		t.Fatalf("a change under a filter attribute: %v, same %v", err, n1 == n2)
 	}
@@ -222,7 +222,7 @@ func TestGitTreeNameRunsNoFilter(t *testing.T) {
 		t.Fatal("the repository's filter ran")
 	}
 	// With the check on, the repository is withheld before anything is read.
-	if _, err := GitTreeName(context.Background(), f, "."); !errors.Is(err, ErrTreeWithheld) {
+	if _, _, err := GitTreeName(context.Background(), f, "."); !errors.Is(err, ErrTreeWithheld) {
 		t.Errorf("a filter in the configuration: %v", err)
 	}
 }
@@ -240,7 +240,7 @@ func TestGitTreeNameSeesADeletedFileAndARetargetedLink(t *testing.T) {
 	ctx := context.Background()
 	name := func() string {
 		t.Helper()
-		n, err := GitTreeName(ctx, f, ".")
+		_, n, err := GitTreeName(ctx, f, ".")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -313,7 +313,7 @@ func TestGitTreeNameIsUnknownBeyondItsBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	fh.Close()
-	if _, err := GitTreeName(context.Background(), newWS(t, dir), "."); !errors.Is(err, ErrTreeTooBig) {
+	if _, _, err := GitTreeName(context.Background(), newWS(t, dir), "."); !errors.Is(err, ErrTreeTooBig) {
 		t.Errorf("a file over the bound: %v", err)
 	}
 }
@@ -362,7 +362,7 @@ func TestGitTreeNameReadsNoContentOfAnUnchangedTree(t *testing.T) {
 	ctx := context.Background()
 	name := func() string {
 		t.Helper()
-		n, err := GitTreeName(ctx, f, ".")
+		_, n, err := GitTreeName(ctx, f, ".")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -415,7 +415,7 @@ func TestGitTreeNameDoesNotTrustAFileJustWritten(t *testing.T) {
 	ctx := context.Background()
 	name := func() string {
 		t.Helper()
-		n, err := GitTreeName(ctx, f, ".")
+		_, n, err := GitTreeName(ctx, f, ".")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -448,7 +448,7 @@ func TestGitTreeNameNeverCachesALink(t *testing.T) {
 	gitRun(t, dir, "commit", "-q", "-m", "one")
 	f := newWS(t, dir)
 	ctx := context.Background()
-	n1, err := GitTreeName(ctx, f, ".")
+	_, n1, err := GitTreeName(ctx, f, ".")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func TestGitTreeNameNeverCachesALink(t *testing.T) {
 	if err := os.Symlink("b.txt", filepath.Join(dir, "ln")); err != nil {
 		t.Fatal(err)
 	}
-	if n2, err := GitTreeName(ctx, f, "."); err != nil || n2 == n1 {
+	if _, n2, err := GitTreeName(ctx, f, "."); err != nil || n2 == n1 {
 		t.Errorf("a retargeted link after a naming: %v, same %v", err, n2 == n1)
 	}
 }

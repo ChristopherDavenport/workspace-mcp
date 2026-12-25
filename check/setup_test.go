@@ -161,7 +161,9 @@ func (i installer) Run(context.Context, workspace.Plan) (workspace.RunResult, er
 	return workspace.RunResult{Dir: dir, Build: step("build-1.out", i.out, i.exit), Run: step("run-1.out", "Error: Cannot find module vitest\n", 1)}, nil
 }
 
-func (installer) Tree(context.Context) ([]workspace.RepoTree, error) { return nil, nil }
+func (installer) Tree(context.Context) func(workspace.Plan) ([]workspace.RepoTree, error) {
+	return noTrees
+}
 
 func TestAFailedSetupIsSaidAsThatAndNotAsMissingTests(t *testing.T) {
 	ck := FromDerived(nodeDerived("npm ci", "node --test"), false)
@@ -318,7 +320,9 @@ func (a answers) Run(context.Context, workspace.Plan) (workspace.RunResult, erro
 	return workspace.RunResult{Dir: dir, Build: step("build", a.build), Run: step("run", a.run), Changed: a.changed}, nil
 }
 
-func (answers) Tree(context.Context) ([]workspace.RepoTree, error) { return nil, nil }
+func (answers) Tree(context.Context) func(workspace.Plan) ([]workspace.RepoTree, error) {
+	return noTrees
+}
 
 func answered(t *testing.T, cs map[string]Check, src answers) Report {
 	t.Helper()
