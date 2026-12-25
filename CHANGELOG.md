@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.28 - 2026-12-25
 
 - Changed: requires agentecosystem v0.0.9 and agentworkspace v0.0.32, which names no language: the directories a fetch skips and the variables of a cache's command come from the ecosystems' entries. The two go together. An ecosystem of your own, in a Go program, implements `Dirs`.
 - Added: in place, `check_status` with a `dir` finds the checks of a project that is not listed, adds them and lists them. A found check's run claims `check:found:<dir>:<kind>`, and a run of a name not known yet `check:found:?:<name>`. A Go program sets `check.InPlaceOptions.Find`; `check.Check.Found` is new.
