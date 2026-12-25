@@ -2,10 +2,15 @@ package box
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/ChristopherDavenport/agentecosystem/lsp"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
 	"github.com/ChristopherDavenport/workspace-mcp/connect"
@@ -20,12 +25,19 @@ import (
 func languageMaker(t *testing.T, withLanguage bool) (*fakeMaker, Options) {
 	t.Helper()
 	dir, ws := localDir(t)
+	return languageMakerOver(t, dir, ws, language.Options{Enabled: []string{"go"}}, withLanguage)
+}
+
+// languageMakerOver is languageMaker over dir and ws, the place's language set
+// made with place.
+func languageMakerOver(t *testing.T, dir string, ws workspace.Workspace, place language.Options, withLanguage bool) (*fakeMaker, Options) {
+	t.Helper()
 	sets := []toolset.Builder{toolset.Standard()}
 	// What the place's own program serves as the made part of its statement, as serve
 	// does: its language notes.
 	var made *workspace.Place
 	if withLanguage {
-		prov, err := language.New(language.Options{Enabled: []string{"go"}})
+		prov, err := language.New(place)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,6 +152,41 @@ func TestAPlaceThatServesTheLanguageSetWhenNoneIsConfiguredIsStillAMismatch(t *t
 	r := client(t, newBox(t, o))
 	if _, err := mk(t, r, `{}`); err == nil {
 		t.Error("a place serving a set the box does not relay was accepted")
+	}
+}
+
+// The stamp of a claim's rewrite reaches the place through the relay, and a call
+// without it starts nothing there. The place's policy refuses every start, so a
+// start the stamp lets through is one the policy was asked about.
+func TestTheStampOfAStartCrossesTheRelay(t *testing.T) {
+	dir, ws := localDir(t)
+	for name, text := range map[string]string{"go.mod": "module a\n", "a.go": "package a\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var asked atomic.Int32
+	_, o := languageMakerOver(t, dir, ws, language.Options{Enabled: []string{"go"}, AllowStart: func(context.Context, lsp.Pair) error {
+		asked.Add(1)
+		return errors.New("refused by the test")
+	}}, true)
+	r := client(t, newBox(t, o))
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatalf("make: %v", err)
+	}
+	const q = `{"file":"a.go","line":1,"column":1}`
+	res, err := r.Call(bounded(t), call("hover", q))
+	text := tools.Text(res)
+	// The box claims nothing itself: a client that never claimed is a plain one.
+	if err != nil || !strings.Contains(text, "refused by the test") || asked.Load() != 1 {
+		t.Fatalf("a plain call: %q, %v, asked %d", text, err, asked.Load())
+	}
+	if text, isErr := callText(t, r, "language_server", `{"action":"start","ecosystem":"go"}`); isErr || !strings.Contains(text, "refused by the test") || asked.Load() != 2 {
+		t.Errorf("a stamped start: %q, %v, asked %d", text, isErr, asked.Load())
+	}
+	res, err = r.Call(bounded(t), call("language_server", `{"action":"start","ecosystem":"go"}`))
+	if text := tools.Text(res); err != nil || !strings.Contains(text, "this call came without its stamp") || asked.Load() != 2 {
+		t.Errorf("an unstamped start after a claim: %q, %v, asked %d", text, err, asked.Load())
 	}
 }
 

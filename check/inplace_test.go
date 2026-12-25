@@ -3,6 +3,7 @@ package check_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -589,5 +590,322 @@ func TestAProjectDirectoryIsQuotedAndCleaned(t *testing.T) {
 	}
 	if strings.ContainsAny(ck.Ecosystem, "\n") {
 		t.Errorf("ecosystem %q", ck.Ecosystem)
+	}
+}
+
+// gitIn runs git in dir, with no configuration of the machine's.
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "HOME="+dir, "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// repo makes dir under the kit a repository with what it holds committed.
+func (k *kit) repo(dir string) {
+	k.t.Helper()
+	at := filepath.Join(k.dir, dir)
+	gitIn(k.t, at, "init", "-q", "-b", "main")
+	gitIn(k.t, at, "add", ".")
+	gitIn(k.t, at, "commit", "-q", "-m", "init")
+}
+
+func (k *kit) write(name, content string) {
+	k.t.Helper()
+	p := filepath.Join(k.dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		k.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+// inDirs are checks that pass, one in each directory, named by their keys.
+func inDirs(dirs map[string][]string) map[string]check.Check {
+	out := map[string]check.Check{}
+	for name, ds := range dirs {
+		var p workspace.Plan
+		for _, d := range ds {
+			c := sh("true")
+			c.Dir = d
+			p.Run = append(p.Run, c)
+		}
+		out[name] = check.Check{Plan: p}
+	}
+	return out
+}
+
+// seen is each check's tree_is_run in check_status, "-" for one that has not run.
+func (k *kit) seen() map[string]string {
+	k.t.Helper()
+	out := map[string]string{}
+	for _, c := range k.status().Checks {
+		out[c.Check] = "-"
+		if c.LastRun != nil {
+			out[c.Check] = c.LastRun.TreeIsRun
+		}
+	}
+	return out
+}
+
+func treePaths(r check.Report) string {
+	var out []string
+	for _, t := range r.Trees {
+		out = append(out, t.Path)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestARunIsNamedByTheRepositoryOfItsDirectory(t *testing.T) {
+	k := newKit(t, map[string]string{"a/sub/f": "1\n", "b/f": "1\n", "plain/f": "1\n"}, false,
+		inDirs(map[string][]string{"a": {"a"}, "asub": {"a/sub", "a"}, "b": {"b"}, "both": {"b", "a"}, "root": {""}, "mixed": {"a", "plain"}}), 0, 0)
+	k.repo("a")
+	k.repo("b")
+	for _, name := range []string{"a", "asub", "b"} {
+		rep := k.report(name)
+		if want := name[:1]; treePaths(rep) != want {
+			t.Errorf("%s: trees %q, want %q (notes %v)", name, treePaths(rep), want, rep.Notes)
+		}
+	}
+	for name, note := range map[string]string{
+		"both":  "the run has no tree name: its commands are in several repositories: a, b",
+		"root":  "the directory is not a git repository, so the run has no tree name",
+		"mixed": "plain is not in a git repository, so the run has no tree name",
+	} {
+		if rep := k.report(name); len(rep.Trees) != 0 || !slices.Contains(rep.Notes, note) {
+			t.Errorf("%s: trees %v, notes %q, want %q", name, rep.Trees, rep.Notes, note)
+		}
+	}
+	got := k.seen()
+	if got["a"] != "true" || got["asub"] != "true" || got["b"] != "true" || got["both"] != "unknown" || got["root"] != "unknown" {
+		t.Errorf("before an edit: %v", got)
+	}
+	k.write("b/f", "2\n")
+	if got := k.seen(); got["a"] != "true" || got["asub"] != "true" || got["b"] != "false" {
+		t.Errorf("after an edit in b: %v", got)
+	}
+	if done := k.status().Done; strings.Join(done, " ") != "a asub" {
+		t.Errorf("done = %v", done)
+	}
+}
+
+func TestAnEditInANestedRepositoryIsSeen(t *testing.T) {
+	k := newKit(t, map[string]string{"f": "1\n", ".gitignore": "/nested/\n"}, true,
+		inDirs(map[string][]string{"outer": {""}, "nested": {"nested"}}), 0, 0)
+	k.write("nested/f", "1\n")
+	k.repo("nested")
+	if rep := k.report("nested"); treePaths(rep) != "nested" {
+		t.Fatalf("nested: trees %q, notes %v", treePaths(rep), rep.Notes)
+	}
+	k.report("outer")
+	k.write("nested/f", "2\n")
+	if got := k.seen(); got["nested"] != "false" || got["outer"] != "true" {
+		t.Errorf("after an edit in the nested repository: %v", got)
+	}
+}
+
+func TestARunInALinkedWorktreeIsNamed(t *testing.T) {
+	k := newKit(t, map[string]string{"main/sub/f": "1\n"}, false,
+		inDirs(map[string][]string{"wt": {"wt"}, "sub": {"wt/sub"}}), 0, 0)
+	k.repo("main")
+	gitIn(t, filepath.Join(k.dir, "main"), "worktree", "add", "-q", "-b", "other", "../wt")
+	for _, name := range []string{"wt", "sub"} {
+		if rep := k.report(name); treePaths(rep) != "wt" {
+			t.Fatalf("%s: trees %q, notes %v", name, treePaths(rep), rep.Notes)
+		}
+	}
+	k.write("wt/sub/f", "2\n")
+	if got := k.seen(); got["wt"] != "false" || got["sub"] != "false" {
+		t.Errorf("after an edit in the worktree: %v", got)
+	}
+}
+
+func TestAnIgnoredDirectoryHasNoTreeName(t *testing.T) {
+	k := newKit(t, map[string]string{"f": "1\n", ".gitignore": "out/\n", "later/kept": "1\n"}, true,
+		inDirs(map[string][]string{"out": {"out/deep"}, "later": {"later"}}), 0, 0)
+	k.write("out/deep/f", "1\n")
+	rep := k.report("out")
+	if note := "out/deep is ignored by its repository, so the run has no tree name"; len(rep.Trees) != 0 || !slices.Contains(rep.Notes, note) {
+		t.Errorf("trees %v, notes %q", rep.Trees, rep.Notes)
+	}
+	if rep := k.report("later"); treePaths(rep) != "." {
+		t.Fatalf("later: trees %q, notes %v", treePaths(rep), rep.Notes)
+	}
+	// Ignored after the run, though it holds a tracked file: never true.
+	k.write(".git/info/exclude", "later/\n")
+	if got := k.seen(); got["out"] != "unknown" || got["later"] != "unknown" {
+		t.Errorf("status: %v", got)
+	}
+	if done := k.status().Done; len(done) != 0 {
+		t.Errorf("done = %v", done)
+	}
+}
+
+func TestNothingAboveTheServedDirectoryNamesARun(t *testing.T) {
+	above := t.TempDir()
+	dir := filepath.Join(above, "served")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, above, "init", "-q")
+	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	src, err := check.NewInPlace(tools.NewFiles(ws), t.TempDir(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := src.Run(context.Background(), run(sh("true")))
+	if err != nil || len(res.Trees) != 0 || !slices.Equal(res.Notes, []string{"the run has no tree name: the tree could not be named"}) {
+		t.Errorf("trees %v, notes %q, %v", res.Trees, res.Notes, err)
+	}
+}
+
+// many are n checks in the directory dir, named prefix00 and on.
+func many(into map[string]check.Check, prefix, dir, ecosystem string, n int) {
+	for i := range n {
+		c := sh("true")
+		c.Dir = dir
+		into[fmt.Sprintf("%s%02d", prefix, i)] = check.Check{Plan: run(c), Ecosystem: ecosystem}
+	}
+}
+
+func entries(st check.StatusReport) string {
+	var out []string
+	for _, c := range st.Checks {
+		out = append(out, c.Check)
+	}
+	return strings.Join(out, " ")
+}
+
+func (k *kit) statusOf(dir string) check.StatusReport {
+	k.t.Helper()
+	var st check.StatusReport
+	if err := json.Unmarshal([]byte(k.must("check_status", `{"dir":"`+dir+`"}`)), &st); err != nil {
+		k.t.Fatal(err)
+	}
+	return st
+}
+
+func TestManyChecksAreListedShort(t *testing.T) {
+	cs := map[string]check.Check{}
+	many(cs, "a", "x/y", "go", 6)
+	many(cs, "b", "", "go", 5)
+	many(cs, "c", "xz", "", 1)
+	k := newKit(t, map[string]string{"x/y/f": "", "xz/f": ""}, true, cs, 0, 0)
+	// Twelve: every check in full, as before.
+	if st := k.status(); len(st.Checks) != 12 || st.NotRun != nil || st.Dir != "" || st.Note != "" {
+		t.Errorf("twelve checks: %+v", st)
+	}
+	for dir, want := range map[string]string{"x": "a00 a01 a02 a03 a04 a05", "x/y/": "a00 a01 a02 a03 a04 a05", "xz": "c00", "./xz": "c00"} {
+		if st := k.statusOf(dir); entries(st) != want || st.NotRun != nil || st.Dir != dir || st.Note != "done and definitive are of the checks at or below dir alone" {
+			t.Errorf("dir %q: %q", dir, entries(st))
+		}
+	}
+	if st := k.statusOf("."); len(st.Checks) != 12 {
+		t.Errorf("dir .: %q", entries(st))
+	}
+	if st := k.statusOf("nope"); len(st.Checks) != 0 || st.Note != `no check runs at or below "nope"` {
+		t.Errorf("unknown dir: %+v", st)
+	}
+
+	many(cs, "d", "", "go", 2)
+	k = newKit(t, map[string]string{"x/y/f": "", "xz/f": ""}, true, cs, 0, 0)
+	k.report("a01")
+	st := k.status()
+	if entries(st) != "a01" || len(st.NotRun) != 13 || st.NotRun[0] != "a00" || !strings.Contains(st.Note, "dir") || strings.Join(st.Done, " ") != "a01" {
+		t.Errorf("fourteen checks, one run: %+v", st)
+	}
+	if st := k.statusOf("x/y"); len(st.Checks) != 6 || st.NotRun != nil || strings.Join(st.Done, " ") != "a01" {
+		t.Errorf("dir of a long list: %+v", st)
+	}
+	if st := k.statusOf("xz"); entries(st) != "c00" || len(st.Done) != 0 {
+		t.Errorf("done is of the checks given: %+v", st)
+	}
+}
+
+func TestTheListsOfManyChecksAreBounded(t *testing.T) {
+	cs := map[string]check.Check{}
+	many(cs, "go", "", "go", 14)
+	many(cs, "zz", "", "", 1)
+	e, err := check.New(check.Options{Checks: cs, Source: (*check.InPlace)(nil), KeptRuns: 1, Intro: "i", Covers: "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes []string
+	for _, n := range e.Notes() {
+		notes = append(notes, n.Text)
+	}
+	var desc string
+	for _, tl := range e.Set().Tools {
+		if tl.Name() == check.ToolCheck {
+			desc = tl.Description()
+		}
+	}
+	more := "3 more checks are not listed here: check_status names them"
+	// The first twelve by name.
+	if len(notes) != 13 || notes[0] != "check go00" || notes[11] != "check go11" || !strings.HasPrefix(notes[12], more) {
+		t.Errorf("notes: %q", notes)
+	}
+	if strings.Count(desc, "\n- ") != 12 || !strings.Contains(desc, "\n- go11") || strings.Contains(desc, "go12") || strings.Contains(desc, "zz00") || !strings.Contains(desc, "\n"+more) {
+		t.Errorf("description: %s", desc)
+	}
+}
+
+const withheld = "the repository's configuration would run a program or move its work tree, so the run has no tree name"
+
+func TestASubmoduleIsNamedByItsOwnRepository(t *testing.T) {
+	k := newKit(t, map[string]string{"lib/inner/f": "1\n", "super/g": "1\n"}, false,
+		inDirs(map[string][]string{"sm": {"super/sm"}, "deep": {"super/sm/inner"}, "super": {"super"}}), 0, 0)
+	k.repo("lib")
+	k.repo("super")
+	super := filepath.Join(k.dir, "super")
+	gitIn(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", filepath.Join(k.dir, "lib"), "sm")
+	gitIn(t, super, "commit", "-q", "-m", "sm")
+	for name, want := range map[string]string{"sm": "super/sm", "deep": "super/sm", "super": "super"} {
+		if rep := k.report(name); treePaths(rep) != want {
+			t.Fatalf("%s: trees %q, want %q (notes %v)", name, treePaths(rep), want, rep.Notes)
+		}
+	}
+	if got := k.seen(); got["sm"] != "true" || got["deep"] != "true" || got["super"] != "true" {
+		t.Errorf("before an edit: %v", got)
+	}
+	k.write("super/sm/inner/f", "2\n")
+	if got := k.seen(); got["sm"] != "false" || got["deep"] != "false" || got["super"] != "true" {
+		t.Errorf("after an edit in the submodule: %v", got)
+	}
+	// Its configuration is still read.
+	gitIn(t, filepath.Join(super, "sm"), "config", "filter.x.clean", "true")
+	if rep := k.report("sm"); len(rep.Trees) != 0 || !slices.Contains(rep.Notes, withheld) {
+		t.Errorf("a submodule with a filter: trees %v, notes %q", rep.Trees, rep.Notes)
+	}
+}
+
+func TestARepositoryIsNamedOnlyWhenItsWorkTreeIsItsOwn(t *testing.T) {
+	const note = withheld
+	k := newKit(t, map[string]string{"own/f": "1\n", "other/f": "1\n", "moved/f": "1\n", "plain/f": "1\n", "down/sub/f": "1\n", "down/beside/f": "1\n"}, false,
+		inDirs(map[string][]string{"own": {"own"}, "moved": {"moved"}, "plain": {"plain"}, "below": {"down/sub"}, "beside": {"down/beside"}}), 0, 0)
+	for _, r := range []string{"own", "other", "moved", "plain", "down"} {
+		k.repo(r)
+	}
+	gitIn(t, filepath.Join(k.dir, "own"), "config", "core.worktree", filepath.Join(k.dir, "own"))
+	// Another repository, a directory with none, and one inside the repository.
+	gitIn(t, filepath.Join(k.dir, "moved"), "config", "core.worktree", filepath.Join(k.dir, "other"))
+	bare := t.TempDir()
+	gitIn(t, filepath.Join(k.dir, "plain"), "config", "core.worktree", bare)
+	gitIn(t, filepath.Join(k.dir, "down"), "config", "core.worktree", filepath.Join(k.dir, "down", "sub"))
+	if rep := k.report("own"); treePaths(rep) != "own" {
+		t.Errorf("own: trees %q, notes %v", treePaths(rep), rep.Notes)
+	}
+	for _, name := range []string{"moved", "plain", "below", "beside"} {
+		if rep := k.report(name); len(rep.Trees) != 0 || !slices.Contains(rep.Notes, note) {
+			t.Errorf("%s: trees %v, notes %q", name, rep.Trees, rep.Notes)
+		}
 	}
 }

@@ -7,6 +7,10 @@
 // start, and only when the policy of the server's own configuration allows
 // it, since a language server runs the project's code to analyse it.
 //
+// A claim's rewrite carries in the stamp what its call may start, and the call
+// starts nothing else. A client that asks for claims and drops the rewrite
+// starts no server (stamp.go).
+//
 // One lsp.Manager serves a workspace, shared by every session of the server
 // that holds a Provider: a place has one server for each pair, not one for each
 // session. The Manager is made at the first use of the set, and ends with the
@@ -435,6 +439,13 @@ func (p *Provider) allow(ctx context.Context, st *entryState, pr lsp.Pair) error
 		if ok {
 			return fmt.Errorf("not started: refused (%s); language_server start asks again", reason)
 		}
+	}
+	// Not remembered as a refusal: the next claim names the start and asks.
+	if may, ok := ctx.Value(startsKey{}).(starts); ok && !slices.Contains(may.pairs, key) {
+		if !may.stamped {
+			return errUnstamped
+		}
+		return errUnnamed
 	}
 	err := p.decide(ctx, pr)
 	st.mu.Lock()

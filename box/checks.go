@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -125,12 +126,16 @@ func (s *session) derivedPlan(plan workspace.Plan) bool {
 	return false
 }
 
-func (b boxSource) Tree(ctx context.Context) ([]workspace.RepoTree, error) {
-	m, err := b.s.livePlace()
-	if err != nil {
-		return nil, err
-	}
-	return b.s.srv.checks.namer.Tree(ctx, m.ID)
+// Tree names the whole place, whatever the plan: once a reading, when asked.
+func (b boxSource) Tree(ctx context.Context) func(workspace.Plan) ([]workspace.RepoTree, error) {
+	name := sync.OnceValues(func() ([]workspace.RepoTree, error) {
+		m, err := b.s.livePlace()
+		if err != nil {
+			return nil, err
+		}
+		return b.s.srv.checks.namer.Tree(ctx, m.ID)
+	})
+	return func(workspace.Plan) ([]workspace.RepoTree, error) { return name() }
 }
 
 // newEngine is the session's checks over its place.

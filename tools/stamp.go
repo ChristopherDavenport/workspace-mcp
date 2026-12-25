@@ -36,10 +36,10 @@ func stampOf(rendered string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// errTouched is what a file tool's call gets when what it touches is no
+// ErrTouched is what a file tool's call gets when what it touches is no
 // longer what the policy decided on: a path that led to one file when
 // the call was allowed leads to another now.
-var errTouched = errors.New("what this call touches changed since it was allowed (a path leads somewhere else now); ask again")
+var ErrTouched = errors.New("what this call touches changed since it was allowed (a path leads somewhere else now); ask again")
 
 // factsStamp signs the facts a call of the tool name was decided on,
 // under the same key as bash's plans: the tool's name and each call it
@@ -93,9 +93,14 @@ func lineStamp(command string, calls []agenttool.FactCall) string {
 	return stampOf("line\x00" + strconv.Itoa(len(command)) + "\x00" + command + "\x00" + factsText("bash", calls))
 }
 
-// withStamp is args with the stamp field set to stamp, replacing any the
-// model supplied.
-func withStamp(args json.RawMessage, stamp string) (json.RawMessage, error) {
+// Sign is the stamp of text under this process's key, for a tool of another
+// package whose stamp holds more than CheckFile reads. The prefix keeps it from
+// equalling a stamp of this package's.
+func Sign(text string) string { return stampOf("sign\x00" + text) }
+
+// WithStamp is args, a JSON object, with the stamp field set to stamp, replacing
+// any the model supplied.
+func WithStamp(args json.RawMessage, stamp string) (json.RawMessage, error) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(args, &m); err != nil {
 		return nil, err

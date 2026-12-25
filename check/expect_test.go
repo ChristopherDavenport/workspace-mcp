@@ -54,7 +54,7 @@ func TestAMissingTestOfThePersonsFailsTheCheck(t *testing.T) {
 	if rep.State != StatePassed || !rep.Definitive || (rep.Tests != nil && len(rep.Tests.Missing) != 0) {
 		t.Errorf("all ran: %+v", rep)
 	}
-	if got := e.checkStatus(context.Background()).Checks[0].Expects; got != 2 {
+	if got := e.checkStatus(context.Background(), "").Checks[0].Expects; got != 2 {
 		t.Errorf("expects = %d", got)
 	}
 	// One never reported: failed, though the exit was 0 and nothing failed.

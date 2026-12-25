@@ -6,6 +6,7 @@ package check
 // the checks load (ValidateInPlace); what is honoured exactly is listed there.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -136,13 +137,51 @@ func NewInPlace(f *tools.Files, stateDir string, kept int) (*InPlace, error) {
 	return p, nil
 }
 
-// Tree names the served directory's git work tree, as the runs are named.
-func (p *InPlace) Tree(ctx context.Context) ([]workspace.RepoTree, error) {
-	name, err := tools.GitTreeName(ctx, p.files, ".")
-	if err != nil {
-		return nil, err
+// errSeveralRepos is a plan whose commands run in more than one repository: no
+// one tree is what a run of it is of.
+var errSeveralRepos = errors.New("the commands run in several repositories")
+
+// unnamed is why the commands of a plan have no one repository: at is the
+// directory that has none, or the repositories there are.
+type unnamed struct {
+	at  string
+	err error
+}
+
+func (u unnamed) Error() string { return u.at + ": " + u.err.Error() }
+func (u unnamed) Unwrap() error { return u.err }
+
+// Tree is a reading of the trees now, as the runs are named: by the git work tree
+// that holds the directories of a plan's commands. It names each directory once.
+func (p *InPlace) Tree(ctx context.Context) func(workspace.Plan) ([]workspace.RepoTree, error) {
+	type named struct {
+		top, name string
+		err       error
 	}
-	return []workspace.RepoTree{{Path: ".", Tree: name}}, nil
+	seen := map[string]named{}
+	return func(plan workspace.Plan) ([]workspace.RepoTree, error) {
+		var tops []string
+		var tree string
+		for _, c := range slices.Concat(plan.Build, plan.Run) {
+			dir := cmp.Or(c.Dir, ".")
+			n, ok := seen[dir]
+			if !ok {
+				n.top, n.name, n.err = tools.GitTreeName(ctx, p.files, dir)
+				seen[dir] = n
+			}
+			if n.err != nil {
+				return nil, unnamed{dir, n.err}
+			}
+			if !slices.Contains(tops, n.top) {
+				tops, tree = append(tops, n.top), n.name
+			}
+		}
+		if len(tops) != 1 {
+			slices.Sort(tops)
+			return nil, unnamed{strings.Join(tops, ", "), errSeveralRepos}
+		}
+		return []workspace.RepoTree{{Path: tops[0], Tree: tree}}, nil
+	}
 }
 
 // Run runs the plan in the served directory. Runs go in turn.
@@ -163,15 +202,8 @@ func (p *InPlace) Run(ctx context.Context, plan workspace.Plan) (workspace.RunRe
 	res := workspace.RunResult{Dir: dir, Unsplit: len(plan.Build) == 0}
 	// The tree the run is of is named before it starts: what the commands write is
 	// not part of what they ran over.
-	if trees, err := p.Tree(ctx); err != nil {
-		switch {
-		case errors.Is(err, tools.ErrNotRepo):
-			res.Notes = append(res.Notes, "the directory is not a git repository, so the run has no tree name")
-		case errors.Is(err, tools.ErrTreeWithheld):
-			res.Notes = append(res.Notes, "the repository's configuration would run a program, so the run has no tree name")
-		default:
-			res.Notes = append(res.Notes, "the run has no tree name: the tree could not be named")
-		}
+	if trees, err := p.Tree(ctx)(plan); err != nil {
+		res.Notes = append(res.Notes, noTreeNote(err))
 	} else {
 		res.Trees = trees
 	}
@@ -225,6 +257,26 @@ func (p *InPlace) Run(ctx context.Context, plan workspace.Plan) (workspace.RunRe
 	}
 	p.evict()
 	return res, nil
+}
+
+// noTreeNote is the note of a run that has no tree name for err, in one of the
+// forms KeepNotes passes.
+func noTreeNote(err error) string {
+	var u unnamed
+	errors.As(err, &u)
+	switch {
+	case errors.Is(err, errSeveralRepos):
+		return "the run has no tree name: its commands are in several repositories: " + clean.Text(u.at)
+	case errors.Is(err, tools.ErrNotRepo) && u.at == ".":
+		return "the directory is not a git repository, so the run has no tree name"
+	case errors.Is(err, tools.ErrNotRepo):
+		return clean.Text(u.at) + " is not in a git repository, so the run has no tree name"
+	case errors.Is(err, tools.ErrTreeIgnored):
+		return clean.Text(u.at) + " is ignored by its repository, so the run has no tree name"
+	case errors.Is(err, tools.ErrTreeWithheld):
+		return "the repository's configuration would run a program or move its work tree, so the run has no tree name"
+	}
+	return "the run has no tree name: the tree could not be named"
 }
 
 // command runs one command of a plan, its output going to file, bounded by what
@@ -587,5 +639,5 @@ const (
 	// InPlaceIntro leads the check tool's description.
 	InPlaceIntro = "Run a named check in this directory: the person's commands, run in place through the workspace with the plan the server's own configuration gives. You name a check; you never give its plan. The result says definitive:false: the check ran over files this session can write, so a pass is not proof against edits to the tests or what they run. The result gives the run's number and each command's status and the end of its output; check_output reads the rest. The checks:"
 	// InPlaceCovers says what a tree's name covers.
-	InPlaceCovers = "Not defended: a test process that deliberately forges the test tool's event stream, and a test whose own body can skip being made to skip by source. Covers tracked files and untracked files git does not ignore in the served repository, as they were when the run began, by content; not files git ignores (fixtures, .env, what .gitignore, .git/info/exclude or core.excludesFile hide), not changes inside a nested repository or submodule, not a change of mode alone; a file outside that was in neither the run nor the tree it names"
+	InPlaceCovers = "Not defended: a test process that deliberately forges the test tool's event stream, and a test whose own body can skip being made to skip by source. Covers tracked files and untracked files git does not ignore in the repository that holds the directory the check's commands run in, as they were when the run began, by content; not files git ignores (fixtures, .env, what .gitignore, .git/info/exclude or core.excludesFile hide), not changes inside a nested repository or submodule, not a sibling repository reached by a replace or a go.work, not a change of mode alone; a file outside that was in neither the run nor the tree it names"
 )

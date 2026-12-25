@@ -268,7 +268,7 @@ says where it comes from and what protects it: `check go-test: <what it does> (f
 tests are restored from the commit you started at: **/*_test.go, **/testdata/**)`. Restoring alone protects the
 tests, so `refuse_writes` is off for a derived check; to turn it on, name the same check in `checks` with
 `refuse_writes` and the plan you want. The tool description is fixed before the place exists, so it says that
-derived checks are added at `make`; `check_status` lists every check.
+derived checks are added at `make`; `check_status` names every check.
 
 A check's `reader` (`exit`, `go-test-json`, `tap`, `junit`) reads the run step's output here, outside the place:
 the result gains `tests: {passed, failed, skipped, failures: [{package, test, output}], more_failures, truncated,
@@ -386,6 +386,15 @@ check is configured. Its tool descriptions list the checks.
   `last_run`: it is `last_attempt` (state, why, time), shown only while it is
   newer than the last run. `done` lists the checks whose last run passed and
   whose tree is still its run's.
+- With more than 12 checks, `check_status` gives in full only those that ran,
+  are running or were tried in this session. `not_run` names the others and
+  `note` says how to see them. `check_status {dir}` gives in full the checks
+  with a command that runs at or below `dir` (a command with no `dir` runs at
+  the root), and no others. The report repeats `dir`, and its `done` and
+  `definitive` are of those checks alone, which `note` says. A `dir` with no
+  check gives an empty list, and `note` says so. The list
+  in the `check` tool's description and in the place statement names at most 12
+  checks, the first by name, and says how many more there are. The same holds in place.
 - `check_output {run, step, command, offset, limit}` reads a command's kept
   output by byte range (16 KiB at most), with `size` and `next_offset`. A run the
   maker no longer keeps, or of a place that ended, is `expired`, as a result.
@@ -445,7 +454,9 @@ protection it does not give). Honoured exactly: the build and run steps, each
 command's `dir` and `env`, the two bounds, and `{out}`, a directory of the run's own
 that every command may write.
 
-The state is named by a tree name of the directory when it is a git repository:
+A run is named by the git repository that holds the directories its commands run
+in (`dir`, the root when empty), so a served folder that is no repository can hold
+several. Its `trees` give that repository's path and tree name:
 the commit HEAD is on and the content hash of every file `git ls-files` lists (the
 tracked files and the untracked files the ignore rules do not hide), the text of a
 symbolic link (never followed), listed from git with NUL separated names and hashed
@@ -453,14 +464,21 @@ here, through the workspace, so no filter, textconv or hook a repository names e
 runs and no file name passes a shell. It writes nothing. So `tree_is_run` flips when
 a listed file is written between the run and the status. It does not cover: files git
 ignores (fixtures, `.env`, anything `.gitignore`, `.git/info/exclude` or
-`core.excludesFile` hides), changes inside a nested repository or submodule, or a
+`core.excludesFile` hides), changes inside a nested repository or submodule, a
+sibling repository reached by a `replace` or a `go.work`, or a
 change of mode alone; and a tree of more than 20000 files, a file of more than 32 MiB
 or more than 256 MiB in all is `unknown`. Every result, `check_status` and
 `check_output` included, says `definitive: false` and why (`not_definitive`), so a
 `done` in place is not a proof; `check_status` also says what the name covers. A
 repository whose own configuration would run a program (a filter, a fsmonitor) is
-not read, and a directory that is not a repository has no tree name: `tree_is_run` is
-`unknown`, with the reason, and nothing is guessed. The tree is named before the run
+not read. A submodule is named by its own repository. A repository whose work
+tree (`core.worktree`) is not the directory that holds its `.git` is not named. A
+run has no tree name when its commands run in several repositories,
+in a directory that is in none, or in one its repository ignores (a tracked file
+there does not change that); the run's `notes` say which. A repository whose top is
+above the served directory is not read for a name. `tree_is_run` is then
+`unknown`, with the reason, and nothing is guessed. A directory that is ignored
+after its run is `unknown` too. The tree is named before the run
 starts, so a check that writes untracked files into the tree changes the name it is
 compared with. Each run's output is kept in a private directory under the user's cache
 directory keyed by the served directory, outside it, the last `check_kept_runs` runs
@@ -847,6 +865,19 @@ file is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
 policy that allows reads does not thereby allow a start; `language_server` claims
 `language_server:<action>:<ecosystem>:<dir>` (dir `.` is the root), for each pair
 when none is named.
+
+A claim of these tools rewrites the arguments: its `stamp` holds the pair the
+claim named, or none (for `language_server start`, the pairs it listed), signed by
+the serving process. A call starts only what its stamp names. A server that was
+running when the claim was made, and was stopped before the call, is answered "not
+among what this call was asked about; call again", and the next claim names its
+start. A stamp that does not verify for the tool and file is refused, as the file
+tools refuse one. Once a session has been asked for a claim, a call with no stamp
+starts nothing. So a client that asks for claims must run each call with the
+claim's rewrite: one that drops it (one that takes the facts as hints, say) starts
+no server. A query that needs no start is answered in every case but a stamp that
+does not verify. A client that never asks for claims sends no stamp and is not
+limited.
 
 What a server wrote is never trusted to shape a result. It is cleaned of control
 characters, DEL, C1 controls and bidi controls, shown on one line where it is a

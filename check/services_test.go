@@ -20,7 +20,9 @@ func (s *svcSource) Run(_ context.Context, p workspace.Plan) (workspace.RunResul
 	return workspace.RunResult{Run: workspace.StepResult{Ran: true, Commands: []workspace.CommandResult{{Ran: true}}}, Services: s.services}, nil
 }
 
-func (s *svcSource) Tree(context.Context) ([]workspace.RepoTree, error) { return nil, nil }
+func (s *svcSource) Tree(context.Context) func(workspace.Plan) ([]workspace.RepoTree, error) {
+	return noTrees
+}
 
 func svcCheck(services ...string) Check {
 	return Check{Plan: workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"go", "test"}}}}, Services: services}
@@ -103,7 +105,7 @@ func TestTheRunGetsTheChecksServicesAndTheReportListsThem(t *testing.T) {
 	if strings.Contains(notes, "service db") {
 		t.Errorf("a ready service has a note: %q", notes)
 	}
-	st := e.checkStatus(context.Background())
+	st := e.checkStatus(context.Background(), "")
 	if len(st.Checks) != 1 || strings.Join(st.Checks[0].Services, ",") != "db,cache,api" {
 		t.Errorf("status = %+v", st.Checks)
 	}
