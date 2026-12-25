@@ -1130,6 +1130,11 @@ func TestNotesAreClippedAndOnlyPlainTextIsShown(t *testing.T) {
 			t.Errorf("%s: kept %q, dropped %d; want kept = %v", tc.name, kept, dropped, tc.kept)
 		}
 	}
+	// What the build step changed is said, by paths in the place and no host path.
+	again := "the build step changed what the plan restores or removes: 2 put back or removed again before the run step: "
+	if kept, dropped := keepNotes([]string{again + "a_test.go, sub/conftest.py", again + "a_test.go", again + "/home/person/a_test.go", again + "a\n_test.go"}); len(kept) != 2 || dropped != 2 {
+		t.Errorf("notes of the build step: kept %q, dropped %d", kept, dropped)
+	}
 	// A result carries the clipped note.
 	m := newCheckMaker(t)
 	m.runFn = func(_ context.Context, p workspace.Plan) (workspace.RunResult, error) {

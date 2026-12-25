@@ -9,6 +9,14 @@ versions may break the API.
 
 - Fixed: the task a background process becomes says what it runs (`running: …`) as soon as it is handed back, so a client that reads its status at once is told (#37).
 - Changed: a persistent place found again, a reopened one and a derived one run the ecosystem checks recorded when the place was first made, whole (commands, paths restored and removed, expected tests), not ones read from files an agent may have changed (#35). A project added since is named in the statement and gets no check; a recorded check whose project marker is gone stays a check, so a return lists it as any other (the state `missing` is gone). A place with no record of its checks, which includes places made by an earlier version, has them read from its own files, and no pass of one is definitive. A check derived in a place resumed from a branch (`Request.From`) says it was read from that branch, which an agent may have changed, also in places found or derived from it. A project of an ecosystem that was not enabled when the place was first made gets no check when it is found again. With ecosystem checks on and no record of its checks, a place found again has no definitive pass of a `workspace.md` check either. The record of a place that still exists is no longer removed after 7 days.
+- Fixed: a check whose build step changed what the plan restores or removes says so in its notes, with the paths; the note was dropped as unknown.
+- Changed: requires agentworkspace, compose, mcpworkspace and tunnel v0.0.31 (from v0.0.28). In a box:
+  - A command's output and errors come in the order written, so a good Rust run is no longer now and then reported failed (ChristopherDavenport/agentworkspace#79).
+  - Security: a project's own files can no longer make a pnpm fetch run dependencies' build scripts or another pnpm, or load a global pnpmfile. Earlier versions let them.
+  - A fetched package, of any ecosystem, reaches the place's checks and the places derived from it (ChristopherDavenport/agentworkspace#80).
+  - An offline `pnpm install` after a fetch finds the metadata it needs (ChristopherDavenport/agentworkspace#81), on pnpm 10 and earlier; with pnpm 11 and later it cannot succeed yet (ChristopherDavenport/agentworkspace#86).
+  - A test file or other restored file that a build step changed is put back before the tests run, and a file it left at a literal path the check removes is taken out (ChristopherDavenport/agentworkspace#82). A check whose removed path is a link that leads out of its repository cannot run.
+  - go runs on the version the project names when the shared module cache holds it, and fails where a newer one is named and the cache lacks it.
 
 ## v0.0.25 - 2026-12-25
 
