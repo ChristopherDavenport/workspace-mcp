@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.25 - 2026-12-25
 
 - Changed: requires agentecosystem v0.0.7 (from v0.0.5): Rust checks and rust-analyzer (#32), checks of npm and pnpm projects with vitest, jest or `node --test` (#36), and TypeScript through `typescript-language-server`. Go checks are no longer refused in a folder that holds several repositories. A check may now run a project's `build` or `pretest` script, which in `serve` writes the project's own `dist`. Known limit: a good Rust run in a box is now and then reported failed, because the container gives stdout and stderr out of order (ChristopherDavenport/agentworkspace#79).
 - Added: the derived check of a Node project runs in a box. The ecosystem's setup (`npm ci` or `pnpm install`, offline) goes before its build step; in place it is dropped and never run, since `npm ci` removes `node_modules`. A setup command that fails is said as that, with the end of its output, no test is said to be missing, and the failure is not definitive, unless the lockfile is out of step with `package.json`, which is said to be the tree's fault; a package the offline cache lacks is said to be that. A `package.json` that changed or appeared and that no check was made from makes a pass not definitive. Each of the ecosystem's reasons that a pass is not definitive is said in the result, and in a place found again that its commands were read from files an earlier session could have changed (see #35). A report's test files are named from the served location (`check.Options.Root`).
