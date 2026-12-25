@@ -62,15 +62,14 @@ type session struct {
 
 	languageMissing bool // the place's program serves no language tools, though they are configured
 
-	missingChecks []string                // derived checks the place had when first made and has no more
-	ecoNotes      []string                // what deriving the ecosystem checks left out or could not read
-	projNotes     []string                // what reading the project's workspace.md files left out, or why they are not in force
-	projText      []workspace.ProjectText // the project's own text that the statement shows
-	preProject    bool                    // the person's root workspace.md was read from disk before the make, for its services
-	preHash       string                  // that file's hash, "" when there was none
-	preFile       string                  // the services file it names
-	svcNotes      []string                // what reading the services file honoured or overrode
-	rests         bool                    // the place was derived or reopened: it rests at the session's end
+	ecoNotes   []string                // what deriving the ecosystem checks left out or could not read
+	projNotes  []string                // what reading the project's workspace.md files left out, or why they are not in force
+	projText   []workspace.ProjectText // the project's own text that the statement shows
+	preProject bool                    // the person's root workspace.md was read from disk before the make, for its services
+	preHash    string                  // that file's hash, "" when there was none
+	preFile    string                  // the services file it names
+	svcNotes   []string                // what reading the services file honoured or overrode
+	rests      bool                    // the place was derived or reopened: it rests at the session's end
 
 	tasks atomic.Int64 // the tasks this session's own tools run (return, fetch, check, service_restart) that have not ended
 }

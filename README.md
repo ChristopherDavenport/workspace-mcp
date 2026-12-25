@@ -250,7 +250,9 @@ their own. The config member `ecosystem_checks` is `"all"` (the default), `"off"
 
 The checks are derived at `make`, before any call of the model, from the place's tree through the place's own
 files: for a place just made that is the tree as pinned. A persistent place found again, a derived one and a reopened
-one are read as they are, and the statement says so; a place started below its location derives nothing, and says so. A check you
+one run the checks recorded when the place was first made, not what their own files say now (see below for when there
+is no record); a place started below its location derives nothing, and says so. In a place resumed from a branch
+(`from`) they are read from what an agent may have written there, and no pass of one is definitive. A check you
 configure by the same name replaces the derived one. Each check's line in the statement and in `check_status`
 says where it comes from and what protects it: `check go-test: <what it does> (from the go project in <dir>; your
 tests are restored from the commit you started at: **/*_test.go, **/testdata/**)`. Restoring alone protects the
@@ -286,7 +288,7 @@ script of the workspace members the tests need, or the project's `pretest`: proj
 `dist`. A build script runs with your tests already laid back and could change them, so read a changed one as you would
 a changed test. Where no `test` script is understood, `npm test` or `pnpm test` runs as it is; one member's that is not
 is left out. Either way a pass is not definitive, with the reason, as it is where a `package.json` changed or appeared
-that no check was made from, and in a place found again, whose `package.json` an earlier session could have changed. An
+that no check was made from. An
 install that fails fails the check, and is not definitive, unless the lockfile is out of step with `package.json`. A
 project that was found and gets no check is named with why.
 
@@ -305,14 +307,20 @@ A check whose reader reports failed tests **fails**, whatever the exit status: `
 output reports N failed tests (the exit reader is unchanged; a non-zero exit with no failure parsed stays failed). A
 derived check's directory and ecosystem are written as one quoted, cleaned line. When the ecosystem's manifest (`go.mod`,
 `go.sum`) is among a run's `changed`, the first note says so ("go.mod changed since the start: a pass may rest on its
-replace or require lines") and so does the return's check line (`manifests_changed`). The box remembers the derived
-checks of a place's make, with the tests each holds a run to: a place found again, a reopened one and a place derived
-from it (which gets a copy of the record) are held to that list, not to what the files list after an agent's deletions (a
-list too large to keep, over 256 KiB, is kept as a count and
-hash and the guard is off for such a place, with a note), in memory and under `<state_dir>/box-kept` when the
-config has a `state_dir`; the record goes when the place is returned, abandoned, dropped, landed, brought or found over by a
-sweep, and records older than 7 days or beyond 256 are pruned when the server starts; a check that has gone (the model deleted `go.mod`) is said in the statement and appears in the
-return's checks with state `missing`. In `serve`, a derived check's program is resolved at start to an absolute path on this
+replace or require lines") and so does the return's check line (`manifests_changed`). The box records the derived
+checks of a place's make, whole (commands, the paths restored and removed, the tests each holds a run to): a place found
+again, a reopened one and a place derived from it (which gets a copy of the record) run those, of the ecosystems and
+kinds enabled now, whatever the agent has since changed in the files (lists of tests over 256 KiB in all are not kept:
+such a check is not held to a list there, and says so). A project that has no check in the record gets none and is
+named in the statement, and a recorded check whose project marker is gone (the model deleted `go.mod`) stays, and the
+statement says the marker is gone. With no record (an earlier version's place, a record pruned, or no `state_dir` and a
+server restarted) the checks are derived from the place's own files and no pass of one is definitive. The record is in
+memory and under `<state_dir>/box-kept` when the config has a `state_dir`; it goes when the place is returned,
+abandoned, dropped, landed, brought or found over by a sweep, and when the server starts the records of places that are
+gone (with `PlaceExists`, as `box` sets it; without it, those older than 7 days) and the oldest beyond 256 are pruned.
+With ecosystem checks on, a project's `workspace.md` check in a place found again with no recorded checks is not
+definitive either, since its environment is then read from the place's own files.
+In `serve`, a derived check's program is resolved at start to an absolute path on this
 machine's `PATH` (serve is local, so the host's lookup is the one the commands use), the description says which program it
 runs, and a program that resolves inside the served directory, or is not found, leaves that check out with a note.
 
@@ -483,8 +491,8 @@ The ids are the client's to keep, in its own record. An id is a name and not a s
 tools it is shown, so these tools are for a harness alone. `drop`, `bring`, `land` and `reopen` are refused while a
 session holds the place; `derive` needs its source held. The server holds at most `peers_max`
 (`box.Options.MaxDerived`, 4) derived places at once; the maker's own cap bounds the places nobody holds. A derived or
-reopened place has the checks and project text recorded for its source or itself, with its projects found in its own
-tree, and a run is over the place itself with the person's tests restored from the pin. Each call claims
+reopened place has the checks and project text recorded for its source or itself, not what its own tree says, and a
+run is over the place itself with the person's tests restored from the pin. Each call claims
 `place:<id>` and `places:<tool>`.
 
 A refusal of these tools carries a fixed reason code beside its sentence, so a client does not match text: `in-use` (a

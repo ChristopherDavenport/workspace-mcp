@@ -235,12 +235,6 @@ func (s *session) returnedChecks(ret workspace.Returned) []returnedEntry {
 		}
 		out = append(out, e)
 	}
-	s.mu.Lock()
-	missing := slices.Clone(s.missingChecks)
-	s.mu.Unlock()
-	for _, n := range missing {
-		out = append(out, returnedEntry{Check: n, State: "missing", TreeIsRun: "unknown", Reason: "this check was recorded for this place and its project marker is gone"})
-	}
 	return out
 }
 
@@ -263,7 +257,6 @@ type returnedEntry struct {
 	// Manifests are the ecosystem's manifests (go.mod, go.sum) the last run found changed
 	// since the start: a pass may rest on them.
 	Manifests []string `json:"manifests_changed,omitempty"`
-	Reason    string   `json:"reason,omitempty"`
 }
 
 type unnamedRef struct {

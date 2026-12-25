@@ -262,7 +262,7 @@ func TestAFoundPlaceAddsExactlyTheProjectChecksOfItsFirstMake(t *testing.T) {
 	if text := statementText(t, first); !strings.Contains(text, "go-test") || !strings.Contains(text, "ecosystem ships") && !strings.Contains(text, "shipped") {
 		t.Fatalf("the refusal is not noted:\n%s", text)
 	}
-	// A marker deleted since: the shipped go-test is no longer derived now.
+	// A marker deleted since: the shipped checks are still the recorded ones.
 	if err := os.Remove(filepath.Join(m.dir, "go.mod")); err != nil {
 		t.Fatal(err)
 	}
@@ -290,9 +290,10 @@ func TestAFoundPlaceAddsExactlyTheProjectChecksOfItsFirstMake(t *testing.T) {
 	if !slices.Contains(got, "unit") || !slices.Contains(got, "nolock") {
 		t.Errorf("the project's checks are not as at first make: %v\n%s", got, statementText(t, second))
 	}
-	for _, n := range got {
-		if n == "go-test" || n == "go-vet" {
-			t.Errorf("%s is in force in the found place: the refused project go-test came in under the shipped name (%v)", n, got)
+	cs := lastEngineChecks(t, srv)
+	for _, n := range []string{"go-test", "go-vet"} {
+		if ck, ok := cs[n]; !ok || ck.Project != "" || ck.Ecosystem != "go" {
+			t.Errorf("%s in the found place is not the shipped check: the refused project go-test came in under its name (%v)", n, got)
 		}
 	}
 	if text := statementText(t, second); !strings.Contains(text, "recorded from the tree as pinned") {
