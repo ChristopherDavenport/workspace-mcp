@@ -47,6 +47,10 @@ var startSettle = time.Second
 // they ended to be reported ended.
 var stopWait = 5 * time.Second
 
+// sayWait bounds how long a start waits for its task's work to say what it runs: work a
+// harness starts at once says it at once, and work it holds back is not waited for.
+var sayWait = time.Second
+
 // waitDefault is how long a wait call waits when it names no timeout,
 // and waitMost the longest it may name: a call held much longer drops
 // some transports (an MCP client's request timeout), and the end comes
@@ -627,14 +631,18 @@ func (p *processes) start(ctx context.Context, in ProcessArgs) (agenttool.Result
 // immediate result is the output so far and the guidance; the work
 // waits for the end and returns it, or ends the process when the task
 // is cancelled (task_cancel, background stop, the session's close).
+// The task is handed back once its message says what it runs, since a
+// client may read it at once and Tasks.Start does not wait for the work.
 func (p *processes) startTask(ctx context.Context, r *proc) (agenttool.Result, error) {
+	said := make(chan struct{})
 	res, err := agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+		agenttool.SetTaskMessage(tctx, "running: "+oneLineCommand(r.command))
+		close(said)
 		// The started record carries the process's ref, what a later
-		// the harness needs to end it if this one dies without closing it.
+		// harness needs to end it if this one dies without closing it.
 		if ref, ok := workspace.RefOf(r.p); ok {
 			_ = agenttool.SetTaskRef(tctx, ref)
 		}
-		agenttool.SetTaskMessage(tctx, "running: "+oneLineCommand(r.command))
 		r.teeTo(agenttool.TaskWriter(tctx))
 		stop := r.showLastLine(tctx)
 		defer stop()
@@ -656,6 +664,11 @@ func (p *processes) startTask(ctx context.Context, r *proc) (agenttool.Result, e
 		}
 		return r.endResult(r.lateResult()), nil
 	}, func(t agenttool.Task) agenttool.Result {
+		select {
+		case <-said:
+		case <-ctx.Done():
+		case <-time.After(sayWait):
+		}
 		return agenttool.Text(r.report(true) + "\n" + taskguide.Started(fmt.Sprintf("Background process [%d]", r.id), t.ID()))
 	})
 	return res, err
