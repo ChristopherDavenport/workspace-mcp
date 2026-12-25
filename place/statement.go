@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/ChristopherDavenport/agentecosystem"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
 )
@@ -72,11 +73,11 @@ func Statement(ctx context.Context, ws workspace.Workspace, made *workspace.Plac
 	if observe {
 		if eco == nil {
 			var err error
-			if eco, err = ecosystem.Defaults(); err != nil {
+			if eco, err = agentecosystem.Defaults(); err != nil {
 				return workspace.Place{}, err
 			}
 		}
-		other.Ecosystems = declaredIn(ws, eco)
+		other.Ecosystems = declaredIn(ctx, ws, eco)
 		other.Toolchains = Observe(ctx, ws, eco)
 	}
 	return workspace.MergePlace(m, other), nil
@@ -86,7 +87,7 @@ func Statement(ctx context.Context, ws workspace.Workspace, made *workspace.Plac
 // local workspace (or one that Unwraps to it) has a directory this process can
 // read, so any other gives none:
 // a remote workspace's manifests are not seen here.
-func declaredIn(ws workspace.Workspace, eco []ecosystem.Ecosystem) []workspace.Ecosystem {
+func declaredIn(ctx context.Context, ws workspace.Workspace, eco []ecosystem.Ecosystem) []workspace.Ecosystem {
 	// A workspace that only adds to another, such as a local one with
 	// declared servers, says which it is.
 	if u, ok := ws.(interface{ Unwrap() workspace.Workspace }); ok {
@@ -101,5 +102,5 @@ func declaredIn(ws workspace.Workspace, eco []ecosystem.Ecosystem) []workspace.E
 		return nil
 	}
 	defer root.Close()
-	return Declared(root, eco)
+	return Declared(ctx, root, eco)
 }

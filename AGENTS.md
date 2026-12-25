@@ -16,7 +16,8 @@ until it is switched to this one.
   `mcpworkspace` and that package's `wire`, which `handshake` imports, and
   its root place types, `Place`, `MergePlace` and `PlaceURI`, with its
   `ecosystem` package and that package's `fetch`, which `place` uses),
-  `agentpolicy`, `agentecosystem`'s `lsp` package (the language server client,
+  `agentpolicy`, `agentecosystem`'s root package (the shipped ecosystems and
+  `Detect`, which `place`, `offer` and `command` use) and `lsp` package (the language server client,
   which `language` serves; it imports the standard library and agentworkspace
   alone), `openresponses`, `toolbundle` (with `agentskill` and
   `go.yaml.in/yaml/v3`, which it brings, for `bundle`), the MCP Go SDK
@@ -24,8 +25,8 @@ until it is switched to this one.
   `agentturn` is required directly, by `internal/bind`'s binding of sets to
   agenttool tools, which `connect` and `offer` share, and comes in through
   `agentpolicy` too. `command` also imports agentworkspace's
-  `checkout`, `container`, `compose` (the nested module that reads a services file) and `ecosystem` (the box command's docker maker,
-  its egress proxy and the ecosystems it detects), `box` and `unit`. `unit`
+  `checkout` and `container` (the box command's docker maker and its egress proxy) and
+  `compose` (the nested module that reads a services file), with `box` and `unit`. `unit`
   imports agentworkspace's root and `container`, and agentredact's `secrets`
   module (`github.com/ChristopherDavenport/agentredact/secrets`, which
   imports the standard library alone; no other part of agentredact is
@@ -113,7 +114,8 @@ until it is switched to this one.
   the one fixed rendering of a `workspace.Place` (one line per member, text
   made one line and capped; a project's text, `Place.ProjectText`, is the exception: each
   line prefixed `  | `, under its own cap), `Declared` reads the ecosystems a local project
-  declares, and `Observe` runs each ecosystem's version command through the
+  declares at its root and below (the one reading `command`'s box names its ecosystems by),
+  and `Observe` runs each ecosystem's version command through the
   workspace's `Exec` from `/`. `offer` serves the statement and `connect`
   reads it. It imports no harness's package.
 - `internal/bind`: the binding both sides share. A `Local` builds a

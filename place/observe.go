@@ -4,11 +4,14 @@ import (
 	"context"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ChristopherDavenport/agentecosystem"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
 )
@@ -32,42 +35,48 @@ const homeMark = "{home}"
 // offline variables name: PATH, the loader's library paths and its preloads.
 var probeOwned = []string{"PATH", "DYLD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "LD_LIBRARY_PATH", "LD_PRELOAD"}
 
-// Declared is the ecosystems among eco that the project under root is, as
-// declared members of a place statement: each named, with the detect file that
-// named it when eco's entry is a shipped one (its Detected). It is read-only: it
-// asks the root only whether a detect name is a regular file there (Recognise),
-// and opens no file. A nil root gives none.
-func Declared(root *os.Root, eco []ecosystem.Ecosystem) []workspace.Ecosystem {
+// detectedCap is the most marker files a declared member's Detected names.
+const detectedCap = 5
+
+// Declared is the ecosystems among eco that the project under root is, at its
+// root or in a directory below it (agentecosystem's Detect), as declared members
+// of a place statement: one for each name, in eco's order. A member's Detected
+// names the marker files by their paths from the root, or the directory where
+// eco's entry does not say which file. A path is of the project's own names, so
+// each is made the harmless one line that Render makes of a text, and capped, for
+// whoever reads the statement as data. It reads directories and opens no file. A
+// nil root, a root that cannot be read and a ctx that ends give none.
+func Declared(ctx context.Context, root *os.Root, eco []ecosystem.Ecosystem) []workspace.Ecosystem {
 	if root == nil {
 		return nil
 	}
-	shipped, err := ecosystem.Shipped()
+	found, _, err := agentecosystem.Detect(ctx, root, eco)
 	if err != nil {
-		shipped = nil
+		return nil
+	}
+	var names []string
+	marks := map[string][]string{}
+	for _, f := range found {
+		n := f.Ecosystem.Name()
+		if _, ok := marks[n]; !ok {
+			names, marks[n] = append(names, n), nil
+		}
+		switch {
+		case f.File != "":
+			marks[n] = append(marks[n], clean(path.Join(f.Dir, f.File)))
+		case f.Dir != ".":
+			marks[n] = append(marks[n], clean(f.Dir+"/"))
+		}
 	}
 	var out []workspace.Ecosystem
-	for _, e := range eco {
-		if !e.Recognise(root) {
-			continue
+	for _, n := range names {
+		m := marks[n]
+		if more := len(m) - detectedCap; more > 0 {
+			m = append(m[:detectedCap], "and "+strconv.Itoa(more)+" more")
 		}
-		out = append(out, workspace.Ecosystem{
-			Name:     e.Name(),
-			Source:   workspace.SourceDeclared,
-			Detected: detectedBy(root, shipped[e.Name()]),
-		})
+		out = append(out, workspace.Ecosystem{Name: n, Source: workspace.SourceDeclared, Detected: strings.Join(m, ", ")})
 	}
 	return out
-}
-
-// detectedBy is the first of c's detect names that is a regular file at the
-// root, or "" when none is (or c is not known).
-func detectedBy(root *os.Root, c ecosystem.Config) string {
-	for _, d := range c.Detect {
-		if fi, err := root.Lstat(d); err == nil && fi.Mode().IsRegular() {
-			return d
-		}
-	}
-	return ""
 }
 
 // Observe is the toolchain each of eco's ecosystems that has a version command
