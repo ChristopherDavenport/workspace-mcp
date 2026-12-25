@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -212,7 +213,7 @@ func TestOnlyACacheMissIsSaidToBeOneAndTheReasonComesFirst(t *testing.T) {
 	for out, miss := range map[string]bool{
 		"npm error code ENOTCACHED\n":    true,
 		" ERR_PNPM_NO_OFFLINE_TARBALL\n": true,
-		"npm error code EUSAGE\n":        false,
+		"npm error code EINTEGRITY\n":    false,
 		"":                               false,
 	} {
 		e, err := New(Options{Checks: map[string]Check{"t": ck}, Source: installer{t, out, 1}, KeptRuns: 4, Intro: "i", Covers: "c"})
@@ -239,7 +240,7 @@ func TestAFailedBuildAfterTheSetupIsDefinitive(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep := runNamed(t, e, "t")
-	if rep.State != StateFailed || !rep.Definitive || rep.Why != "build command 1 (pnpm) exited 2" || rep.Tests == nil {
+	if rep.State != StateFailed || !rep.Definitive || rep.Why != "the build failed (build command 1 (pnpm) exited 2)" || rep.Tests == nil {
 		t.Errorf("%s, %v, %q, %+v", rep.State, rep.Definitive, rep.Why, rep.Tests)
 	}
 }
@@ -263,5 +264,137 @@ func TestANodeTestIsNamedByItsFileThenItsTitle(t *testing.T) {
 		if !slices.Equal(brief.FailingTests, []string{want}) {
 			t.Errorf("%s: %q", ecosystem, brief.FailingTests)
 		}
+	}
+}
+
+// answers is a source whose run is the same whatever the plan: each command's output and
+// exit status, and the paths that changed.
+type answers struct {
+	t          *testing.T
+	build, run []answer
+	changed    []string
+}
+
+type answer struct {
+	out  string
+	exit int
+}
+
+func (a answers) Run(context.Context, workspace.Plan) (workspace.RunResult, error) {
+	dir := a.t.TempDir()
+	step := func(name string, as []answer) workspace.StepResult {
+		st := workspace.StepResult{Ran: len(as) > 0}
+		for i, c := range as {
+			f := filepath.Join(dir, fmt.Sprintf("%s-%d.out", name, i))
+			if err := os.WriteFile(f, []byte(c.out), 0o644); err != nil {
+				a.t.Fatal(err)
+			}
+			st.Commands = append(st.Commands, workspace.CommandResult{Ran: true, Exit: c.exit, Output: f})
+		}
+		return st
+	}
+	return workspace.RunResult{Dir: dir, Build: step("build", a.build), Run: step("run", a.run), Changed: a.changed}, nil
+}
+
+func (answers) Tree(context.Context) ([]workspace.RepoTree, error) { return nil, nil }
+
+func answered(t *testing.T, cs map[string]Check, src answers) Report {
+	t.Helper()
+	e, err := New(Options{Checks: cs, Source: src, KeptRuns: 4, Intro: "i", Covers: "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runNamed(t, e, "t")
+}
+
+// report is a js-test report of one passing test of a.test.js.
+const report = `{"numTotalTestSuites":1,"success":true,"testResults":[{"name":"a.test.js","status":"passed","assertionResults":[{"ancestorTitles":[],"title":"adds","status":"passed"}]}]}
+`
+
+func TestAFailedBuildIsSaidBeforeTheMissingTests(t *testing.T) {
+	d := nodeDerived("npm ci", "node --test")
+	d.Default.Plan.Build = []workspace.PlanCommand{{Argv: []string{"pnpm", "run", "build"}}}
+	d.Default.Expect = []Expected{{Package: "a.test.js", Tests: []string{"adds", "gone"}}}
+	rep := answered(t, map[string]Check{"t": FromDerived(d, false)}, answers{t: t,
+		build: []answer{{"ok\n", 0}, {"src/x.ts: error TS2322\n", 2}}, run: []answer{{report, 0}}})
+	want := "the build failed (build command 1 (pnpm) exited 2); the end of its output is in notes; 1 of the tests you started with did not run"
+	if rep.State != StateFailed || !rep.Definitive || rep.Why != want {
+		t.Errorf("%s, %v, %q", rep.State, rep.Definitive, rep.Why)
+	}
+	if notes := strings.Join(rep.Notes, "\n"); !strings.Contains(notes, "  | src/x.ts: error TS2322") {
+		t.Errorf("notes: %q", notes)
+	}
+}
+
+func TestARustCompileErrorIsSaidBeforeTheMissingTests(t *testing.T) {
+	ck := Check{
+		Plan:      workspace.Plan{Run: []workspace.PlanCommand{{Argv: []string{"cargo", "test"}}}},
+		Reader:    "cargo-test",
+		Ecosystem: "rust",
+		Expect:    []checks.Expected{{Package: "p-a", Tests: []string{"adds"}}},
+	}
+	compile := "   Compiling p-a v0.1.0 (/w/a)\nerror[E0308]: mismatched types\n --> a/src/lib.rs:2:5\nerror: could not compile `p-a` (lib test) due to 1 previous error\n"
+	rep := answered(t, map[string]Check{"t": ck}, answers{t: t, run: []answer{{compile, 101}}})
+	want := "the build failed (run command 0 (cargo) exited 101): a package did not compile; the compiler's errors are in tests.failures; 1 of the tests you started with did not run"
+	if rep.State != StateFailed || !rep.Definitive || rep.Why != want {
+		t.Errorf("%s, %v, %q", rep.State, rep.Definitive, rep.Why)
+	}
+	if rep.Tests == nil || len(rep.Tests.Failures) != 1 || !strings.Contains(rep.Tests.Failures[0].Output, "mismatched types") {
+		t.Errorf("tests: %+v", rep.Tests)
+	}
+	// A run that failed for another reason is not said to be a build.
+	rep = answered(t, map[string]Check{"t": ck}, answers{t: t, run: []answer{{"process didn't exit successfully\n", 101}}})
+	if strings.Contains(rep.Why, "build failed") {
+		t.Errorf("why: %q", rep.Why)
+	}
+}
+
+func TestALockfileOutOfStepIsTheTreesFaultAndDefinitive(t *testing.T) {
+	ck := FromDerived(nodeDerived("npm ci", "node --test"), false)
+	usage := strings.Repeat("npm error [--option]\n", 200)
+	for name, out := range map[string]string{
+		"npm":           "npm error code EUSAGE\nnpm error\nnpm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync.\nnpm error Missing: left-pad@1.3.0 from lock file\n" + usage,
+		"npm, no lock":  "npm error code EUSAGE\nnpm error\nnpm error The `npm ci` command can only install with an existing package-lock.json or\n" + usage,
+		"pnpm":          " ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\"\n",
+		"pnpm, no lock": " ERR_PNPM_NO_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is absent\n",
+	} {
+		rep := answered(t, map[string]Check{"t": ck}, answers{t: t, build: []answer{{out, 1}}, run: []answer{{"", 1}}})
+		if rep.State != StateFailed || !rep.Definitive || !strings.Contains(rep.Why, "the lockfile is not in step with package.json") || rep.Tests != nil {
+			t.Errorf("%s: %s, %v, %q", name, rep.State, rep.Definitive, rep.Why)
+		}
+		// What says why is at the start of it, not the end.
+		if notes := strings.Join(rep.Notes, "\n"); !strings.Contains(notes, "the start of what the install printed:\n  | "+strings.SplitN(out, "\n", 2)[0]) {
+			t.Errorf("%s: notes %q", name, notes)
+		}
+	}
+	// npm may say that the cache lacks a package's metadata where the lockfile is behind.
+	miss := "npm error code ENOTCACHED\nnpm error request to https://registry.npmjs.org/left-pad failed\n"
+	rep := answered(t, map[string]Check{"t": ck}, answers{t: t, build: []answer{{miss, 1}}})
+	if rep.Definitive || !strings.Contains(rep.NotDefinitive, "not in step with package.json") {
+		t.Errorf("%v, %q", rep.Definitive, rep.NotDefinitive)
+	}
+}
+
+func TestAPackageJSONNoCheckWasMadeFromMakesAPassNotDefinitive(t *testing.T) {
+	ck := FromDerived(nodeDerived("npm ci", "node --test"), false)
+	ck.Setup, ck.Plan.Build, ck.Manifests = 0, nil, []string{"package.json", "web/package.json"}
+	other := Check{Plan: ck.Plan, Ecosystem: "typescript", Manifests: []string{"tool/package.json"}}
+	both := map[string]Check{"t": ck, "u": other}
+	said := `"packages/new/package.json": no check was made from it: its tests may not run`
+	changed := []string{"package.json", "web/package.json", "tool/package.json", "node_modules/x/package.json", "packages/new/package.json", "src/a.js"}
+	rep := answered(t, both, answers{t: t, run: []answer{{report, 0}}, changed: changed})
+	if rep.State != StatePassed || rep.Definitive || rep.NotDefinitive != said {
+		t.Errorf("%s, %v, %q", rep.State, rep.Definitive, rep.NotDefinitive)
+	}
+	// A failure stays one, and says it too.
+	rep = answered(t, both, answers{t: t, run: []answer{{report, 1}}, changed: changed})
+	if !rep.Definitive || !strings.Contains(strings.Join(rep.Notes, "\n"), said) {
+		t.Errorf("%v, %v", rep.Definitive, rep.Notes)
+	}
+	// Node alone.
+	ck.Ecosystem = "go"
+	rep = answered(t, map[string]Check{"t": ck}, answers{t: t, run: []answer{{report, 0}}, changed: changed})
+	if !rep.Definitive {
+		t.Errorf("another ecosystem: %q", rep.NotDefinitive)
 	}
 }

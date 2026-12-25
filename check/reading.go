@@ -1,6 +1,8 @@
 package check
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +24,11 @@ const (
 	maxFailuresShown = 20
 	maxFailureOutput = 1 << 10
 	maxUnprovenShown = 10
+	// maxUnreachedShown is how many package.json files with no check are named.
+	maxUnreachedShown = 5
+	// maxInstallRead is how much of the start of a failed setup's output is searched for
+	// why it failed: npm names its error first and prints its usage after.
+	maxInstallRead = 64 << 10
 )
 
 // Tests is what a check's reader made of the output of its run step, which project
@@ -125,58 +132,142 @@ type judgement struct {
 // maxRan is how many top-level test results the reader keeps for the judgement.
 const maxRan = 20000
 
-// setupFailed says whether one of the check's setup commands did not end well.
-func setupFailed(ck Check, res workspace.RunResult) bool {
-	for i := range min(ck.Setup, len(ck.Plan.Build)) {
-		if i >= len(res.Build.Commands) {
-			return true
+// firstFailed is the index, from from and below to, of the first command of a step that did
+// not end well, or -1.
+func firstFailed(step workspace.StepResult, from, to int) int {
+	for i := from; i < to; i++ {
+		if i >= len(step.Commands) {
+			return i
 		}
-		if c := res.Build.Commands[i]; !c.Ran || c.TimedOut || c.Overflow || c.Exit != 0 {
-			return true
+		if c := step.Commands[i]; !c.Ran || c.TimedOut || c.Overflow || c.Exit != 0 {
+			return i
 		}
 	}
-	return false
+	return -1
 }
 
-// installTail is the end of what the setup command that failed printed, or "". The package
-// manager writes it, and it names the project's packages.
-func installTail(ck Check, res workspace.RunResult) string {
-	for i := range min(ck.Setup, len(res.Build.Commands)) {
-		c := res.Build.Commands[i]
-		if c.Ran && !c.TimedOut && !c.Overflow && c.Exit == 0 {
-			continue
-		}
-		if c.Output == "" {
-			break
-		}
-		f, size, err := openKept(res.Dir, c.Output)
-		if err != nil {
-			break
-		}
-		defer f.Close()
-		buf := make([]byte, min(size, maxFailureOutput))
-		n, err := f.ReadAt(buf, size-int64(len(buf)))
-		if err != nil && !errors.Is(err, io.EOF) {
-			break
-		}
-		return strings.ToValidUTF8(string(buf[:n]), "\uFFFD")
+// setupFailed says whether one of the check's setup commands did not end well.
+func setupFailed(ck Check, res workspace.RunResult) bool {
+	return firstFailed(res.Build, 0, min(ck.Setup, len(ck.Plan.Build))) >= 0
+}
+
+// commandText is at most n bytes of the start of a command's kept output, or of its end.
+func commandText(dir, output string, n int, fromEnd bool) string {
+	if output == "" {
+		return ""
 	}
-	return ""
+	f, size, err := openKept(dir, output)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	buf := make([]byte, min(size, int64(n)))
+	at := int64(0)
+	if fromEnd {
+		at = size - int64(len(buf))
+	}
+	got, err := f.ReadAt(buf, at)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return ""
+	}
+	return strings.ToValidUTF8(string(buf[:got]), "\uFFFD")
+}
+
+// installText is the start and the end of what the setup command that failed printed. The
+// package manager writes it, and it names the project's packages.
+func installText(ck Check, res workspace.RunResult) (start, end string) {
+	i := firstFailed(res.Build, 0, min(ck.Setup, len(res.Build.Commands)))
+	if i < 0 {
+		return "", ""
+	}
+	out := res.Build.Commands[i].Output
+	return commandText(res.Dir, out, maxInstallRead, false), commandText(res.Dir, out, maxFailureOutput, true)
+}
+
+// clipStart is the first n bytes of s, to a rune boundary.
+func clipStart(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "")
+}
+
+// lockfileBehind says whether the package manager refused to install because the lockfile
+// is not there or does not hold what package.json asks for.
+func lockfileBehind(printed string) bool {
+	return strings.Contains(printed, "ERR_PNPM_OUTDATED_LOCKFILE") || strings.Contains(printed, "ERR_PNPM_NO_LOCKFILE") ||
+		strings.Contains(printed, "code EUSAGE") && strings.Contains(printed, "`npm ci`") && strings.Contains(printed, "can only install")
 }
 
 // offlineMisses are how npm and pnpm name a package their offline cache lacks.
 var offlineMisses = []string{"ENOTCACHED", "ERR_PNPM_NO_OFFLINE"}
 
-// notInstalled is why a run whose setup failed is not definitive, and, when the package
+// uninstalledReason is why a run whose setup failed is not definitive, and, when the package
 // manager says it was the cache, what fills it. A check's containers have no network and
 // read the caches of the maker's machine, not those of the place, so a fetch into the
-// place does not help.
-func notInstalled(printed string) string {
+// place does not help. npm asks for what it knows of a package, and not for the package
+// itself, when the lockfile does not hold it, and may find the cache lacks that too.
+func uninstalledReason(printed string) string {
 	why := "the dependencies could not be installed, so no test was judged"
-	if slices.ContainsFunc(offlineMisses, func(code string) bool { return strings.Contains(printed, code) }) {
-		why += ": a package is not in the cache the place was given; a check has no network and reads the cache of the server's machine, which an install there fills and a fetch into the place does not"
+	if !slices.ContainsFunc(offlineMisses, func(code string) bool { return strings.Contains(printed, code) }) {
+		return why
+	}
+	why += ": a package is not in the cache the place was given; a check has no network and reads the cache of the server's machine, which an install there fills and a fetch into the place does not"
+	if strings.Contains(printed, "ENOTCACHED") && !strings.Contains(printed, ".tgz") {
+		why += " (npm says this too of a package-lock.json that is not in step with package.json)"
 	}
 	return why
+}
+
+// buildFailure is what a result says first when the tree did not build, or "": a build
+// command of the plan's own that failed, whose end of output goes in a note, or, for Rust,
+// whose check builds as it tests, cargo saying a package did not compile and no test run.
+func buildFailure(r *checkRun, ck Check, res workspace.RunResult) string {
+	if i := firstFailed(res.Build, ck.Setup, len(ck.Plan.Build)); i >= 0 && res.Build.Ran {
+		said := "the build failed (" + r.why + ")"
+		if i < len(res.Build.Commands) {
+			if end := commandText(res.Dir, res.Build.Commands[i].Output, maxFailureOutput, true); end != "" {
+				r.readNotes = append(r.readNotes, "the end of what the build printed:\n"+clean.Block(end))
+				said += "; the end of its output is in notes"
+			}
+		}
+		return said
+	}
+	if ck.Ecosystem == "rust" && r.state == StateFailed && r.tests != nil && r.tests.Passed == 0 && r.tests.Skipped == 0 && notCompiled(res) {
+		return "the build failed (" + r.why + "): a package did not compile; the compiler's errors are in tests.failures"
+	}
+	return ""
+}
+
+// notCompiled says whether a run command that failed printed cargo's line that a package
+// did not compile.
+func notCompiled(res workspace.RunResult) bool {
+	const said = "error: could not compile `"
+	for _, c := range res.Run.Commands {
+		if !c.Ran || c.Exit == 0 || c.Output == "" {
+			continue
+		}
+		f, _, err := openKept(res.Dir, c.Output)
+		if err != nil {
+			continue
+		}
+		lines := bufio.NewReader(io.LimitReader(f, 64<<20))
+		start, found := true, false
+		for !found {
+			line, err := lines.ReadSlice('\n')
+			found = start && bytes.HasPrefix(line, []byte(said))
+			// A line too long for the buffer comes in pieces, and only the first starts it.
+			start = !errors.Is(err, bufio.ErrBufferFull)
+			if err != nil && start {
+				break
+			}
+		}
+		f.Close()
+		if found {
+			return true
+		}
+	}
+	return false
 }
 
 // readTests reads the run step's kept output files through the check's reader, here,
@@ -268,13 +359,7 @@ func withoutRedundant(missing []string, expect []checks.Expected) []string {
 // there should be one, leaves the verdict as the exit and the reader gave it and the pass not
 // definitive, with the reason.
 func (e *Engine) applyExpect(r *checkRun, ck Check, j judgement) {
-	notDef := func(why string) {
-		if r.definitive {
-			r.definitive, r.notDef = false, why
-		} else if !strings.Contains(r.notDef, why) {
-			r.notDef += "; " + why
-		}
-	}
+	notDef := r.doubt
 	switch {
 	case len(ck.Expect) == 0 && len(ck.ExpectNotes) > 0 && ck.Ecosystem != "":
 		// The guard is off: nothing says the person's tests ran.

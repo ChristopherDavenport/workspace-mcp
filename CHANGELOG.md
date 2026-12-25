@@ -7,8 +7,9 @@ versions may break the API.
 
 ## Unreleased
 
-- Added: the derived check of a Node project runs in a box. The ecosystem's setup (`npm ci` or `pnpm install`, offline) goes before its build step; in place it is dropped and never run, since `npm ci` removes `node_modules`. A setup command that fails is said as that, with the end of its output, no test is said to be missing, and the failure is not definitive; a package the offline cache lacks is said to be that. Each of the ecosystem's reasons that a pass is not definitive is said in the result. A report's test files are named from the served location (`check.Options.Root`).
+- Added: the derived check of a Node project runs in a box. The ecosystem's setup (`npm ci` or `pnpm install`, offline) goes before its build step; in place it is dropped and never run, since `npm ci` removes `node_modules`. A setup command that fails is said as that, with the end of its output, no test is said to be missing, and the failure is not definitive, unless the lockfile is out of step with `package.json`, which is said to be the tree's fault; a package the offline cache lacks is said to be that. A `package.json` that changed or appeared and that no check was made from makes a pass not definitive. Each of the ecosystem's reasons that a pass is not definitive is said in the result. A report's test files are named from the served location (`check.Options.Root`).
 - Changed: what a result says of missing tests and of changed manifests is in the words of the check's ecosystem, and a Node test is named `file > title`.
+- Fixed: a build that failed is said first in a result's `why`, with the end of its output, and the tests that did not run after it; a Rust package that did not compile no longer reads as missing tests (#33).
 - Fixed: a project that was found and gets no check is named with the reason, in a box and in `serve`, rather than said not to be found.
 
 ## v0.0.24 - 2026-12-24
