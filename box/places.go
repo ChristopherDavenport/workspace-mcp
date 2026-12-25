@@ -144,6 +144,10 @@ func (s *session) arrive(ctx context.Context, a arrival) (agenttool.Result, erro
 		return failed(errors.New("the session ended while its place was made, so the place was settled"), nil)
 	}
 	configured := s.engineNames()
+	if !a.found {
+		// A place just made has no record: one left under its id is not its own.
+		s.srv.forgetChecks(made.ID)
+	}
 	ds := s.deriveChecks(ctx, made, a.found)
 	s.projectFile(ctx, made, a.found, a.mode, ds, configured)
 	s.srv.noteEngine(s.engine)
@@ -199,8 +203,9 @@ func (s *session) derive(ctx context.Context, from string) (agenttool.Result, er
 	if err := s.srv.hold(slot, s, true); err != nil {
 		return s.giveUp(ctx, "", drop, err, nil)
 	}
-	// The checks and project file are the source's, as read from the person's tree. They are
-	// taken before the maker is asked: a source that ends meanwhile forgets them.
+	// The source's record (its derived checks and project file, as read from the person's
+	// tree) is the derived place's too; with none, the derived place has none either. It is
+	// taken before the maker is asked: a source that ends meanwhile forgets it.
 	rec, kept := s.srv.keptChecks(from)
 	made, err := d.Derive(ctx, from, workspace.DeriveRequest{})
 	if err != nil {

@@ -162,9 +162,9 @@ func TestAPlaceFoundAgainIsReadAsFoundAndSaysSo(t *testing.T) {
 	}
 }
 
-// An earlier session can have changed the script a Node check is read from, so a pass in a
-// place found again is no proof; in a place just made it can be.
-func TestANodeCheckOfAPlaceFoundAgainIsNotProof(t *testing.T) {
+// With no record of its make, a place found again is read from its own tree, which an earlier
+// session can have changed, so no pass is a proof; in a place just made it can be.
+func TestACheckOfAPlaceFoundWithNoRecordIsNotProof(t *testing.T) {
 	for _, found := range []bool{false, true} {
 		m := newCheckMaker(t)
 		writeTree(t, m.dir, map[string]string{
@@ -180,14 +180,19 @@ func TestANodeCheckOfAPlaceFoundAgainIsNotProof(t *testing.T) {
 			return workspace.Made{ID: "0123456789ff", Descriptor: workspace.Descriptor{Root: m.dir}, Place: fakePlace(), Persistent: true}, found, nil
 		}
 		srv := newBox(t, o)
-		mustOK(t, cli{t: t, r: client(t, srv)}, "make", `{"persistent":true}`)
+		c := cli{t: t, r: client(t, srv)}
+		mustOK(t, c, "make", `{"persistent":true}`)
 		cs := lastEngineChecks(t, srv)
-		node, ok := cs["typescript-test"]
-		if !ok || slices.Contains(node.Unproven, foundNodeCheck) != found {
-			t.Errorf("found %v: %v, %q", found, ok, node.Unproven)
+		for _, name := range []string{"typescript-test", "go-test", "go-vet"} {
+			ck, ok := cs[name]
+			if !ok || slices.Contains(ck.Unproven, foundCheck) != found {
+				t.Errorf("found %v, %s: %v, %q", found, name, ok, ck.Unproven)
+			}
 		}
-		if u := cs["go-test"].Unproven; len(u) != 0 {
-			t.Errorf("go, found %v: %q", found, u)
+		if found {
+			if rep := decodeAs[check.Report](t, mustOK(t, c, toolCheck, `{"name":"go-vet"}`)); rep.Definitive || !strings.Contains(rep.NotDefinitive, foundCheck) {
+				t.Errorf("a pass with no record: %+v", rep)
+			}
 		}
 	}
 }
@@ -221,9 +226,9 @@ func TestAPlaceStartedBelowItsLocationDerivesNothing(t *testing.T) {
 	}
 }
 
-// A found persistent place whose project marker was deleted in an earlier session says the
-// derived check is gone, in the statement and in the return's check line.
-func TestADerivedCheckThatVanishedFromAFoundPlaceIsSaid(t *testing.T) {
+// A found persistent place whose project marker was deleted in an earlier session keeps the
+// check recorded for it, and says the marker is gone.
+func TestARecordedCheckWhoseMarkerIsGoneStaysAndIsSaid(t *testing.T) {
 	m := newCheckMaker(t)
 	writeTree(t, m.dir, map[string]string{"go.mod": "module m\n"})
 	o := m.options()
@@ -259,28 +264,12 @@ func TestADerivedCheckThatVanishedFromAFoundPlaceIsSaid(t *testing.T) {
 	}
 	second := cli{t: t, r: client(t, srv)}
 	mustOK(t, second, "make", `{"persistent":true}`)
-	if got := statusNames(t, second); len(got) != 0 {
+	if got := statusNames(t, second); !slices.Equal(got, []string{"go-test", "go-vet"}) {
 		t.Errorf("second: %v", got)
 	}
 	text := statementText(t, second)
 	if !strings.Contains(text, `check "go-test" was recorded for this place and its project marker is gone`) || !strings.Contains(text, `check "go-vet" was recorded`) {
 		t.Errorf("the statement: %s", text)
-	}
-	ret := mustOK(t, second, "return", `{}`)
-	var out struct {
-		Checks []returnedEntry `json:"checks"`
-	}
-	if err := json.Unmarshal([]byte(ret), &out); err != nil {
-		t.Fatal(err)
-	}
-	var missing []string
-	for _, e := range out.Checks {
-		if e.State == "missing" {
-			missing = append(missing, e.Check)
-		}
-	}
-	if !slices.Equal(missing, []string{"go-test", "go-vet"}) {
-		t.Errorf("the return's checks: %s", ret)
 	}
 }
 
@@ -326,7 +315,7 @@ func TestAFoundPlaceIsHeldToTheTestsItStartedWith(t *testing.T) {
 	stored = &workspace.Made{ID: id, Descriptor: workspace.Descriptor{Root: m.dir}, Place: fakePlace(), Persistent: true}
 	mu.Unlock()
 	rec, ok := srv.keptChecks(id)
-	if !ok || len(rec.Guard["go-test"].Expect) != 1 || len(rec.Guard["go-test"].Expect[0].Tests) != 2 {
+	if ex := rec.check("go-test").Default.Expect; !ok || len(ex) != 1 || len(ex[0].Tests) != 2 {
 		t.Fatalf("the record: %+v", rec)
 	}
 	if _, err := os.Stat(filepath.Join(o.StateDir, "box-kept", id+".json")); err != nil {
@@ -353,6 +342,61 @@ func TestAFoundPlaceIsHeldToTheTestsItStartedWith(t *testing.T) {
 	}
 }
 
+// The record of a place that exists does not age out: a persistent place keeps the one its
+// first make wrote. With nothing to say which places exist, a record ages out.
+func TestARecordOfAPlaceThatExistsDoesNotAgeOut(t *testing.T) {
+	const there, gone = "0123456789aa", "0123456789bb"
+	for _, tc := range []struct {
+		name   string
+		exists func(string) bool
+		age    time.Duration
+		left   []string
+	}{
+		{"old records, the maker asked", func(id string) bool { return id == there }, 30 * 24 * time.Hour, []string{there + ".json"}},
+		{"new records, the maker asked", func(id string) bool { return id == there }, 0, []string{there + ".json"}},
+		{"old records, no one to ask", nil, 30 * 24 * time.Hour, nil},
+		{"new records, no one to ask", nil, 0, []string{there + ".json", gone + ".json"}},
+	} {
+		dir := t.TempDir()
+		kd := filepath.Join(dir, "box-kept")
+		if err := os.MkdirAll(kd, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(-tc.age)
+		for _, id := range []string{there, gone} {
+			p := filepath.Join(kd, id+".json")
+			if err := os.WriteFile(p, []byte(`{}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		(&Server{o: Options{StateDir: dir, PlaceExists: tc.exists}}).pruneKept()
+		ents, err := os.ReadDir(kd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var left []string
+		for _, e := range ents {
+			left = append(left, e.Name())
+		}
+		if !slices.Equal(left, tc.left) {
+			t.Errorf("%s: left %v, want %v", tc.name, left, tc.left)
+		}
+	}
+}
+
+// check is the recorded check name, or a zero one.
+func (r keptRecord) check(name string) check.Derived {
+	for _, d := range r.Checks {
+		if d.Name == name {
+			return d
+		}
+	}
+	return check.Derived{}
+}
+
 func countTests(ex []check.Expected) int {
 	n := 0
 	for _, e := range ex {
@@ -370,9 +414,12 @@ func TestTheKeptRecordIsBoundedAndPruned(t *testing.T) {
 	}
 	big[0].Default.Expect = []check.Expected{{Package: "example.com/m", Tests: tests}}
 	rec := newKeptRecord(big)
-	g := rec.Guard["go-test"]
-	if !g.Off || g.Count != 20000 || g.Hash == "" || len(g.Expect) != 0 {
-		t.Errorf("an oversized list: off %v count %d", g.Off, g.Count)
+	d := rec.check("go-test").Default
+	if len(d.Expect) != 0 || len(d.ExpectNotes) != 1 || !strings.Contains(d.ExpectNotes[0], "(20000 tests) was too large to keep") {
+		t.Errorf("an oversized list: %d kept, %q", len(d.Expect), d.ExpectNotes)
+	}
+	if countTests(big[0].Default.Expect) != 20000 {
+		t.Error("the list of the session that made the place was cut")
 	}
 	// Pruning: a record older than a week goes, and only 256 stay.
 	dir := t.TempDir()

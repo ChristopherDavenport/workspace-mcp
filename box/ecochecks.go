@@ -1,9 +1,8 @@
 package box
 
 import (
+	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,26 +10,35 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
 	"github.com/ChristopherDavenport/workspace-mcp/check"
+	"github.com/ChristopherDavenport/workspace-mcp/internal/clean"
 )
 
-// foundNodeCheck is why a pass of a Node check is not definitive in a place found again.
-const foundNodeCheck = "what this check runs was read from this place's own package.json and lockfile when the place was opened again, which an earlier session could have changed"
+// foundCheck and resumedCheck are why a pass is not definitive of a check read from a place
+// found again, or from a place made from a branch (Request.From).
+const (
+	foundCheck   = "what this check runs was read from this place's own files when it was opened again, which an earlier session could have changed"
+	resumedCheck = "what this check runs was read from the branch this place was made from, which an agent may have changed"
+)
 
 // deriveChecks completes the session's check set from the place's projects, at make and
 // before any call of the model: the checks an ecosystem has (go-test, go-vet for a Go
 // module) found by their marker files through the place's own files, and added to the
-// configured ones, which win by name. The tree read is the place's as it is when it is made,
-// which for a place just made from the person's tree is the tree as pinned. Any other place
-// (a persistent one found again, a derived or a reopened one) may hold an agent's changes: it is
-// read as found, held to the tests recorded for it, and the statement says so. A place started below its location is not read: its paths are not the
-// plan's.
-func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found bool) (derived []check.Derived) {
+// configured ones, which win by name. For a place just made the tree read is the one it was
+// made from, and the checks are recorded; where that is a branch an agent may have changed
+// (Request.From), no pass of one is definitive, and the record says so too. A place found
+// again (persistent, derived or reopened) may hold an agent's changes: its checks are the
+// recorded ones, whole, of the ecosystems and kinds enabled now, and its tree is searched
+// only to say what differs.
+// With no record they are derived from the tree as found, and no pass of one is definitive.
+// A place started below its location is not read: its paths are not the plan's.
+func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found bool) []check.Derived {
 	eco := s.srv.o.EcosystemChecks
 	if s.engine == nil || len(eco.Enabled) == 0 {
 		return nil
@@ -45,32 +53,37 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 		notes = append(notes, "ecosystem checks: not derived, because this place starts below its location, where a plan's paths would not be the project's")
 		return nil
 	}
-	ds, rep, err := check.DiscoverEcosystem(ctx, s.v.FS(), check.EcosystemOptions{Enabled: eco.Enabled, Kinds: eco.Kinds})
-	if err != nil {
-		notes = append(notes, "ecosystem checks: not derived: the place's files could not be searched for projects")
-		return nil
-	}
+	var rec keptRecord
 	if found {
-		for i := range ds {
-			// A Node check's commands are read from package.json, not fixed as the others' are.
-			if ds[i].Ecosystem == "typescript" {
-				ds[i].Default.Unproven = append(ds[i].Default.Unproven, foundNodeCheck)
-			}
+		rec, _ = s.srv.keptChecks(made.ID)
+	}
+	recorded := rec.Version == keptVersion
+	tree, rep, err := check.DiscoverEcosystem(ctx, s.v.FS(), check.EcosystemOptions{Enabled: eco.Enabled, Kinds: eco.Kinds})
+	if err != nil {
+		if !recorded {
+			notes = append(notes, "ecosystem checks: not derived: the place's files could not be searched for projects")
+			return nil
 		}
-		// The list of tests is the one recorded when the place was first made: the files now
-		// may have lost tests the model deleted in an earlier session, which the run restores.
-		if rec, ok := s.srv.keptChecks(made.ID); ok {
-			for i := range ds {
-				g, had := rec.Guard[ds[i].Name]
-				switch {
-				case !had:
-				case g.Off:
-					ds[i].Default.Expect = nil
-					ds[i].Default.ExpectNotes = []string{fmt.Sprintf("the list of the person's tests recorded for this place (%d tests) was too large to keep, so a run is not held to it", g.Count)}
-				default:
-					ds[i].Default.Expect = g.Expect
-				}
-			}
+		notes = append(notes, "ecosystem checks: the place's files could not be searched for projects, so one added since the place was first made is not named")
+	}
+	ds, why := tree, ""
+	switch {
+	case recorded:
+		ds = slices.DeleteFunc(slices.Clone(rec.Checks), func(d check.Derived) bool {
+			return !slices.Contains(eco.Enabled, "all") && !slices.Contains(eco.Enabled, d.Ecosystem) ||
+				len(eco.Kinds) > 0 && !slices.Contains(eco.Kinds, d.Default.Kind)
+		})
+		var since []string
+		since, rep.Skipped = sinceMade(ds, tree, rep.Skipped, err == nil && !rep.DirsCut && !rep.EntriesCut && !rep.ChecksCut)
+		notes = append(notes, since...)
+	case found:
+		why = foundCheck
+	case len(s.srv.o.Request.From) > 0:
+		why = resumedCheck
+	}
+	if why != "" {
+		for i := range ds {
+			ds[i].Default.Unproven = append(ds[i].Default.Unproven, why)
 		}
 	}
 	cfg, _ := s.engine.Snapshot()
@@ -87,22 +100,12 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 	}
 	if !found {
 		s.srv.keepChecks(made.ID, ds)
-	} else if rec, ok := s.srv.keptChecks(made.ID); ok {
-		have, _ := s.engine.Snapshot()
-		for _, n := range rec.Names {
-			if _, there := have[n]; !there {
-				notes = append(notes, fmt.Sprintf("ecosystem checks: check %q was recorded for this place and its project marker is gone", n))
-				s.mu.Lock()
-				s.missingChecks = append(s.missingChecks, n)
-				s.mu.Unlock()
-			}
-		}
 	}
 	notes = append(notes, check.SkippedNotes(rep)...)
-	if len(ds) == 0 && len(rep.Skipped) == 0 {
+	if err == nil && len(ds) == 0 && len(tree) == 0 && len(rep.Skipped) == 0 {
 		notes = append(notes, fmt.Sprintf("ecosystem checks: no project of the enabled ecosystems (%s) was found", strings.Join(eco.Enabled, ", ")))
 	}
-	if found {
+	if found && !recorded {
 		notes = append(notes, "ecosystem checks: the projects were read from this place's own tree, not from the tree as pinned")
 	}
 	if len(skipped) > 0 {
@@ -117,53 +120,105 @@ func (s *session) deriveChecks(ctx context.Context, made workspace.Made, found b
 	return ds
 }
 
+// sinceMade says how the tree of a place found again differs from the checks recorded for it:
+// a project that has none gets none; a recorded check whose project the search now skips is
+// said to run all the same, with why it was skipped; and, when the search saw the whole tree,
+// a recorded check whose project marker is otherwise gone is named. unsaid are the entries of
+// skipped it did not speak for. It adds and removes no check.
+func sinceMade(recorded, tree []check.Derived, skipped []string, whole bool) (notes, unsaid []string) {
+	type project struct{ eco, dir string }
+	has, there := map[project]bool{}, map[project]bool{}
+	for _, d := range tree {
+		there[project{d.Ecosystem, d.Dir}] = true
+	}
+	said := map[int]bool{}
+	for _, d := range recorded {
+		p := project{d.Ecosystem, d.Dir}
+		has[p] = true
+		if there[p] {
+			continue
+		}
+		switch at, ok := isSkipped(skipped, d); {
+		case at >= 0:
+			said[at] = true
+			notes = append(notes, fmt.Sprintf("ecosystem checks: %s; the check recorded when this place was first made (%q) is the one that runs", check.ClipNote(one1(clean.Text(skipped[at]))), d.Name))
+		case !ok && whole:
+			notes = append(notes, fmt.Sprintf("ecosystem checks: check %q was recorded for this place and its project marker is gone", d.Name))
+		}
+	}
+	for _, d := range tree {
+		if p := (project{d.Ecosystem, d.Dir}); !has[p] {
+			has[p] = true
+			notes = append(notes, fmt.Sprintf("ecosystem checks: the %s project in %q has no check here: none was recorded for it when this place was first made", p.eco, one1(clean.Text(cmp.Or(p.dir, ".")))))
+		}
+	}
+	for i, s := range skipped {
+		if !said[i] {
+			unsaid = append(unsaid, s)
+		}
+	}
+	return notes, unsaid
+}
+
+// isSkipped says whether the search found d's project and gives it no check. at is the entry
+// of skipped that says why, or -1 when there is none: the list is cut short, with a last line
+// "and N more", and d's project may be in the rest. Only a Node project is skipped, listed as
+// `the root: why` or `"dir": why`.
+func isSkipped(skipped []string, d check.Derived) (at int, ok bool) {
+	if d.Ecosystem != "typescript" || len(skipped) == 0 {
+		return -1, false
+	}
+	dir := "the root: "
+	if d.Dir != "" {
+		dir = strconv.Quote(d.Dir) + ": "
+	}
+	at = slices.IndexFunc(skipped, func(s string) bool { return strings.HasPrefix(s, dir) })
+	return at, at >= 0 || strings.HasPrefix(skipped[len(skipped)-1], "and ")
+}
+
 func one1(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// keptRecord is what the box keeps of a place at its first make: the derived checks, and the
-// tests each held a run to, so that a place found again is held to the tests it started
-// with and not to those its files list after earlier sessions' edits.
+// keptRecord is what the box keeps of a place at its first make: the derived checks, whole,
+// so that a place found again runs what it started with and not what its files say after
+// earlier sessions' edits.
 type keptRecord struct {
-	Names []string             `json:"names"`
-	Guard map[string]keptGuard `json:"guard,omitempty"`
+	// Version says the record holds the checks: an empty Checks then means there was no
+	// project. A record without it (an earlier version's, or one of a make that derived
+	// nothing) says nothing of the checks.
+	Version int             `json:"version,omitempty"`
+	Checks  []check.Derived `json:"checks,omitempty"`
 	// Project is what the place's workspace.md files held when it was first made.
 	Project *keptProject `json:"project,omitempty"`
 }
 
-// keptGuard is one check's list of expected tests, or the count and hash of a list too
-// large to keep (Off: a found place is not held to a list).
-type keptGuard struct {
-	Expect []check.Expected `json:"expect,omitempty"`
-	Off    bool             `json:"off,omitempty"`
-	Count  int              `json:"count,omitempty"`
-	Hash   string           `json:"hash,omitempty"`
-}
-
 const (
-	maxKeptBytes   = 256 << 10 // the lists of one place that are kept whole
+	keptVersion    = 1
+	maxKeptBytes   = 256 << 10 // the lists of expected tests of one place that are kept
 	maxKeptRecords = 256
 	maxKeptAge     = 7 * 24 * time.Hour
 )
 
+// newKeptRecord is the record of ds. A list of expected tests past maxKeptBytes in all is
+// not kept: that check is not held to a list in a place found again, and says so.
 func newKeptRecord(ds []check.Derived) keptRecord {
-	rec := keptRecord{Guard: map[string]keptGuard{}}
+	rec := keptRecord{Version: keptVersion, Checks: slices.Clone(ds)}
 	total := 0
-	for _, d := range ds {
-		rec.Names = append(rec.Names, d.Name)
-		if len(d.Default.Expect) == 0 {
+	for i := range rec.Checks {
+		d := &rec.Checks[i].Default
+		if len(d.Expect) == 0 {
 			continue
 		}
-		b, _ := json.Marshal(d.Default.Expect)
-		if total+len(b) > maxKeptBytes {
-			sum := sha256.Sum256(b)
-			n := 0
-			for _, e := range d.Default.Expect {
-				n += len(e.Tests)
-			}
-			rec.Guard[d.Name] = keptGuard{Off: true, Count: n, Hash: hex.EncodeToString(sum[:])}
+		b, _ := json.Marshal(d.Expect)
+		if total+len(b) <= maxKeptBytes {
+			total += len(b)
 			continue
 		}
-		total += len(b)
-		rec.Guard[d.Name] = keptGuard{Expect: d.Default.Expect}
+		n := 0
+		for _, e := range d.Expect {
+			n += len(e.Tests)
+		}
+		d.Expect = nil
+		d.ExpectNotes = []string{fmt.Sprintf("the list of the person's tests recorded for this place (%d tests) was too large to keep, so a run is not held to it", n)}
 	}
 	return rec
 }
@@ -211,7 +266,7 @@ func (r *Server) keptChecks(id string) (keptRecord, bool) {
 	if err != nil {
 		return keptRecord{}, false
 	}
-	if json.Unmarshal(b, &rec) != nil || rec.Names == nil && rec.Guard == nil && rec.Project == nil {
+	if json.Unmarshal(b, &rec) != nil || rec.Version != keptVersion && rec.Project == nil {
 		return keptRecord{}, false
 	}
 	return rec, true
@@ -230,10 +285,11 @@ func (r *Server) forgetChecks(id string) {
 // keptFileRE names the files of box-kept: a place's record, by its id.
 var keptFileRE = regexp.MustCompile(`^([0-9a-f]{12})\.json$`)
 
-// pruneKept removes the records older than a week, and the oldest past 256: a place that
-// ended without the box seeing it leaves its record behind. With Options.PlaceExists set,
-// it also removes the records of a place that no longer exists, which the maker's own sweep
-// removed or a crash left behind. The record an earlier version kept of a place's derived
+// pruneKept removes the records of places that are over, and the oldest past 256: a place
+// that ended without the box seeing it leaves its record behind, as the maker's own sweep or
+// a crash does. With Options.PlaceExists set, a place's record goes when the place no longer
+// exists, however old it is: it is written at the first make, and a persistent place found
+// again needs it. Without it, a record goes when it is older than a week. The record an earlier version kept of a place's derived
 // places (<id>.peers.json) is removed unread.
 func (r *Server) pruneKept() {
 	if r.o.StateDir == "" {
@@ -255,8 +311,11 @@ func (r *Server) pruneKept() {
 			continue
 		}
 		m := keptFileRE.FindStringSubmatch(e.Name())
-		gone := m != nil && r.o.PlaceExists != nil && !r.o.PlaceExists(m[1])
-		if gone || strings.HasSuffix(e.Name(), ".peers.json") || time.Since(fi.ModTime()) > maxKeptAge {
+		over := time.Since(fi.ModTime()) > maxKeptAge
+		if m != nil && r.o.PlaceExists != nil {
+			over = !r.o.PlaceExists(m[1])
+		}
+		if over || strings.HasSuffix(e.Name(), ".peers.json") {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 			continue
 		}

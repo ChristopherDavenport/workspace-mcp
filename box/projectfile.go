@@ -44,8 +44,8 @@ type keptProject struct {
 	// them against the checks derived and configured then (with the files' bodies and
 	// checks taken out: a Named holds the file's path and hash only), and MergeNotes are
 	// what Merge said. A place found again adds exactly these and never merges again, since
-	// the checks derived now may differ (a marker deleted since) and a name refused then
-	// must stay refused.
+	// the checks offered now may differ (an ecosystem no longer enabled) and a name refused
+	// then must stay refused.
 	Named      []project.Named `json:"named,omitempty"`
 	MergeNotes []string        `json:"merge_notes,omitempty"`
 }
@@ -61,6 +61,9 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 		return
 	}
 	var kp, fresh keptProject // fresh: what this make read, whole
+	// unproven: no checks were recorded for this place found again, so the environment the
+	// ecosystems give a project's check is read from its tree as found.
+	unproven := false
 	if found {
 		rec, ok := s.srv.keptChecks(made.ID)
 		if !ok || rec.Project == nil {
@@ -68,6 +71,7 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 			return
 		}
 		kp = *rec.Project
+		unproven = rec.Version != keptVersion && len(o.EcosystemChecks.Enabled) > 0
 		kp.Notes = append(slices.Clone(kp.Notes), "workspace.md: the files are as they were recorded from the tree as pinned, not as they are in this place's own tree")
 	} else {
 		var rootHash string
@@ -122,6 +126,9 @@ func (s *session) projectFile(ctx context.Context, made workspace.Made, found bo
 		add := map[string]check.Check{}
 		for _, n := range named {
 			ck := check.FromProject(n, derivedChecks)
+			if unproven {
+				ck.Unproven = append(ck.Unproven, foundCheck)
+			}
 			if err := check.CheckChecks(map[string]check.Check{n.Name: ck}); err != nil {
 				notes = append(notes, fmt.Sprintf("workspace.md: check %q is left out: it is not a valid check here", one1(clean.Text(n.Name))))
 				continue

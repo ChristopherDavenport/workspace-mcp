@@ -113,13 +113,14 @@ type Options struct {
 	// person's directory reads it.
 	ProjectFileOff bool
 	// StateDir is where the box keeps, across its own runs, what it knows of a place: the
-	// names of the checks derived when a persistent place was first made, so that a later
-	// session can say one is gone. Empty keeps it in memory, for as long as the server lives.
+	// checks derived and the project file read when it was first made, which a place found
+	// again runs. Empty keeps it in memory, for as long as the server lives.
 	StateDir string
 	// PlaceExists says whether the maker still has a place's directory in StateDir. When
 	// set, the box removes from its kept records (box-kept/<id>.json) those of a place that
-	// is gone, at its start and at each sweep. nil keeps them until they age out (past 7 days
-	// unwritten, or beyond 256).
+	// is gone, at its start and at each sweep, and keeps those of a place that is there,
+	// however old. nil keeps them until they age out (past 7 days unwritten). Beyond 256 the
+	// oldest go either way.
 	PlaceExists func(id string) bool
 	// MaxDerived is the most derived places the server's sessions hold at once; zero is 4.
 	// The maker's own cap bounds the places no session holds.

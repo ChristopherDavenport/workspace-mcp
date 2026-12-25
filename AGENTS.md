@@ -158,8 +158,10 @@ until it is switched to this one.
   `reopen`, `drop`, `bring` and `land` claim the id before the maker is called, and at most `Options.MaxDerived`
   derived places are held at once. The harness set `workspace-mcp/places` (`derive`, `reopen`, `bring`, `land`,
   `drop`, `derived`, `sweep`) is served only when asked for by ID. A derived or reopened place rests at its
-  session's end, and its `return` holds its work. `derive` copies the source's kept record (its expected tests
-  and project files) to the new id, and the place's projects are read as found. A refusal of these calls carries
+  session's end, and its `return` holds its work. `derive` copies the source's kept record (its derived checks,
+  whole, and project files) to the new id. A place found again runs the recorded checks (`ecochecks.go`), never ones
+  read from its own tree; with no record they are read from the tree and no pass is definitive. The record is written
+  only from a place just made. A refusal of these calls carries
   a stable reason (`reason.go`, `connect.Reason`).
   `http.go` serves the server over HTTP (`Server.HTTPHandler`): one box session for each MCP
   session (`connection.go`'s `Conn`, ended with it), the listener's token as every request's bearer (any other

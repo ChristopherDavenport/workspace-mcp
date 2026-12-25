@@ -400,8 +400,8 @@ func TestLandAndDrop(t *testing.T) {
 	c.r.Close()
 	eventually(t, "the place to rest", func() bool { return k.state(cid) == workspace.StateResting && k.held() == 1 })
 	h := k.session() // no place
-	k.srv.storeKept(b, keptRecord{Names: []string{"x"}})
-	k.srv.storeKept(cid, keptRecord{Names: []string{"x"}})
+	k.srv.storeKept(b, keptRecord{Version: keptVersion})
+	k.srv.storeKept(cid, keptRecord{Version: keptVersion})
 	if text := mustOK(t, h, toolLand, byID(b)); !strings.Contains(text, "workspace/"+b+"/derived") {
 		t.Errorf("land: %s", text)
 	}
@@ -508,7 +508,7 @@ func TestASourceThatReturnsWhileItIsDerivedFromStillGivesItsRecord(t *testing.T)
 		t.Fatal("derive failed")
 	}
 	id := k.m.ids()[0]
-	if rec, ok := k.srv.keptChecks(id); !ok || len(rec.Guard["go-test"].Expect) == 0 {
+	if rec, ok := k.srv.keptChecks(id); !ok || len(rec.check("go-test").Default.Expect) == 0 {
 		t.Errorf("the derived place's record: %+v, %v", rec, ok)
 	}
 }
