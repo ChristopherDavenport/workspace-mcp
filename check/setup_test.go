@@ -152,6 +152,9 @@ func TestAFailedSetupIsSaidAsThatAndNotAsMissingTests(t *testing.T) {
 	if rep.State != StateFailed || !strings.HasPrefix(rep.Why, "the dependencies could not be installed (build command 0 (sh) exited 1)") {
 		t.Errorf("the verdict: %s %q", rep.State, rep.Why)
 	}
+	if rep.Definitive || !strings.HasPrefix(rep.NotDefinitive, "the dependencies could not be installed, so no test was judged: a package is not in the cache") {
+		t.Errorf("definitive %v: %q", rep.Definitive, rep.NotDefinitive)
+	}
 	notes := strings.Join(rep.Notes, "\n")
 	if rep.Tests != nil || strings.Contains(notes+rep.Why, "did not run") {
 		t.Errorf("tests are judged: %+v, %q, %q", rep.Tests, rep.Why, notes)
@@ -170,7 +173,7 @@ func TestAFailedSetupIsSaidAsThatAndNotAsMissingTests(t *testing.T) {
 }
 
 func TestANodeCheckIsToldOfInNodesWords(t *testing.T) {
-	if got := missingCauses("typescript"); strings.Contains(got, "TestMain") || strings.Contains(got, "package") {
+	if got := missingCauses("typescript"); strings.Contains(got, "TestMain") || !strings.Contains(got, "unbuilt or unresolved") {
 		t.Errorf("causes: %s", got)
 	}
 	got := strings.Join(manifestNotes([]string{"package.json", "web/package-lock.json", "pnpm-lock.yaml", "vite.config.ts", "go.mod"}), "\n")
@@ -200,5 +203,65 @@ func TestAFileWhoseTestsAreMissingIsNotCountedAsOneMore(t *testing.T) {
 	got := withoutRedundant([]string{"a.test.js", "a.test.js.one", "a.test.js.two", "b.test.js"}, expect)
 	if want := []string{"a.test.js.one", "a.test.js.two", "b.test.js"}; !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+func TestOnlyACacheMissIsSaidToBeOneAndTheReasonComesFirst(t *testing.T) {
+	ck := FromDerived(nodeDerived("npm ci", "node --test"), false)
+	ck.Unproven = []string{"the tests of web are not run"}
+	for out, miss := range map[string]bool{
+		"npm error code ENOTCACHED\n":    true,
+		" ERR_PNPM_NO_OFFLINE_TARBALL\n": true,
+		"npm error code EUSAGE\n":        false,
+		"":                               false,
+	} {
+		e, err := New(Options{Checks: map[string]Check{"t": ck}, Source: installer{t, out, 1}, KeptRuns: 4, Intro: "i", Covers: "c"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := runNamed(t, e, "t")
+		if got := strings.Contains(rep.NotDefinitive, "not in the cache"); got != miss {
+			t.Errorf("%q: %q", out, rep.NotDefinitive)
+		}
+		if rep.State != StateFailed || rep.Definitive || !strings.HasPrefix(rep.NotDefinitive, "the dependencies could not be installed") || !strings.HasSuffix(rep.NotDefinitive, "; the tests of web are not run") {
+			t.Errorf("%q: %s, %v, %q", out, rep.State, rep.Definitive, rep.NotDefinitive)
+		}
+	}
+}
+
+// A build step of the plan's own that fails is of the tree: it does not build.
+func TestAFailedBuildAfterTheSetupIsDefinitive(t *testing.T) {
+	d := nodeDerived("npm ci", "node --test")
+	d.Default.Plan.Build = []workspace.PlanCommand{{Argv: []string{"pnpm", "run", "build"}}}
+	ck := FromDerived(d, false)
+	e, err := New(Options{Checks: map[string]Check{"t": ck}, Source: builder{installer{t, "ok\n", 0}}, KeptRuns: 4, Intro: "i", Covers: "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := runNamed(t, e, "t")
+	if rep.State != StateFailed || !rep.Definitive || rep.Why != "build command 1 (pnpm) exited 2" || rep.Tests == nil {
+		t.Errorf("%s, %v, %q, %+v", rep.State, rep.Definitive, rep.Why, rep.Tests)
+	}
+}
+
+// builder answers a run whose setup ended well and whose build command then failed.
+type builder struct{ installer }
+
+func (b builder) Run(ctx context.Context, p workspace.Plan) (workspace.RunResult, error) {
+	r, err := b.installer.Run(ctx, p)
+	r.Build.Commands = append(r.Build.Commands, workspace.CommandResult{Ran: true, Exit: 2})
+	return r, err
+}
+
+func TestANodeTestIsNamedByItsFileThenItsTitle(t *testing.T) {
+	expect := []checks.Expected{{Package: "test/a.test.js", Tests: []string{"add > adds"}}}
+	for ecosystem, want := range map[string]string{"typescript": "test/a.test.js > add > adds", "go": "test/a.test.js.add > adds"} {
+		if got := renamed([]string{"test/a.test.js.add > adds"}, expect, ecosystem); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: %q", ecosystem, got)
+		}
+		brief := (&Tests{Failures: []TestFailure{{Package: "test/a.test.js", Test: "add > adds"}}}).brief(ecosystem)
+		if !slices.Equal(brief.FailingTests, []string{want}) {
+			t.Errorf("%s: %q", ecosystem, brief.FailingTests)
+		}
 	}
 }

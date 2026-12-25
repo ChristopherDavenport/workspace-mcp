@@ -405,7 +405,16 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 		// What the run step printed is of a place without the dependencies: it says nothing
 		// of the tests, and none of them is said to be missing.
 		r.why = "the dependencies could not be installed (" + r.why + "), so the tests are not judged; the end of the install's output is in notes"
-		r.readNotes = installNotes(ck, res)
+		printed := installTail(ck, res)
+		if printed != "" {
+			r.readNotes = []string{"the end of what the install printed:\n" + clean.Block(printed)}
+		}
+		// The tree was not tried, so this says nothing of it: the reason goes first.
+		reason := notInstalled(printed)
+		if !r.definitive {
+			reason += "; " + r.notDef
+		}
+		r.definitive, r.notDef = false, reason
 	}
 	if res.NoPin && ck.Ecosystem != "" {
 		r.readNotes = append(r.readNotes, "the tests were NOT restored: this place has no pin of the person's tree, so the run is over the tree as it is and is not definitive")
@@ -607,8 +616,8 @@ type Check struct {
 	InPlace bool     `json:"-"`
 	Notes   []string `json:"-"`
 	// Setup is how many of the plan's first build commands are the ecosystem's setup,
-	// which installs the dependencies: one that fails is said to be that, and nothing the
-	// run step printed is read. Unproven are the ecosystem's reasons why a pass is not
+	// which installs the dependencies: one that fails is said to be that, nothing the run
+	// step printed is read, and the failure is not definitive. Unproven are the ecosystem's reasons why a pass is not
 	// definitive, whatever ran; each is said in the result.
 	Setup    int      `json:"-"`
 	Unproven []string `json:"-"`
@@ -1341,7 +1350,7 @@ func (e *Engine) checkStatus(ctx context.Context) StatusReport {
 		ent := statusEntry{Check: n, Description: cs[n].Description, Origin: cs[n].Origin, Services: cs[n].Services, Running: running[n], Expects: countExpected(cs[n].Expect)}
 		r, a := last[n], attempt[n]
 		if r != nil {
-			li := &lastRunInfo{Tests: r.tests.brief(), Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}
+			li := &lastRunInfo{Tests: r.tests.brief(r.ecosystem), Run: r.number, State: r.state, Why: r.why, Definitive: r.definitive, NotDefinitive: r.notDef, Trees: r.trees, TreeIsRun: "unknown"}
 			if !r.definitive && rep.Definitive {
 				rep.Definitive, rep.NotDefinitive = false, r.notDef
 			}

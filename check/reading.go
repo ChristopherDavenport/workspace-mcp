@@ -34,8 +34,8 @@ type Tests struct {
 	Skipped int `json:"skipped"`
 	// Failures are the first failing tests, at most 20; MoreFailures counts the rest.
 	Failures []TestFailure `json:"failures,omitempty"`
-	// Missing are the person's tests, as "package.Test", that the run never reported: at
-	// most 20, MoreMissing counts the rest.
+	// Missing are the person's tests, as "package.Test" (for a Node project "file > test"),
+	// that the run never reported: at most 20, MoreMissing counts the rest.
 	Missing     []string `json:"missing,omitempty"`
 	MoreMissing int      `json:"more_missing,omitempty"`
 	// SkippedUnexpectedly are the person's tests reported skipped though their own body has no
@@ -63,7 +63,7 @@ type TestsBrief struct {
 	FailingTests []string `json:"failing_tests,omitempty"`
 }
 
-func (t *Tests) brief() *TestsBrief {
+func (t *Tests) brief(ecosystem string) *TestsBrief {
 	if t == nil {
 		return nil
 	}
@@ -71,11 +71,41 @@ func (t *Tests) brief() *TestsBrief {
 	for _, f := range t.Failures {
 		n := f.Package
 		if f.Test != "" {
-			n += "." + f.Test
+			n += testSeparator(ecosystem) + f.Test
 		}
 		b.FailingTests = append(b.FailingTests, n)
 	}
 	return b
+}
+
+// testSeparator stands between a package and a test's name. A Node project's package is a
+// test file, whose name has dots of its own.
+func testSeparator(ecosystem string) string {
+	if ecosystem == "typescript" {
+		return " > "
+	}
+	return "."
+}
+
+// renamed is names, which the judgement gives as "package.Test", with the ecosystem's
+// separator.
+func renamed(names []string, expect []checks.Expected, ecosystem string) []string {
+	sep := testSeparator(ecosystem)
+	if sep == "." {
+		return names
+	}
+	to := map[string]string{}
+	for _, e := range expect {
+		for _, t := range e.Tests {
+			to[e.Package+"."+t] = e.Package + sep + t
+		}
+	}
+	for i, n := range names {
+		if m, ok := to[n]; ok {
+			names[i] = m
+		}
+	}
+	return names
 }
 
 // one is a name from project output on one line, cleaned.
@@ -108,9 +138,9 @@ func setupFailed(ck Check, res workspace.RunResult) bool {
 	return false
 }
 
-// installNotes show the end of what the setup command that failed printed, in a block:
-// the package manager writes it, and it names the project's packages.
-func installNotes(ck Check, res workspace.RunResult) []string {
+// installTail is the end of what the setup command that failed printed, or "". The package
+// manager writes it, and it names the project's packages.
+func installTail(ck Check, res workspace.RunResult) string {
 	for i := range min(ck.Setup, len(res.Build.Commands)) {
 		c := res.Build.Commands[i]
 		if c.Ran && !c.TimedOut && !c.Overflow && c.Exit == 0 {
@@ -126,12 +156,27 @@ func installNotes(ck Check, res workspace.RunResult) []string {
 		defer f.Close()
 		buf := make([]byte, min(size, maxFailureOutput))
 		n, err := f.ReadAt(buf, size-int64(len(buf)))
-		if err != nil && !errors.Is(err, io.EOF) || n == 0 {
+		if err != nil && !errors.Is(err, io.EOF) {
 			break
 		}
-		return []string{"the end of what the install printed:\n" + clean.Block(strings.ToValidUTF8(string(buf[:n]), "\uFFFD"))}
+		return strings.ToValidUTF8(string(buf[:n]), "\uFFFD")
 	}
-	return nil
+	return ""
+}
+
+// offlineMisses are how npm and pnpm name a package their offline cache lacks.
+var offlineMisses = []string{"ENOTCACHED", "ERR_PNPM_NO_OFFLINE"}
+
+// notInstalled is why a run whose setup failed is not definitive, and, when the package
+// manager says it was the cache, what fills it. A check's containers have no network and
+// read the caches of the maker's machine, not those of the place, so a fetch into the
+// place does not help.
+func notInstalled(printed string) string {
+	why := "the dependencies could not be installed, so no test was judged"
+	if slices.ContainsFunc(offlineMisses, func(code string) bool { return strings.Contains(printed, code) }) {
+		why += ": a package is not in the cache the place was given; a check has no network and reads the cache of the server's machine, which an install there fills and a fetch into the place does not"
+	}
+	return why
 }
 
 // readTests reads the run step's kept output files through the check's reader, here,
@@ -194,7 +239,8 @@ func readTests(ck Check, res workspace.RunResult, root string) (*Tests, []string
 		j.unproven = len(sum.Ran) >= maxRan
 		if !j.unproven {
 			missing, _, skipped := checks.Judge(ck.Expect, sum)
-			j.missing, j.skipped = withoutRedundant(missing, ck.Expect), skipped
+			j.missing = renamed(withoutRedundant(missing, ck.Expect), ck.Expect, ck.Ecosystem)
+			j.skipped = renamed(skipped, ck.Expect, ck.Ecosystem)
 		}
 	}
 	return t, notes, j
@@ -275,7 +321,7 @@ func missingCauses(ecosystem string) string {
 	case "go", "":
 		return "a TestMain that does not run them, a test binary that exits early, or a build that left the package out"
 	case "typescript":
-		return "a test or a module that ends the process early, a test file that did not load, or a runner setting or filter that left it out"
+		return "a test or a module that ends the process early, a test file that did not load (a sibling package it imports may be unbuilt or unresolved), or a runner setting or filter that left it out"
 	}
 	return "a test process that exits early, or a build or a setting that left them out"
 }
