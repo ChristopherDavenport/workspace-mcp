@@ -407,6 +407,18 @@ func TestAnUnsettledFileIsNamed(t *testing.T) {
 	}
 }
 
+func TestACutListOfUnsettledFilesSaysHowManyMore(t *testing.T) {
+	r := lsp.DiagnosticsResult{Meta: lsp.Meta{Answered: true}, Unsettled: []lsp.Unsettled{{File: "a.go"}, {File: "b.go"}}}
+	const whole = "unsettled: a.go, b.go (the server"
+	if text := strings.Join(diagnosticLines(r), "\n"); !strings.HasPrefix(text, whole) {
+		t.Errorf("a whole list: %q", text)
+	}
+	r.UnsettledOmitted = 7
+	if text := strings.Join(diagnosticLines(r), "\n"); !strings.HasPrefix(text, "unsettled: a.go, b.go, and 7 more not listed (the server") {
+		t.Errorf("a cut list: %q", text)
+	}
+}
+
 func TestPlaceDiagnosticsStartNoServer(t *testing.T) {
 	k := newKit(t, nil)
 	text := k.must("diagnostics", `{}`)

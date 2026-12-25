@@ -267,6 +267,9 @@ func diagnosticLines(r lsp.DiagnosticsResult) []string {
 		for _, u := range r.Unsettled {
 			names = append(names, one(u.File))
 		}
+		if r.UnsettledOmitted > 0 {
+			names = append(names, fmt.Sprintf("and %d more not listed", r.UnsettledOmitted))
+		}
 		lines = append(lines, "unsettled: "+strings.Join(names, ", ")+" (the server has not answered for their latest changes; the list is not final)")
 	} else if !r.Settled {
 		lines = append(lines, "unsettled: the server has not answered for the latest changes; the list is not final")
