@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.26 - 2026-12-25
 
 - Fixed: the task a background process becomes says what it runs (`running: …`) as soon as it is handed back, so a client that reads its status at once is told (#37).
 - Changed: a persistent place found again, a reopened one and a derived one run the ecosystem checks recorded when the place was first made, whole (commands, paths restored and removed, expected tests), not ones read from files an agent may have changed (#35). A project added since is named in the statement and gets no check; a recorded check whose project marker is gone stays a check, so a return lists it as any other (the state `missing` is gone). A place with no record of its checks, which includes places made by an earlier version, has them read from its own files, and no pass of one is definitive. A check derived in a place resumed from a branch (`Request.From`) says it was read from that branch, which an agent may have changed, also in places found or derived from it. A project of an ecosystem that was not enabled when the place was first made gets no check when it is found again. With ecosystem checks on and no record of its checks, a place found again has no definitive pass of a `workspace.md` check either. The record of a place that still exists is no longer removed after 7 days.
