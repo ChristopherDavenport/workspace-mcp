@@ -304,33 +304,38 @@ func TestAFreshMakeStartsWithNoRecordOfChecks(t *testing.T) {
 
 // isSkipped rests on how agentecosystem words the entries of its list of skipped projects.
 func TestTheLibrarysSkippedEntriesAreMatched(t *testing.T) {
-	const noLock = `{"name":"m","scripts":{"test":"node --test"},"dependencies":{"x":"1.0.0"}}`
-	skippedOf := func(files map[string]string) []string {
+	skippedOf := func(eco string, files map[string]string) []string {
 		dir := t.TempDir()
 		writeTree(t, dir, files)
-		_, rep, err := check.DiscoverEcosystem(context.Background(), os.DirFS(dir), check.EcosystemOptions{Enabled: []string{"typescript"}})
+		_, rep, err := check.DiscoverEcosystem(context.Background(), os.DirFS(dir), check.EcosystemOptions{Enabled: []string{eco}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return rep.Skipped
 	}
-	node := func(dir string) check.Derived { return check.Derived{Ecosystem: "typescript", Dir: dir} }
-	for _, dir := range []string{"", "web", "my web/app"} {
-		skipped := skippedOf(map[string]string{path.Join(dir, "package.json"): noLock})
-		if at, ok := isSkipped(skipped, node(dir)); at != 0 || !ok {
-			t.Errorf("%q: %d %v in %q", dir, at, ok, skipped)
+	for _, tc := range []struct{ eco, marker, noLock string }{
+		{"typescript", "package.json", `{"name":"m","scripts":{"test":"node --test"},"dependencies":{"x":"1.0.0"}}`},
+		{"python", "pyproject.toml", "[project]\nname = \"m\"\n"},
+	} {
+		in := func(dir string) check.Derived { return check.Derived{Ecosystem: tc.eco, Dir: dir} }
+		for _, dir := range []string{"", "web", "my web/app"} {
+			skipped := skippedOf(tc.eco, map[string]string{path.Join(dir, tc.marker): tc.noLock})
+			if at, ok := isSkipped(skipped, in(dir)); at != 0 || !ok {
+				t.Errorf("%s %q: %d %v in %q", tc.eco, dir, at, ok, skipped)
+			}
+			if at, ok := isSkipped(skipped, in("other")); at != -1 || ok {
+				t.Errorf("%s %q: another directory is in %q", tc.eco, dir, skipped)
+			}
 		}
-		if at, ok := isSkipped(skipped, node("other")); at != -1 || ok {
-			t.Errorf("%q: another directory is in %q", dir, skipped)
+		many := map[string]string{}
+		for i := range 40 {
+			many[fmt.Sprintf("p%02d/%s", i, tc.marker)] = tc.noLock
 		}
-	}
-	many := map[string]string{}
-	for i := range 40 {
-		many[fmt.Sprintf("p%02d/package.json", i)] = noLock
-	}
-	skipped := skippedOf(many)
-	if at, ok := isSkipped(skipped, node("p39")); at != -1 || !ok {
-		t.Errorf("a list cut short: %d %v in %q", at, ok, skipped)
+		// Each ecosystem's list is cut on its own, so another's may follow.
+		skipped := append(skippedOf(tc.eco, many), `"z": why`)
+		if at, ok := isSkipped(skipped, in("p39")); at != -1 || !ok {
+			t.Errorf("%s: a list cut short: %d %v in %q", tc.eco, at, ok, skipped)
+		}
 	}
 }
 

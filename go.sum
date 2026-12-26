@@ -1,7 +1,7 @@
-github.com/ChristopherDavenport/agentecosystem v0.0.9 h1:3ratIC2g/O59uAbh1FQwndoUJ0zAnBbdeeGNF5sfR90=
-github.com/ChristopherDavenport/agentecosystem v0.0.9/go.mod h1:JEWjc2ACvsY7apMudHaPHvwlOcqMNsBMcEv6gaK2vdA=
-github.com/ChristopherDavenport/agentecosystem/workspacemd v0.0.9 h1:NhcpcoeaOKxumfoUXE2RPgg+YY/celWMsA1eKd4VCQ8=
-github.com/ChristopherDavenport/agentecosystem/workspacemd v0.0.9/go.mod h1:/dkUHD3tCfjdAgL9kkOqwcyCGqaoYpAtK6pfsW49l08=
+github.com/ChristopherDavenport/agentecosystem v0.0.10 h1:zHTr+hKV9bBoepDeP6zeQyoeFsH0XCap5467nO0GsWw=
+github.com/ChristopherDavenport/agentecosystem v0.0.10/go.mod h1:JEWjc2ACvsY7apMudHaPHvwlOcqMNsBMcEv6gaK2vdA=
+github.com/ChristopherDavenport/agentecosystem/workspacemd v0.0.10 h1:MNX8pnUTANNMM1LmFKqtBtLrmsogRd9KntdZmnakF7Q=
+github.com/ChristopherDavenport/agentecosystem/workspacemd v0.0.10/go.mod h1:vkKJUKUmhRvCEROjCa4OcOyhPuY/0nt1l63f9j7sTk0=
 github.com/ChristopherDavenport/agentpolicy v0.0.22 h1:jPdyreO50XutysnFVvqj0RTuIwjgZxm5r6G0QnWBPdA=
 github.com/ChristopherDavenport/agentpolicy v0.0.22/go.mod h1:pQpWUPH/DIpnB2T83KYa7iI3xRgOc5BKqDp1EWhh3FE=
 github.com/ChristopherDavenport/agentredact/secrets v0.0.8 h1:AoZPRaDxPn72fvgPQYSuGevbVeifV+NbcU5sHIFRs1c=

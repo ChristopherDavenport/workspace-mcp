@@ -270,7 +270,7 @@ tests, so `refuse_writes` is off for a derived check; to turn it on, name the sa
 `refuse_writes` and the plan you want. The tool description is fixed before the place exists, so it says that
 derived checks are added at `make`; `check_status` names every check.
 
-A check's `reader` (`exit`, `go-test-json`, `tap`, `junit`) reads the run step's output here, outside the place:
+A check's `reader` (`exit`, `go-test-json`, `cargo-test`, `js-test`, `pytest`, `tap`, `junit`) reads the run step's output here, outside the place:
 the result gains `tests: {passed, failed, skipped, failures: [{package, test, output}], more_failures, truncated,
 unparsed}`, at most 20 failures with the last 1 KiB of each one's output, cleaned of control and bidi characters
 and in a `  | ` block; `check_status` carries the counts and the failing names. The exit status still judges: if
@@ -280,7 +280,7 @@ nothing, and says the tests were NOT restored and `definitive` is false. `serve 
 over the served directory, in place (see Checks in place).
 
 What a pass means, and what it does not: it means the commands ran over the tree it names with the person's tests laid
-back, every test the person's files declare at the start was reported run, and none of them skipped itself. It does not defend
+back, every test the person's files declare at the start was reported run (where a list of them is made: not for Python), and none of them skipped itself. It does not defend
 against a test process that deliberately forges the test tool's event stream, nor against a test whose own body can skip
 (`t.Skip` in it) being made to skip by source the model changed; a test that skips through a helper the person wrote shows as
 `skipped_unexpectedly` too, which is a visible false finding by design. A test that skips *itself* in the person's own body
@@ -300,8 +300,16 @@ run, and a note says so; in `serve` it is not. Either way its other output is wh
 build script as you would a changed test. Where no `test` script is understood, `npm test` or `pnpm test` runs as it is; one member's that is not
 is left out. Either way a pass is not definitive, with the reason, as it is where a `package.json` changed or appeared
 that no check was made from. An
-install that fails fails the check, and is not definitive, unless the lockfile is out of step with `package.json`. A
-project that was found and gets no check is named with why.
+install that fails fails the check, and is not definitive, unless the lockfile is out of step with `package.json`.
+
+A uv project whose `uv.lock` holds pytest gets `python-test`: pytest in the project's `.venv`, judged by the report it writes.
+In a box `uv sync` first installs every package, extra and group from the lockfile, offline, so the packages have to be in
+the machine's uv cache or brought by a `fetch`. In `serve` nothing is installed: run `uv sync` yourself, or the check fails
+with no interpreter at `.venv/bin/python`. In a box a `pytest.ini` or `pytest.toml` you did not have is removed for the run,
+since it would outrank `pyproject.toml`. No list of the tests that must run is made for Python, so no pass is definitive.
+A pip or poetry project, a lockfile without pytest and one with conflicting extras or groups get no check.
+
+A project that was found and gets no check is named with why.
 
 A derived Go check holds a run to the tests the person's test files declare at the start (read from the tree as
 pinned by agentecosystem, not from anything the run wrote): the pass needs the exit to be 0, the reader to report no

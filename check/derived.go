@@ -48,7 +48,7 @@ func SkippedNotes(rep checks.Report) []string {
 
 // FromDerived is the Check a derived one makes. In a made place (inPlace false) the
 // plan is the ecosystem's, the tests restored from the pin, and the ecosystem's setup
-// (a Node project's install) goes before its build step; in place the setup is dropped
+// (the install of a Node or a uv project) goes before its build step; in place the setup is dropped
 // and never run, since it may delete what the person has there (npm ci removes
 // node_modules), and the restore, the remove and the baseline are dropped, since nothing there can honour them, and the
 // words say the check runs the tests as they are now and a pass is not definitive.
@@ -68,6 +68,9 @@ func FromDerived(d Derived, inPlace bool) Check {
 	if inPlace {
 		plan.Restore, plan.Remove, plan.Baseline = nil, nil, nil
 		origin += "; runs your tests as they are now; nothing is restored, so a pass is not definitive"
+		if len(d.Default.Setup) > 0 {
+			origin += "; nothing is installed first (a made place runs " + ClipNote(one(strings.Join(d.Default.Setup[0].Argv, " "))) + ")"
+		}
 	} else {
 		if setup = len(d.Default.Setup); setup > 0 {
 			plan.Build = append(slices.Clone(d.Default.Setup), plan.Build...)
