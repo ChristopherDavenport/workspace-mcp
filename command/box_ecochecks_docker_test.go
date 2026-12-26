@@ -28,31 +28,7 @@ import (
 )
 
 func TestDockerBoxEcosystemChecks(t *testing.T) {
-	image := os.Getenv("AGENTWORKSPACE_CHECKOUT_IMAGE")
-	if image == "" {
-		t.Skip("AGENTWORKSPACE_CHECKOUT_IMAGE is unset: name an image with sh, git and go to run it")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-	git := func(dir string, args ...string) {
-		t.Helper()
-		full := append([]string{"-C", dir, "-c", "user.name=dax", "-c", "user.email=dax@example.com"}, args...)
-		if out, err := exec.CommandContext(ctx, "git", full...).CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-		}
-	}
-	root := t.TempDir()
-	bin := filepath.Join(root, "workspace-mcp")
-	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/workspace-mcp")
-	build.Dir = ".."
-	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
-	repo := filepath.Join(root, "repo")
-	if err := os.Mkdir(repo, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	image := checkedImage(t)
 	const (
 		src    = "package x\n\nfunc Add(a, b int) int { return a + b }\n"
 		broken = "package x\n\nfunc Add(a, b int) int { return a - b }\n"
@@ -65,70 +41,8 @@ func TestDockerBoxEcosystemChecks(t *testing.T) {
 		skipping = "package x\n\nimport \"testing\"\n\nfunc Require(t *testing.T) { t.Skip(\"not ready\") }\n"
 		reqTest  = "package x\n\nimport \"testing\"\n\nfunc TestReq(t *testing.T) { Require(t) }\n"
 	)
-	for n, c := range map[string]string{"go.mod": "module example.com/x\n\ngo 1.21\n", "x.go": src, "x_test.go": test, "helper.go": helper, "req_test.go": reqTest} {
-		if err := os.WriteFile(filepath.Join(repo, n), []byte(c), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git(repo, "init", "--quiet")
-	git(repo, "add", ".")
-	git(repo, "commit", "--quiet", "-m", "init")
-
-	// The config names no check, and no ecosystem checks setting: the default is all.
-	cfg := map[string]any{"image": image, "state_dir": filepath.Join(root, "state"), "lock_dir": filepath.Join(root, "lock")}
-	if rt := os.Getenv("AGENTWORKSPACE_CHECKOUT_RUNTIME"); rt != "" {
-		cfg["runtime"] = rt
-	}
-	b, _ := json.Marshal(cfg)
-	cfgPath := filepath.Join(root, "box.json")
-	if err := os.WriteFile(cfgPath, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	bs, err := Options{}.NewBoxServer(ctx, BoxServerOptions{Config: cfgPath, Dir: repo, Self: bin, Stderr: &stderr})
-	if err != nil {
-		t.Fatalf("the box server: %v", err)
-	}
-	defer func() {
-		if err := bs.Close(); err != nil {
-			t.Errorf("close: %v\nstderr: %s", err, stderr.String())
-		}
-	}()
-	st, ct := sdk.NewInMemoryTransports()
-	if _, err := bs.Server.Connect(ctx, st); err != nil {
-		t.Fatal(err)
-	}
-	r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "test", Version: "1", Sets: askHarness})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	call := func(tool string, args any) string {
-		t.Helper()
-		raw, _ := json.Marshal(args)
-		res, err := r.Call(ctx, connect.Call{Tool: tool, Call: agenttool.Call{ID: tool, Args: raw}})
-		if err != nil {
-			t.Fatalf("%s: %v\n%s\nstderr: %s", tool, err, res.Output.String(), stderr.String())
-		}
-		return res.Output.String()
-	}
-	runCheck := func(name string) check.Report {
-		t.Helper()
-		var rep check.Report
-		if err := json.Unmarshal([]byte(call("check", map[string]string{"name": name})), &rep); err != nil {
-			t.Fatal(err)
-		}
-		return rep
-	}
-	call("make", map[string]any{})
-	var status check.StatusReport
-	if err := json.Unmarshal([]byte(call("check_status", map[string]any{})), &status); err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, e := range status.Checks {
-		names = append(names, e.Check)
-	}
+	repo := newRepo(t, map[string]string{"go.mod": "module example.com/x\n\ngo 1.21\n", "x.go": src, "x_test.go": test, "helper.go": helper, "req_test.go": reqTest})
+	names, call, runCheck := checkedBox(t, image, repo)
 	if !slices.Equal(names, []string{"go-test", "go-vet"}) {
 		t.Fatalf("the derived checks are %v", names)
 	}
@@ -197,4 +111,109 @@ func TestDockerBoxEcosystemChecks(t *testing.T) {
 	if rep = runCheck("go-vet"); rep.State != check.StateFailed && rep.State != check.StatePassed {
 		t.Errorf("go-vet: %+v", rep)
 	}
+}
+
+// checkedImage is the image the box's places are made from.
+func checkedImage(t *testing.T) string {
+	t.Helper()
+	image := os.Getenv("AGENTWORKSPACE_CHECKOUT_IMAGE")
+	if image == "" {
+		t.Skip("AGENTWORKSPACE_CHECKOUT_IMAGE is unset: name an image with sh, git and the check's tools to run it")
+	}
+	return image
+}
+
+// newRepo is a new directory holding files, for checkedBox to commit.
+func newRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	repo := t.TempDir()
+	for n, c := range files {
+		p := filepath.Join(repo, n)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return repo
+}
+
+// checkedBox commits what repo holds, serves a box over it from a config that names no
+// check, and makes the place. It gives the derived checks' names, a tool call and a
+// check run.
+func checkedBox(t *testing.T, image, repo string) (names []string, call func(string, any) string, runCheck func(string) check.Report) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	t.Cleanup(cancel) // the first registered, so the box still has ctx when it closes
+	root := t.TempDir()
+	bin := filepath.Join(root, "workspace-mcp")
+	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/workspace-mcp")
+	build.Dir = ".."
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	for _, args := range [][]string{{"init", "--quiet"}, {"add", "."}, {"commit", "--quiet", "-m", "init"}} {
+		full := append([]string{"-C", repo, "-c", "user.name=dax", "-c", "user.email=dax@example.com"}, args...)
+		if out, err := exec.CommandContext(ctx, "git", full...).CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+
+	// The config names no check, and no ecosystem checks setting: the default is all.
+	cfg := map[string]any{"image": image, "state_dir": filepath.Join(root, "state"), "lock_dir": filepath.Join(root, "lock")}
+	if rt := os.Getenv("AGENTWORKSPACE_CHECKOUT_RUNTIME"); rt != "" {
+		cfg["runtime"] = rt
+	}
+	b, _ := json.Marshal(cfg)
+	cfgPath := filepath.Join(root, "box.json")
+	if err := os.WriteFile(cfgPath, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stderr := &bytes.Buffer{}
+	bs, err := Options{}.NewBoxServer(ctx, BoxServerOptions{Config: cfgPath, Dir: repo, Self: bin, Stderr: stderr})
+	if err != nil {
+		t.Fatalf("the box server: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := bs.Close(); err != nil {
+			t.Errorf("close: %v\nstderr: %s", err, stderr.String())
+		}
+	})
+	st, ct := sdk.NewInMemoryTransports()
+	if _, err := bs.Server.Connect(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "test", Version: "1", Sets: askHarness})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	call = func(tool string, args any) string {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		res, err := r.Call(ctx, connect.Call{Tool: tool, Call: agenttool.Call{ID: tool, Args: raw}})
+		if err != nil {
+			t.Fatalf("%s: %v\n%s\nstderr: %s", tool, err, res.Output.String(), stderr.String())
+		}
+		return res.Output.String()
+	}
+	runCheck = func(name string) check.Report {
+		t.Helper()
+		var rep check.Report
+		if err := json.Unmarshal([]byte(call("check", map[string]string{"name": name})), &rep); err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	call("make", map[string]any{})
+	var status check.StatusReport
+	if err := json.Unmarshal([]byte(call("check_status", map[string]any{})), &status); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range status.Checks {
+		names = append(names, e.Check)
+	}
+	return names, call, runCheck
 }

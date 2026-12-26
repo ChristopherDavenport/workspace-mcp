@@ -161,11 +161,12 @@ func sinceMade(recorded, tree []check.Derived, skipped []string, whole bool) (no
 }
 
 // isSkipped says whether the search found d's project and gives it no check. at is the entry
-// of skipped that says why, or -1 when there is none: the list is cut short, with a last line
-// "and N more", and d's project may be in the rest. Only a Node project is skipped, listed as
-// `the root: why` or `"dir": why`.
+// of skipped that says why, or -1 when there is none: a list is cut short, with a line
+// "and N more", and d's project may be in the rest. Only Node and Python projects are
+// skipped, listed as `the root: why` or `"dir": why`. An entry does not name its ecosystem,
+// so in a directory with both the reason may be the other's.
 func isSkipped(skipped []string, d check.Derived) (at int, ok bool) {
-	if d.Ecosystem != "typescript" || len(skipped) == 0 {
+	if d.Ecosystem != "typescript" && d.Ecosystem != "python" {
 		return -1, false
 	}
 	dir := "the root: "
@@ -173,7 +174,7 @@ func isSkipped(skipped []string, d check.Derived) (at int, ok bool) {
 		dir = strconv.Quote(d.Dir) + ": "
 	}
 	at = slices.IndexFunc(skipped, func(s string) bool { return strings.HasPrefix(s, dir) })
-	return at, at >= 0 || strings.HasPrefix(skipped[len(skipped)-1], "and ")
+	return at, at >= 0 || slices.ContainsFunc(skipped, func(s string) bool { return strings.HasPrefix(s, "and ") })
 }
 
 func one1(s string) string { return strings.Join(strings.Fields(s), " ") }

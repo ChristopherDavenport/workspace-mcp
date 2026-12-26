@@ -720,7 +720,7 @@ type Check struct {
 	// the model.
 	Description string `json:"description,omitempty"`
 	// Reader names the reader of the run step's output (agentecosystem's reader package:
-	// exit, go-test-json, tap or junit). Empty is exit: the status judges and no tests are
+	// exit, go-test-json, cargo-test, js-test, pytest, tap or junit). Empty is exit: the status judges and no tests are
 	// read. The reader runs in this process, outside the place, over what project code wrote.
 	Reader string `json:"reader,omitempty"`
 	// Services are the names of the services (the box config's compose file) the run

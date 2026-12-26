@@ -5,6 +5,15 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Changed: requires agentecosystem v0.0.10. A uv project whose `uv.lock` holds pytest gets the check `python-test` (`python-test-<dir>` below the root), run in the project's `.venv` and judged test by test, in place of a run of whatever `python` was on `PATH`, judged by its exit status. A made place installs the packages first; `serve` installs nothing, so run `uv sync` yourself. Other Python projects get none, and the place statement says why. A persistent place made before this version keeps the check it recorded. No list of the tests that must run is made yet, so no pass of it is definitive.
+- Fixed: the Python language server (pyright) reads the project's `.venv`, waits until it has found the project's files, and sees a file just made. Starting it runs the project's `.venv/bin/python`.
+- Fixed: a `fetch` in a uv project keeps the packages of every extra and dependency group.
+- Changed: a check that runs in place says when a made place would install the project's packages first, and with which command.
+- Fixed: a Python check whose install lacks a package says that a `fetch` into the place brings it.
+- Fixed: in a persistent place found again, a Python check whose project no longer qualifies is said to run all the same, with why, not that its project marker is gone.
+
 ## v0.0.28 - 2026-12-25
 
 - Changed: requires agentecosystem v0.0.9 and agentworkspace v0.0.32, which names no language: the directories a fetch skips and the variables of a cache's command come from the ecosystems' entries. The two go together. An ecosystem of your own, in a Go program, implements `Dirs`.

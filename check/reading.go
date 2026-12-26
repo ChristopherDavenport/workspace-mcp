@@ -205,8 +205,8 @@ func lockfileBehind(printed string) bool {
 		strings.Contains(printed, "code EUSAGE") && strings.Contains(printed, "`npm ci`") && strings.Contains(printed, "can only install")
 }
 
-// offlineMisses are how npm and pnpm name a package their offline cache lacks.
-var offlineMisses = []string{"ENOTCACHED", "ERR_PNPM_NO_OFFLINE"}
+// offlineMisses are how npm, pnpm and uv say that their offline cache lacks a package.
+var offlineMisses = []string{"ENOTCACHED", "ERR_PNPM_NO_OFFLINE", "Network connectivity is disabled"}
 
 // uninstalledReason is why a run whose setup failed is not definitive, and, when the package
 // manager says it was the cache, what fills it. A check's containers have no network and
@@ -218,7 +218,10 @@ func uninstalledReason(printed string) string {
 	if !slices.ContainsFunc(offlineMisses, func(code string) bool { return strings.Contains(printed, code) }) {
 		return why
 	}
-	why += ": a package is not in the place's cache, and a check has no network; a fetch into the place brings it (not yet with pnpm 11 and later)"
+	why += ": a package is not in the place's cache, and a check has no network; a fetch into the place brings it"
+	if strings.Contains(printed, "ERR_PNPM") {
+		why += " (not yet with pnpm 11 and later)"
+	}
 	if strings.Contains(printed, "ENOTCACHED") && !strings.Contains(printed, ".tgz") {
 		why += " (npm says this too of a package-lock.json that is not in step with package.json)"
 	}

@@ -231,14 +231,32 @@ func TestAFileWhoseTestsAreMissingIsNotCountedAsOneMore(t *testing.T) {
 	}
 }
 
+func TestInPlaceACheckSaysThatNothingIsInstalled(t *testing.T) {
+	const said = "; nothing is installed first (a made place runs sh -c npm ci)"
+	d := nodeDerived("npm ci", "node --test")
+	if ck := FromDerived(d, true); !strings.HasSuffix(ck.Origin, said) {
+		t.Errorf("in place: %q", ck.Origin)
+	}
+	if ck := FromDerived(d, false); strings.Contains(ck.Origin, "installed") {
+		t.Errorf("in a made place: %q", ck.Origin)
+	}
+	if why := uninstalledReason("ERR_PNPM_NO_OFFLINE_TARBALL"); !strings.Contains(why, "pnpm 11") {
+		t.Errorf("pnpm's miss: %q", why)
+	}
+	if why := uninstalledReason("Network connectivity is disabled"); !strings.HasSuffix(why, "a fetch into the place brings it") {
+		t.Errorf("uv's miss: %q", why)
+	}
+}
+
 func TestOnlyACacheMissIsSaidToBeOneAndTheReasonComesFirst(t *testing.T) {
 	ck := FromDerived(nodeDerived("npm ci", "node --test"), false)
 	ck.Unproven = []string{"the tests of web are not run"}
 	for out, miss := range map[string]bool{
 		"npm error code ENOTCACHED\n":    true,
 		" ERR_PNPM_NO_OFFLINE_TARBALL\n": true,
-		"npm error code EINTEGRITY\n":    false,
-		"":                               false,
+		"  × Failed to download `x==1`\n  ╰─▶ Network connectivity is disabled, but the\n      requested data wasn't found in the cache for:\n": true,
+		"npm error code EINTEGRITY\n": false,
+		"":                            false,
 	} {
 		e, err := New(Options{Checks: map[string]Check{"t": ck}, Source: installer{t, out, 1}, KeptRuns: 4, Intro: "i", Covers: "c"})
 		if err != nil {
