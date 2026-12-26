@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.29 - 2026-12-26
 
 - Changed: requires agentecosystem v0.0.10. A uv project whose `uv.lock` holds pytest gets the check `python-test` (`python-test-<dir>` below the root), run in the project's `.venv` and judged test by test, in place of a run of whatever `python` was on `PATH`, judged by its exit status. A made place installs the packages first; `serve` installs nothing, so run `uv sync` yourself. Other Python projects get none, and the place statement says why. A persistent place made before this version keeps the check it recorded. No list of the tests that must run is made yet, so no pass of it is definitive.
 - Fixed: the Python language server (pyright) reads the project's `.venv`, waits until it has found the project's files, and sees a file just made. Starting it runs the project's `.venv/bin/python`.
