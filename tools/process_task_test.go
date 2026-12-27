@@ -57,62 +57,42 @@ func TestAStartUnderTasksBecomesATask(t *testing.T) {
 	}
 }
 
-// heldTasks runs a task's work only once hold returns, as a busy machine, or a harness that
-// queues its tasks, may.
+// heldTasks runs a task's work only once release is closed, as a harness that queues its
+// tasks may.
 type heldTasks struct {
 	agenttool.LocalTasks
-	hold func()
+	release chan struct{}
 }
 
 func (h *heldTasks) Start(ctx context.Context, fn agenttool.TaskFunc) (agenttool.Task, error) {
 	return h.LocalTasks.Start(ctx, func(w context.Context) (agenttool.Result, error) {
-		h.hold()
+		<-h.release
 		return fn(w)
 	})
 }
 
-// A task says what it runs when it is handed back, however late its work starts; work that
-// is held until after the call does not hold the call.
+// A task says what it runs when it is handed back, before its work has started; its
+// message is for where that work is.
 func TestATaskSaysWhatItRunsAsItIsHandedBack(t *testing.T) {
-	answered := make(chan struct{})
-	for _, c := range []struct {
-		name string
-		hold func()
-		want string
-	}{
-		{"work that starts late", func() { time.Sleep(200 * time.Millisecond) }, "running: sleep 30"},
-		{"work held until the call answered", func() { <-answered }, ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if c.want == "" {
-				old := sayWait
-				sayWait = 50 * time.Millisecond
-				t.Cleanup(func() { sayWait = old })
-			}
-			pt := Process(newWS(t, t.TempDir()), 0)
-			ctx := agenttool.ContextWithTasks(context.Background(), &heldTasks{hold: c.hold})
-			res, err := pt.Execute(ctx, agenttool.Call{ID: "c1", Args: json.RawMessage(`{"action":"start","command":"sleep 30"}`)})
-			if err != nil || res.Task == nil {
-				t.Fatalf("%+v %v", res, err)
-			}
-			// What it is about is there however late the work starts.
-			if about := agenttool.AboutOf(res.Task); about != "sleep 30" {
-				t.Errorf("about %q", about)
-			}
-			st, err := res.Task.State(context.Background())
-			if err != nil || st.Message != c.want {
-				t.Errorf("message %q, %v; want %q", st.Message, err, c.want)
-			}
-			if c.want == "" {
-				close(answered)
-			}
-			_ = res.Task.Cancel(context.Background())
-			select {
-			case <-res.Task.Done():
-			case <-time.After(10 * time.Second):
-				t.Fatal("cancel did not end the task")
-			}
-		})
+	pt := Process(newWS(t, t.TempDir()), 0)
+	held := &heldTasks{release: make(chan struct{})}
+	ctx := agenttool.ContextWithTasks(context.Background(), held)
+	res, err := pt.Execute(ctx, agenttool.Call{ID: "c1", Args: json.RawMessage(`{"action":"start","command":"sleep 30"}`)})
+	if err != nil || res.Task == nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if about := agenttool.AboutOf(res.Task); about != "sleep 30" {
+		t.Errorf("about %q", about)
+	}
+	if st, err := res.Task.State(context.Background()); err != nil || st.Message != "" {
+		t.Errorf("message %q, %v; want none before any output", st.Message, err)
+	}
+	close(held.release)
+	_ = res.Task.Cancel(context.Background())
+	select {
+	case <-res.Task.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancel did not end the task")
 	}
 }
 

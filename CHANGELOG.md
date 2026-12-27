@@ -7,7 +7,8 @@ versions may break the API.
 
 ## Unreleased
 
-- Changed: `taskguide.ListDesc` says what a list of tasks is to hold: the id, how long, what it is about and where it is, with the ended ones counted.
+- Changed: the task of a command left running has no message until the command prints: it was `running: <command>`. What it runs is in agenttool's `TaskAbout`, which crosses MCP in `_meta`; a client that shows only the status message no longer sees the command there.
+- Changed: `taskguide.ListDesc` says what a list of tasks is to hold: the id, how long, what it is about and where it is, with the reader's ended ones as a number. `OutputDesc` says that the first line gives the ids by which other tools know the task.
 - Added: the task of a command left running, by `background` or by `bash`, says the command it runs, and that of a `check` which check, for a client that lists tasks (agenttool's `TaskAbout`).
 - Changed: `connect.Connect` and `connect.Dial` take the failure records of a server's tools (the partial result, the unsupported mode, the reason of a refusal) only when `ConnectOptions.Sets` names a set, and no other record of a server. agenttool's mcpclient now takes no record a host did not ask for. A session that names no set gets the error's text alone, also from `connect.Reason`; `connect.Maker` needs `connect.MakerSetID` as before.
 - Changed (breaking): a Go host that connects to a box or a maker offering with `mcpclient` itself passes `mcpclient.WithRecords(maker.RecordNS)`, or has no failure records, with no error that says so. See the README, Connecting with mcpclient.
