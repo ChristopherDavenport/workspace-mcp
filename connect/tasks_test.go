@@ -74,8 +74,8 @@ func TestABackgroundCallBecomesAnMCPTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if task.ID() == "" || st.ID != task.ID() || st.Status != agenttool.TaskWorking || !strings.Contains(st.Message, "sleep 30") {
-		t.Errorf("state = %+v (id %q); want a working task that runs sleep 30", st, task.ID())
+	if task.ID() == "" || st.ID != task.ID() || st.Status != agenttool.TaskWorking || agenttool.AboutOf(task) != "sleep 30" {
+		t.Errorf("state = %+v (id %q), about %q; want a working task that runs sleep 30", st, task.ID(), agenttool.AboutOf(task))
 	}
 }
 
