@@ -381,7 +381,7 @@ func (e *Engine) checkTool() agenttool.Tool {
 					return failed(err)
 				}
 			}
-			return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+			return agenttool.RunAsTaskFunc(agenttool.ContextWithTaskAbout(ctx, ToolCheck+" "+a.Name), func(tctx context.Context) (agenttool.Result, error) {
 				if e.o.Hold != nil {
 					defer e.o.Hold()()
 				}

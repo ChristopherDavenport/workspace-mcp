@@ -635,7 +635,7 @@ func (p *processes) start(ctx context.Context, in ProcessArgs) (agenttool.Result
 // client may read it at once and Tasks.Start does not wait for the work.
 func (p *processes) startTask(ctx context.Context, r *proc) (agenttool.Result, error) {
 	said := make(chan struct{})
-	res, err := agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
+	res, err := agenttool.RunAsTaskFunc(agenttool.ContextWithTaskAbout(ctx, r.command), func(tctx context.Context) (agenttool.Result, error) {
 		agenttool.SetTaskMessage(tctx, "running: "+oneLineCommand(r.command))
 		close(said)
 		// The started record carries the process's ref, what a later

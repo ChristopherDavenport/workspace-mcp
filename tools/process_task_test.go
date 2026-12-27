@@ -95,6 +95,10 @@ func TestATaskSaysWhatItRunsAsItIsHandedBack(t *testing.T) {
 			if err != nil || res.Task == nil {
 				t.Fatalf("%+v %v", res, err)
 			}
+			// What it is about is there however late the work starts.
+			if about := agenttool.AboutOf(res.Task); about != "sleep 30" {
+				t.Errorf("about %q", about)
+			}
 			st, err := res.Task.State(context.Background())
 			if err != nil || st.Message != c.want {
 				t.Errorf("message %q, %v; want %q", st.Message, err, c.want)

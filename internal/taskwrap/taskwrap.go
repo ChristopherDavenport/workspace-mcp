@@ -10,6 +10,8 @@ import "github.com/ChristopherDavenport/agenttool"
 // Task is a wrapper of a task, without the optional interfaces.
 type Task interface {
 	agenttool.Task
+	// TaskAbout says nothing for a task that does not, so every wrapper has it.
+	agenttool.TaskAbout
 	// Wrapper is what made the wrapper, which it compares to tell its own.
 	Wrapper() any
 }

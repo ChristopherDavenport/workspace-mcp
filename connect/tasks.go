@@ -110,6 +110,9 @@ func (w *connTask) wakeLocked() {
 	}
 }
 
+// About is what the executor's task says it is about.
+func (w *connTask) About() string { return agenttool.AboutOf(w.inner) }
+
 // Wrapper is the Remote that handed w out (taskwrap.Task).
 func (w *connTask) Wrapper() any { return w.r }
 
