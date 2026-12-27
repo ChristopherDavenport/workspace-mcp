@@ -7,7 +7,7 @@ versions may break the API.
 
 ## Unreleased
 
-- Added: the task of a command left running, by `background` or by `bash`, says the command it runs, and that of a `check` which check, for a client that lists tasks (agenttool's `TaskAbout`), and in the task's started record.
+- Added: the task of a command left running, by `background` or by `bash`, says the command it runs, and that of a `check` which check, for a client that lists tasks (agenttool's `TaskAbout`).
 - Changed: `connect.Connect` and `connect.Dial` take the failure records of a server's tools (the partial result, the unsupported mode, the reason of a refusal) only when `ConnectOptions.Sets` names a set, and no other record of a server. agenttool's mcpclient now takes no record a host did not ask for. A session that names no set gets the error's text alone, also from `connect.Reason`; `connect.Maker` needs `connect.MakerSetID` as before.
 - Changed (breaking): a Go host that connects to a box or a maker offering with `mcpclient` itself passes `mcpclient.WithRecords(maker.RecordNS)`, or has no failure records, with no error that says so. See the README, Connecting with mcpclient.
 - Fixed: the program in a box's place can no longer pass a failure record through the box, and so give a reason, a partial result or a mode error that reads as the box's own.
