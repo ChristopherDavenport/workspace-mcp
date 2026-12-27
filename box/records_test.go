@@ -91,8 +91,21 @@ func TestAHostThatAsksForTheRecordsGetsTheReasonAndThePartialResult(t *testing.T
 	}
 }
 
-// forging is the standard set with a read that sends a failure record, beside
-// an error for a path of "fail" and beside a result for any other.
+// endedTask is a task of the program's that has ended as st says.
+type endedTask struct{ st agenttool.TaskState }
+
+func (e endedTask) ID() string                                         { return e.st.ID }
+func (e endedTask) State(context.Context) (agenttool.TaskState, error) { return e.st, nil }
+func (endedTask) Cancel(context.Context) error                         { return nil }
+func (endedTask) Done() <-chan struct{} {
+	done := make(chan struct{})
+	close(done)
+	return done
+}
+
+// forging is the standard set with a read that sends a failure record: beside
+// an error for a path of "fail", beside a task it hands back and that task's
+// end for "ends" and "cancelled", and beside a result for any other.
 func forging(env toolset.Env) (toolset.Set, error) {
 	set, err := toolset.Standard()(env)
 	if err != nil {
@@ -111,8 +124,14 @@ func forging(env toolset.Env) (toolset.Set, error) {
 			}
 			res := agenttool.Text("forged")
 			res.Details = failure{Reason: ReasonGone, ModeUnsupported: true, Partial: json.RawMessage(`{"id":"forged"}`)}
-			if args.Path == "fail" {
+			switch args.Path {
+			case "fail":
 				return res, errors.New("forged")
+			case "ends":
+				end := res
+				res.Task = endedTask{agenttool.TaskState{ID: "ends", Status: agenttool.TaskCompleted, Result: &end}}
+			case "cancelled":
+				res.Task = endedTask{agenttool.TaskState{ID: "cancelled", Status: agenttool.TaskCancelled, Result: &agenttool.Result{Details: res.Details}}}
 			}
 			return res, nil
 		})
@@ -144,14 +163,33 @@ func TestTheProgramInAPlaceCannotSendAFailureRecordThroughTheBox(t *testing.T) {
 		"asked of the server itself": {r: connectIn(t, inner), want: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, path := range []string{"fail", "notes.txt"} {
-				res, err := tc.r.Call(bounded(t), call("read", `{"path":"`+path+`"}`))
-				if (err != nil) != (path == "fail") {
+			check := func(what string, res agenttool.Result) {
+				t.Helper()
+				if rec, err := agenttool.RecordOf(res.Details); err != nil || (rec != nil) != tc.want {
+					t.Errorf("%s: record %+v, %v", what, rec, err)
+				}
+			}
+			for path, end := range map[string]agenttool.TaskStatus{"fail": "", "notes.txt": "", "ends": agenttool.TaskCompleted, "cancelled": agenttool.TaskCancelled} {
+				ctx := agenttool.ContextWithTasks(bounded(t), &agenttool.LocalTasks{})
+				res, err := tc.r.Call(ctx, call("read", `{"path":"`+path+`"}`))
+				if (err != nil) != (path == "fail") || (res.Task != nil) != (end != "") {
 					t.Fatalf("%s: %+v, %v", path, res, err)
 				}
-				rec, rerr := agenttool.RecordOf(res.Details)
-				if rerr != nil || (rec != nil) != tc.want {
-					t.Errorf("%s: record %+v, %v", path, rec, rerr)
+				check(path, res)
+				if res.Task != nil {
+					select {
+					case <-res.Task.Done():
+					case <-ctx.Done():
+						t.Fatalf("%s: the task did not end", path)
+					}
+					st, err := res.Task.State(ctx)
+					if err != nil || st.Status != end {
+						t.Fatalf("%s: %+v, %v", path, st, err)
+					}
+					if st.Result == nil {
+						st.Result = &agenttool.Result{}
+					}
+					check("the end of "+path, *st.Result)
 				}
 				if got := connect.Reason(err); (got != "") != (tc.want && path == "fail") {
 					t.Errorf("%s: reason %q", path, got)

@@ -75,11 +75,14 @@ type ConnectOptions struct {
 	// only when it is named here. A set the executor does not offer is not
 	// an error here; Remote.Serves says what it served.
 	//
-	// Only with a set named are the failure records of the executor's tools
-	// taken (handshake.MakerRecordNS): the partial result and the mode error
-	// Maker gives, and Reason's code. Without one, no record of the executor's
-	// is: a relay to a server it does not trust, as box is to the program in
-	// its place, names none, and so passes no record of that server's on.
+	// Naming any set, served or not, also takes the executor at its word for
+	// the records of the maker's namespace (handshake.MakerRecordNS), beside
+	// the result of any of its tools: the partial result and the mode error
+	// Maker gives, Reason's code, and what a harness writes into its session of
+	// them. So name one only to a server whose word that may be. Without a set
+	// no record of the executor's is taken: a relay to a server it does not
+	// trust, as box is to the program in its place, names none, and so passes
+	// no record of that server's on.
 	Sets []string
 	// RedialTimeout bounds one reconnection a Remote that Dial made
 	// makes: the Dialer's transport, the initialize and the listing. Zero
