@@ -13,9 +13,9 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 )
 
-// The maker offering's tool names, set and record, as package maker exports
-// them. connect does not import maker; a test of maker's round trip through
-// this client holds the two equal.
+// The maker offering's tool names and set, as package maker exports them.
+// connect does not import maker; a test of maker's round trip through this
+// client holds the two equal.
 const (
 	makerMake     = "make"
 	makerFetch    = "fetch"
@@ -24,7 +24,6 @@ const (
 	makerDiscards = "discards"
 	makerStatus   = "status"
 	makerSweep    = "sweep"
-	makerRecordNS = "workspace-mcp.maker"
 	makerSetID    = "workspace-mcp/maker"
 	makerVersion  = "2"
 )
@@ -198,7 +197,7 @@ func (m maker) call(ctx context.Context, tool string, args, out any) error {
 // record itself in process and the RemoteRecord an MCP client makes of it.
 func failureOf(details any) (makerFailure, bool) {
 	rec, err := agenttool.RecordOf(details)
-	if err != nil || rec == nil || rec.NS != makerRecordNS {
+	if err != nil || rec == nil || rec.NS != handshake.MakerRecordNS {
 		return makerFailure{}, false
 	}
 	var f makerFailure

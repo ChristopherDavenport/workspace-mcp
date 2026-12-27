@@ -204,7 +204,8 @@ func (s *session) start(ctx context.Context, m workspace.Made) (*connect.Remote,
 		return nil, fmt.Errorf("box: the place's offering: %w", err)
 	}
 	// Without QuestionsAsResults: the box is a relay, so a question passes through to its own
-	// client, and sameListing compares the definitions exactly.
+	// client, and sameListing compares the definitions exactly. And without Sets: the program
+	// in the place is the model's to reach, so no failure record of its is taken for the box's.
 	r, err := connect.Connect(context.WithoutCancel(ctx), t, connect.ConnectOptions{
 		Name: o.Name, Version: o.Version, MaxReadBytes: o.MaxReadBytes,
 	})

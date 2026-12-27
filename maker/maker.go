@@ -48,6 +48,7 @@ import (
 	"github.com/ChristopherDavenport/agenttool"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
@@ -80,8 +81,10 @@ const (
 // RecordNS is the namespace of the record an error result carries: its
 // partial result, when the method returned one beside the error, and
 // whether the error is workspace.ErrModeUnsupported. Only an error with
-// one of those carries it.
-const RecordNS = "workspace-mcp.maker"
+// one of those carries it. A client that connects with agenttool's mcpclient
+// asks for it, mcpclient.WithRecords(maker.RecordNS), or has no record;
+// connect.Connect and connect.Dial ask when ConnectOptions.Sets names a set.
+const RecordNS = handshake.MakerRecordNS
 
 // Set is the maker offering's harness set over m: make, return, abandon,
 // discards, status and sweep, in that order. discards and status only look. It is

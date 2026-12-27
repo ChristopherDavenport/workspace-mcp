@@ -5,6 +5,13 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Changed: `connect.Connect` and `connect.Dial` take the failure records of a server's tools (the partial result, the unsupported mode, the reason of a refusal) only when `ConnectOptions.Sets` names a set, and no other record of a server. agenttool's mcpclient now takes no record a host did not ask for. A session that names no set gets the error's text alone, also from `connect.Reason`; `connect.Maker` needs `connect.MakerSetID` as before.
+- Changed (breaking): a Go host that connects to a box or a maker offering with `mcpclient` itself passes `mcpclient.WithRecords(maker.RecordNS)`, or has no failure records, with no error that says so. See the README, Connecting with mcpclient.
+- Fixed: the program in a box's place can no longer pass a failure record through the box, and so give a reason, a partial result or a mode error that reads as the box's own.
+- Added: `handshake.MakerRecordNS`, the namespace of those records; `maker.RecordNS` is the same.
+
 ## v0.0.29 - 2026-12-26
 
 - Changed: requires agentecosystem v0.0.10. A uv project whose `uv.lock` holds pytest gets the check `python-test` (`python-test-<dir>` below the root), run in the project's `.venv` and judged test by test, in place of a run of whatever `python` was on `PATH`, judged by its exit status. A made place installs the packages first; `serve` installs nothing, so run `uv sync` yourself. Other Python projects get none, and the place statement says why. A persistent place made before this version keeps the check it recorded. No list of the tests that must run is made yet, so no pass of it is definitive.

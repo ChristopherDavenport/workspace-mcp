@@ -74,6 +74,12 @@ type ConnectOptions struct {
 	// for the harness, such as the maker offering's, is served to a session
 	// only when it is named here. A set the executor does not offer is not
 	// an error here; Remote.Serves says what it served.
+	//
+	// Only with a set named are the failure records of the executor's tools
+	// taken (handshake.MakerRecordNS): the partial result and the mode error
+	// Maker gives, and Reason's code. Without one, no record of the executor's
+	// is: a relay to a server it does not trust, as box is to the program in
+	// its place, names none, and so passes no record of that server's on.
 	Sets []string
 	// RedialTimeout bounds one reconnection a Remote that Dial made
 	// makes: the Dialer's transport, the initialize and the listing. Zero
@@ -338,6 +344,11 @@ func connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*conn, sha
 	// it comes after them.
 	if !overHTTP(t) {
 		opts = append(opts, mcpclient.WithTasks())
+	}
+	// What serves a harness set is the harness's own server, whose word on its
+	// failures is taken. Any other may be anyone's, and gives no record.
+	if len(o.Sets) > 0 {
+		opts = append(opts, mcpclient.WithRecords(handshake.MakerRecordNS))
 	}
 	c, err := mcpclient.Connect(ctx, t, opts...)
 	if err != nil {
