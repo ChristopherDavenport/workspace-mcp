@@ -45,7 +45,7 @@ const shared = " Results of tasks arrive by themselves as messages when they end
 
 // The task tools' descriptions.
 const (
-	ListDesc   = "List the tasks your calls started (background processes, background sub-agents, any tool's long work): id, tool, state, how long." + shared
+	ListDesc   = "List the tasks your calls started (background processes, background sub-agents, any tool's long work): id, how long, what it is about, where it is. Those that ended are only counted, once you have their results." + shared
 	OutputDesc = "Read a running task's new output since your last read of it, as it stands now (its status message when it has none to read). An ended task's output is its result, which comes to you by itself." + shared
 	CancelDesc = "Stop a task. Its end is delivered as cancelled." + shared
 )
