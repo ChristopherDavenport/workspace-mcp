@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.31 - 2026-12-28
 
 - Added: over a workspace that follows links out of it (`workspace.WithFollowLinks`), a folder of links to clones elsewhere is served as one workspace. `glob` and `grep` from above a followed link search behind it, and the language servers and checks of the projects there are found; all are named by the link. Any other link to a directory is passed over, as before.
 - Fixed: a repository behind a followed link has a tree name, and `check_status` with a `dir` and the language tools find its project. They said that it was in no repository. One whose top is above what the link leads to still has none.
