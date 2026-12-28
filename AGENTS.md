@@ -21,7 +21,9 @@ until it is switched to this one.
   which `language` serves; it imports the standard library and agentworkspace
   alone), `openresponses`, `toolbundle` (with `agentskill` and
   `go.yaml.in/yaml/v3`, which it brings, for `bundle`), the MCP Go SDK
-  (`github.com/modelcontextprotocol/go-sdk`) and the standard library.
+  (`github.com/modelcontextprotocol/go-sdk`), `mvdan.cc/sh/v3`'s `syntax`
+  package (with the `fileutil` it imports; `tools/shell.go` reads a bash line
+  outside the safe subset with it) and the standard library.
   `agentturn` is required directly, by `internal/bind`'s binding of sets to
   agenttool tools, which `connect` and `offer` share, and comes in through
   `agentpolicy` too. `command` also imports agentworkspace's

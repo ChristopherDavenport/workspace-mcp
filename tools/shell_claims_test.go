@@ -1,0 +1,519 @@
+package tools
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ChristopherDavenport/agentpolicy"
+	"github.com/ChristopherDavenport/agentturn"
+	"github.com/ChristopherDavenport/openresponses"
+)
+
+// claimer claims bash lines over a small workspace whose git
+// configuration names no program.
+func claimer(t *testing.T) *Analyzer {
+	t.Helper()
+	dir := t.TempDir()
+	for _, n := range []string{"main.go", "util.go", "README.md", "a.go", "sub/a.go", "sub/deep/b.go", ".env"} {
+		p := filepath.Join(dir, n)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("x\n"), 0o644)
+	}
+	if err := os.Symlink(".env", filepath.Join(dir, "notes")); err != nil {
+		t.Fatal(err)
+	}
+	return &Analyzer{Files: newWS(t, dir), ConfigKey: func(context.Context, string, bool) (string, error) { return "", nil }}
+}
+
+func claim(t *testing.T, an *Analyzer, line string) (calls [][2]string, stamp string, err error) {
+	t.Helper()
+	args, _ := json.Marshal(map[string]string{"command": line})
+	facts, rewrite, err := bashFacts(t.Context(), an, args, true)
+	for _, c := range facts {
+		var m map[string]string
+		json.Unmarshal(c.Args, &m)
+		calls = append(calls, [2]string{c.Tool, m["command"] + m["path"]})
+	}
+	var m map[string]string
+	json.Unmarshal(rewrite, &m)
+	return calls, m["stamp"], err
+}
+
+// ordinary is the command subjects of calls: no file and no sentinel.
+func ordinary(calls [][2]string) (out []string) {
+	for _, c := range calls {
+		if c[0] == "" && !strings.HasPrefix(c[1], sentinel) {
+			out = append(out, c[1])
+		}
+	}
+	return out
+}
+
+// would is a policy's verdict on a line: rules are "allow X", "ask X" and
+// "deny X", one to a string.
+func would(t *testing.T, subjects agentpolicy.Subjects, def agentpolicy.Default, line string, rules ...string) agentturn.ToolAction {
+	t.Helper()
+	p := agentpolicy.Policy{Default: def}
+	for _, s := range rules {
+		kind, spec, _ := strings.Cut(s, " ")
+		r, err := agentpolicy.ParseRules(spec)
+		if err != nil || len(r) != 1 {
+			t.Fatalf("rule %q: %v %v", s, r, err)
+		}
+		list := map[string]*[]agentpolicy.Rule{"allow": &p.Allow, "ask": &p.Ask, "deny": &p.Deny}[kind]
+		*list = append(*list, r...)
+	}
+	e, err := agentpolicy.Build(p, map[string]agentpolicy.ToolMatcher{
+		"bash":  {Match: agentpolicy.GlobMatcher("command"), Subjects: subjects},
+		"write": {Match: agentpolicy.GlobMatcher("path")},
+		"read":  {Match: agentpolicy.GlobMatcher("path")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]string{"command": line})
+	call := &openresponses.FunctionCall{Name: "bash", Arguments: string(args), CallID: "c"}
+	v, err := e.Would(t.Context(), agentturn.ToolCallInfo{Call: call, Args: args, Batch: []*openresponses.FunctionCall{call}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Action
+}
+
+// A deny for a command reaches it wherever it stands in a line, under a
+// policy that allows every other bash call and under one that asks.
+func TestADenyReachesACommandAnywhereInALine(t *testing.T) {
+	an := claimer(t)
+	subjects := BashSubjects(an.Files, 0)
+	for _, tc := range []struct {
+		line string
+		want []string // the commands claimed
+	}{
+		{"echo $(rm x)", []string{"echo $(rm x)", "rm x"}},
+		{"echo `rm x`", []string{"echo `rm x`", "rm x"}},
+		{`echo "$(rm x)"`, []string{`echo "$(rm x)"`, "rm x"}},
+		{"(rm x)", []string{"rm x"}},
+		{"{ rm x; }", []string{"rm x"}},
+		{"if true; then rm x; fi", []string{"true", "rm x"}},
+		{"if rm x; then :; elif rm y; then :; else rm z; fi", []string{"rm x", ":", "rm y", "rm z"}},
+		{"for f in a; do rm $f; done", []string{"rm $f"}},
+		{"for ((i=0;i<$(rm x);i++)); do :; done", []string{"rm x", ":"}},
+		{"while true; do rm x; done", []string{"true", "rm x"}},
+		{"until rm x; do :; done", []string{"rm x", ":"}},
+		{"select f in a; do rm x; done", []string{"rm x"}},
+		{"case a in a) rm x;; esac", []string{"rm x"}},
+		{"case $(rm x) in *) ;; esac", []string{"rm x"}},
+		{"f(){ rm x; }; f", []string{"rm x", "f"}},
+		{"function f { rm x; }", []string{"rm x"}},
+		{"X=1 rm x", []string{"rm x", "X=1 rm x"}},
+		{"X=$(rm x)", []string{"X=$(rm x)", "rm x"}},
+		{"X=(a $(rm x))", []string{"X=(a $(rm x))", "rm x"}},
+		{"export X=$(rm x)", []string{"export X=$(rm x)", "rm x"}},
+		{`\rm x`, []string{"rm x", `\rm x`}},
+		{`"rm" x; true`, []string{"rm x", `"rm" x`, "true"}},
+		{`r'm' "x"; true`, []string{"rm x", `r'm' "x"`, "true"}},
+		{`$'\x72m' x`, []string{"rm x", `$'\x72m' x`}},
+		{"rm\tx; true", []string{"rm x", "true"}},
+		{"r\\\nm x", []string{"rm x", "r\\\nm x"}},
+		{"! rm x", []string{"rm x"}},
+		{"time rm x; true", []string{"time rm x", "rm x", "true"}},
+		{"time -p rm x; ls", []string{"time -p rm x", "rm x", "ls"}},
+		{"coproc rm x; true", []string{"coproc rm x", "rm x", "true"}},
+		{"cat <(rm x)", []string{"cat <(rm x)", "rm x"}},
+		{"tee >(rm x)", []string{"tee >(rm x)", "rm x"}},
+		{"cat < <(rm x)", []string{"cat", "cat < <(rm x)", "rm x"}},
+		{">y rm x", []string{"rm x"}},
+		{"2>/dev/null rm x", []string{"rm x"}},
+		{"rm>y x", []string{"rm x"}},
+		{"echo > $(rm x)", []string{"echo", "rm x"}},
+		{"> $(rm x)", []string{"rm x"}},
+		{"a | rm x |& b", []string{"a", "rm x", "b"}},
+		{"rm x & rm y &", []string{"rm x", "rm y"}},
+		{"echo $(( $(rm x) + 1 ))", []string{"echo $(( $(rm x) + 1 ))", "rm x"}},
+		{"((a[$(rm x)]++))", []string{"((a[$(rm x)]++))", "rm x"}},
+		{"let a=$(rm x)", []string{"let a=$(rm x)", "rm x"}},
+		{"a[$(rm x)]=1", []string{"a[$(rm x)]=1", "rm x"}},
+		{"echo ${a[$(rm x)]}", []string{"echo ${a[$(rm x)]}", "rm x"}},
+		{"echo ${a:-$(rm x)}", []string{"echo ${a:-$(rm x)}", "rm x"}},
+		{"echo ${a/$(rm x)/`rm y`}", []string{"echo ${a/$(rm x)/`rm y`}", "rm x", "rm y"}},
+		{"echo ${a:$(rm x):1}", []string{"echo ${a:$(rm x):1}", "rm x"}},
+		{"[[ -f $(rm x) ]]", []string{"[[ -f $(rm x) ]]", "rm x"}},
+		{"[[ a =~ (b|$(rm x)) ]]", []string{"[[ a =~ (b|$(rm x)) ]]", "rm x"}},
+		{"[[ a == @(b|$(rm x)) ]]", []string{"[[ a == @(b|$(rm x)) ]]", "rm x"}},
+		{"cat <<E\n$(rm x)\nE", []string{"cat", "cat <<E", "$(rm x)", "rm x"}},
+		{"cat <<'E'\n$(rm x)\nE\nrm x", []string{"cat", "cat <<'E'", "$(rm x)", "rm x"}},
+		{"echo a;\nrm x # c\n", []string{"echo a", "rm x"}},
+		// Two deep.
+		{"echo $(echo $(rm x))", []string{"echo $(echo $(rm x))", "echo $(rm x)", "rm x"}},
+		{"echo `echo \\`rm x\\``", []string{"echo `echo \\`rm x\\``", "echo `rm x\\`", "rm x", `rm x\`}},
+		{"if (for f in a; do { rm x; }; done); then :; fi", []string{"rm x", ":"}},
+		{`echo "$(X=1 \rm "x")"`, []string{`echo "$(X=1 \rm "x")"`, "rm x", `X=1 \rm "x"`}},
+		{"f() { case a in *) (! time rm x) ;; esac; }", []string{"time rm x", "rm x"}},
+		{"[[ a == @(b|@($(rm x))) ]]", []string{"[[ a == @(b|@($(rm x))) ]]", "rm x"}},
+		// What a shell reads on its standard input is a script.
+		{"sh <<E\nrm x\nE", []string{"sh", "sh <<E", "rm x"}},
+		{"bash -s a <<'E'\nif true; then \\rm x; fi\nE", []string{"bash -s a", "bash -s a <<'E'", "true", "rm x", `\rm x`}},
+		{"sh <<E\necho \\$(rm x)\nE", []string{"sh", "sh <<E", "echo $(rm x)", "rm x"}},
+		{"bash <<< 'echo $(rm x)'", []string{"bash", "bash <<< 'echo $(rm x)'", "echo $(rm x)", "rm x"}},
+		{`zsh <<< "rm $x"`, []string{"zsh", `zsh <<< "rm $x"`, "rm $x"}},
+		{"sh <<A\nsh <<B\n(rm x)\nB\nA", []string{"sh", "sh <<A", "sh <<B", "rm x"}},
+		{"sh <<-E\n\t(rm x)\n\tE", []string{"sh", "sh <<-E", "rm x"}},
+		// Of any other command it is data, whose lines are still named.
+		{"ssh h <<E\nrm x\nE", []string{"ssh h", "ssh h <<E", "rm x"}},
+		{"bash run.sh <<E\nit's (\nrm x\nE", []string{"bash run.sh", "bash run.sh <<E", "it's (", "rm x"}},
+	} {
+		t.Run(tc.line, func(t *testing.T) {
+			calls, _, err := claim(t, an, tc.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ordinary(calls); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("claimed\n%q\nwant\n%q", got, tc.want)
+			}
+			if last := calls[len(calls)-1]; last != [2]string{"", sentinel + strings.TrimSpace(tc.line)} {
+				t.Errorf("the last subject is %q", last)
+			}
+			const deny = "deny bash(rm:*)"
+			for name, got := range map[string]agentturn.ToolAction{
+				"bare allow":     would(t, subjects, agentpolicy.Ask(), tc.line, "allow bash", deny),
+				"fallback allow": would(t, subjects, agentpolicy.Allow(), tc.line, deny),
+				"default":        would(t, subjects, agentpolicy.Ask(), tc.line, deny),
+			} {
+				if got != agentturn.Block {
+					t.Errorf("%s: %v, want Block", name, got)
+				}
+			}
+			if got := would(t, subjects, agentpolicy.Allow(), tc.line, "allow bash", "allow write", "ask bash(rm:*)"); got != agentturn.Defer {
+				t.Errorf("an ask rule for rm: %v, want Defer", got)
+			}
+		})
+	}
+}
+
+// A known limit: what a line's command starts in its turn is not claimed,
+// nor a command named by its path or by an expansion. These subjects are
+// what they were before the parser; naming rm here would make lines ask
+// that run today.
+func TestWhatACommandStartsIsNotClaimed(t *testing.T) {
+	an := claimer(t)
+	for line, want := range map[string][]string{
+		"env rm x; true":               {"env rm x", "true"},
+		"time rm x":                    {"time rm x"}, // alone it is in the safe subset, whose claims are fixed
+		"timeout 5 rm x; true":         {"timeout 5 rm x", "true"},
+		"command rm x; true":           {"command rm x", "true"},
+		"/bin/rm x; true":              {"/bin/rm x", "true"},
+		"bash -c 'rm x'; true":         {"bash -c rm x", "bash -c 'rm x'", "true"},
+		"xargs rm; true":               {"xargs rm", "true"},
+		"find . -exec rm {} \\;; true": {"find . -exec rm {} ;", "find . -exec rm {} \\;", "true"},
+		"eval 'rm x'; true":            {"eval rm x", "eval 'rm x'", "true"},
+		"trap 'rm x' EXIT; true":       {"trap rm x EXIT", "trap 'rm x' EXIT", "true"},
+		"$X x; true":                   {"$X x", "true"},
+		"{rm,x}; true":                 {"{rm,x}", "true"},
+		`$'\e' x; true`:                {`$'\e' x`, "true"},
+		"echo 'a; rm x'; true":         {"echo a; rm x", "echo 'a; rm x'", "true"},
+	} {
+		calls, _, err := claim(t, an, line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ordinary(calls); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q claims %q, want %q", line, got, want)
+		}
+		if got := would(t, BashSubjects(an.Files, 0), agentpolicy.Allow(), line, "deny bash(rm:*)"); got != agentturn.Allow {
+			t.Errorf("%q = %v under a deny for rm; it is no longer a limit, so say so in the documents", line, got)
+		}
+	}
+}
+
+// A known limit: valid but rare lines the parser does not take are
+// refused, as lines that are not bash are, with words that name the
+// place. Each has a common spelling that is read.
+func TestALineThatCannotBeReadIsRefusedWithThePlace(t *testing.T) {
+	an := claimer(t)
+	const paren = "put a space after the first parenthesis"
+	for _, tc := range []struct {
+		line, spelling string
+		says           []string
+	}{
+		{"echo $((echo a) | cat)", "echo $( (echo a) | cat)", []string{"1:14", paren}},
+		{"((echo a); echo b)", "( (echo a); echo b)", []string{"1:8", paren}},
+		{"a[x y]=1", `a["x y"]=1`, []string{"1:5"}},
+		{"a[x.y]=1", `a["x.y"]=1`, []string{"1:4"}},
+		{"echo ${m[b c]}", `echo ${m["b c"]}`, []string{"1:12"}},
+		{"function h ( echo z )", "h() ( echo z )", []string{"1:1"}},
+		{"! ! true", "! true", []string{"1:1"}},
+		{"a[0]=1 cmd", "a[0]=1; cmd", []string{"1:1"}},
+		{"echo ${x~}", "echo ${x^}", []string{"1:9"}},
+		{"cat <<E$x\ny\nE$x", "cat <<'E$x'\ny\nE$x", []string{"1:8"}},
+		// Not bash either.
+		{"echo 'a", "echo 'a'", []string{"1:6", "quote"}},
+		{"echo a\n\necho b)", "echo a\n\necho b", []string{"3:7"}},
+		{"git status &&", "git status && ls", []string{"1:12"}},
+		{"sh <<E\necho 'a\nE", "sh <<E\necho 'a'\nE", []string{"in what sh is given on its standard input", "1:6"}},
+	} {
+		_, _, err := claim(t, an, tc.line)
+		if err == nil {
+			t.Errorf("%q is read", tc.line)
+			continue
+		}
+		for _, s := range append(tc.says, "cannot be read as bash, so it was not run") {
+			if !strings.Contains(err.Error(), s) {
+				t.Errorf("%q: %v\ndoes not say %q", tc.line, err, s)
+			}
+		}
+		if got := would(t, BashSubjects(an.Files, 0), agentpolicy.Allow(), tc.line, "allow bash"); got != agentturn.Block {
+			t.Errorf("%q = %v, want Block", tc.line, got)
+		}
+		if _, _, err := claim(t, an, tc.spelling); err != nil {
+			t.Errorf("%q: %v", tc.spelling, err)
+		}
+	}
+}
+
+// The parser takes the lines bash takes. bash only parses them (-n).
+func TestTheLinesBashTakesAreRead(t *testing.T) {
+	b, err := os.ReadFile("testdata/bash_lines.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bash, _ := exec.LookPath("bash")
+	file := filepath.Join(t.TempDir(), "line")
+	for _, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n----\n") {
+		if err := new(reading).read(line); err != nil {
+			t.Errorf("%q: %v", line, err)
+		}
+		if bash == "" {
+			continue
+		}
+		os.WriteFile(file, []byte(line), 0o600)
+		if out, err := exec.Command(bash, "-n", file).CombinedOutput(); err != nil {
+			t.Logf("this bash does not take %q: %s", line, out)
+		}
+	}
+}
+
+// before is what the claim of a line was when a splitter of our own read
+// what is outside the safe subset (v0.0.31), its stamp under a zero key.
+type before struct {
+	Line   string
+	Parsed bool
+	Calls  [][2]string
+	Stamp  string
+	Err    string
+}
+
+// claimsBefore are the string literals of this package's and dax's policy
+// tests, claimed by v0.0.31.
+func claimsBefore(t *testing.T) (out []before) {
+	t.Helper()
+	f, err := os.Open("testdata/claims_before.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for sc := bufio.NewScanner(f); sc.Scan(); {
+		var b before
+		if err := json.Unmarshal(sc.Bytes(), &b); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// noCommand are the first words the splitter took for a command's that
+// are bash's own: no deny for them is lost, since none of them runs.
+var noCommand = set("!", "{", "}", "(cd", "(rm", "f(){", "if", "then", "fi", "for", "select", "while", "until", "do", "done", "case", "esac", "2>&1",
+	"rm\tx") // `rm<TAB>x`, claimed as `rm x` now
+
+// The claim of a line in the safe subset is byte for byte what it was. Any
+// other line keeps each deny that reached it, is claimed the same way
+// twice (its stamp is checked by a second claim), and gets the verdict it
+// got under every policy with no rule for a command nested in it.
+func TestTheClaimsOfVersion0_0_31Hold(t *testing.T) {
+	an := claimer(t)
+	key := stampKey
+	stampKey = make([]byte, 32)
+	t.Cleanup(func() { stampKey = key })
+	subset, other := 0, 0
+	for _, was := range claimsBefore(t) {
+		calls, stamp, err := claim(t, an, was.Line)
+		if was.Parsed {
+			subset++
+			if err != nil || stamp != was.Stamp || !reflect.DeepEqual(calls, was.Calls) {
+				t.Errorf("%q in the safe subset is claimed as\n%q %s %v\nwas\n%q %s", was.Line, calls, stamp, err, was.Calls, was.Stamp)
+			}
+			continue
+		}
+		if err != nil {
+			continue // refused: it was blocked, or is not bash
+		}
+		if was.Err != "" {
+			t.Errorf("%q was refused (%s) and is read now", was.Line, was.Err)
+			continue
+		}
+		if last := calls[len(calls)-1]; !strings.HasPrefix(last[1], sentinel) {
+			// In the subset but for a newline at its ends.
+			if !reflect.DeepEqual(calls, was.Calls) {
+				t.Errorf("%q is claimed as %q, was %q", was.Line, calls, was.Calls)
+			}
+			continue
+		}
+		other++
+		if again, stamp2, _ := claim(t, an, was.Line); !reflect.DeepEqual(again, calls) || stamp2 != stamp {
+			t.Errorf("%q is claimed as %q and then as %q", was.Line, calls, again)
+		}
+		for i, c := range calls {
+			if slices.Contains(calls[:i], c) {
+				t.Errorf("%q claims %q twice", was.Line, c)
+			}
+		}
+		cmds := ordinary(calls)
+		for _, c := range ordinary(was.Calls) {
+			word, _, _ := strings.Cut(c, " ")
+			if !noCommand[word] && !slices.ContainsFunc(cmds, func(s string) bool { return s == word || strings.HasPrefix(s, word+" ") }) {
+				t.Errorf("a deny of bash(%s:*) reached %q and does not now: %q", word, was.Line, cmds)
+			}
+		}
+		old := func(context.Context, json.RawMessage) ([]agentpolicy.Subject, error) {
+			var out []agentpolicy.Subject
+			for _, c := range was.Calls {
+				field := "path"
+				if c[0] == "" {
+					field = "command"
+				}
+				a, _ := json.Marshal(map[string]string{field: c[1]})
+				out = append(out, agentpolicy.Subject{Args: a, Tool: c[0]})
+			}
+			return out, nil
+		}
+		first, _, _ := strings.Cut(strings.TrimSpace(was.Line), " ")
+		for name, p := range map[string]struct {
+			def   agentpolicy.Default
+			rules []string
+		}{
+			"ask":                     {agentpolicy.Ask(), nil},
+			"bare allow":              {agentpolicy.Ask(), []string{"allow bash"}},
+			"bare allow, writes too":  {agentpolicy.Ask(), []string{"allow bash", "allow write"}},
+			"fallback allow":          {agentpolicy.Allow(), nil},
+			"allow of its first word": {agentpolicy.Ask(), []string{"allow bash(" + first + ":*)", "allow write"}},
+			"allow of the line":       {agentpolicy.Ask(), []string{"allow bash(" + strings.TrimSpace(was.Line) + ")", "allow write"}},
+		} {
+			// A line with a newline or a parenthesis is no rule.
+			if strings.Contains(name, "allow of") && strings.ContainsAny(was.Line, "()\n*,") {
+				continue
+			}
+			got, want := would(t, BashSubjects(an.Files, 0), p.def, was.Line, p.rules...), would(t, old, p.def, was.Line, p.rules...)
+			if got != want {
+				t.Errorf("%s: %q = %v, was %v", name, was.Line, got, want)
+			}
+			if strings.Contains(name, "allow of") && got != agentturn.Defer {
+				t.Errorf("%s: %q = %v, want Defer", name, was.Line, got)
+			}
+		}
+	}
+	if subset < 500 || other < 150 {
+		t.Errorf("only %d lines of the safe subset and %d others were compared", subset, other)
+	}
+}
+
+// A name in quotes is the file it names, after a cd in quotes too.
+func TestAQuotedRedirectIsTheFileItNames(t *testing.T) {
+	an := claimer(t)
+	for line, want := range map[string]string{
+		`echo x > no"te"s`:                ".env",
+		`echo x > .en\v`:                  ".env",
+		`cd "sub" && echo x > '../notes'`: ".env",
+		"echo $(cd sub; echo x > a.go)":   "sub/a.go",
+		"sh <<E\necho x > notes\nE":       ".env",
+		"{ echo a; } >| notes":            ".env",
+		"true <> notes":                   ".env",
+	} {
+		calls, stamp, err := claim(t, an, line)
+		if err != nil || stamp == "" || !slices.Contains(calls, [2]string{"write", want}) {
+			t.Errorf("%q claims %q (stamp %q, %v), want a write of %s", line, calls, stamp, err, want)
+		}
+	}
+}
+
+// A write in quotes, or in what a shell reads, is a write too, and one
+// that only looks like it is none.
+func TestANestedRedirectIsAWrite(t *testing.T) {
+	an := claimer(t)
+	for line, want := range map[string]agentturn.ToolAction{
+		`echo "$(echo x > a.go)"`:      agentturn.Defer,
+		"sh <<E\necho x > a.go\nE":     agentturn.Defer,
+		"cat <<E\necho x > a.go\nE":    agentturn.Allow,
+		"[[ a > b ]] && ((a > b)); ls": agentturn.Allow,
+		"a=$(ls 2>&1 >/dev/null)":      agentturn.Allow,
+	} {
+		if got := would(t, BashSubjects(an.Files, 0), agentpolicy.Ask(), line, "allow bash"); got != want {
+			t.Errorf("%q under a bare allow of bash = %v, want %v", line, got, want)
+		}
+	}
+}
+
+// Whatever a line holds, its claim is made or refused, soon.
+func TestAHostileLineIsReadOrRefusedSoon(t *testing.T) {
+	an := claimer(t)
+	for name, line := range map[string]string{
+		"parentheses":           strings.Repeat("(", 200_000),
+		"substitutions":         strings.Repeat("$(", 60_000),
+		"closed substitutions":  strings.Repeat("echo $(", 5_000) + "rm x" + strings.Repeat(")", 5_000),
+		"backquotes":            strings.Repeat("`", 100_000),
+		"quotes":                strings.Repeat(`"$(`, 40_000),
+		"expansions":            "echo " + strings.Repeat("${a:-", 9_000) + strings.Repeat("}", 9_000),
+		"many commands":         strings.Repeat("a;", 100_000),
+		"many different lines":  manyLines(30_000, "echo "),
+		"redirects after cds":   manyLines(8_000, "cd a; echo x >"),
+		"here-documents nested": strings.Repeat("sh <<A\n", 20_000),
+		"extglobs":              "[[ a == " + strings.Repeat("@(", 9_000) + strings.Repeat(")", 9_000) + " ]]",
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			_, _, err := claim(t, an, line)
+			if d := time.Since(start); d > 10*time.Second {
+				t.Errorf("took %s", d)
+			}
+			t.Logf("%s, %.120v", time.Since(start).Round(time.Millisecond), err)
+		})
+	}
+}
+
+func manyLines(n int, prefix string) string {
+	var b strings.Builder
+	for i := range n {
+		b.WriteString(prefix)
+		b.WriteString(strings.Repeat("a", 1+i%7))
+		b.WriteString(string(rune('a'+i%26)) + string(rune('a'+i/26%26)) + string(rune('a'+i/676%26)) + string(rune('a'+i/17576%26)))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// FuzzReading: no line makes the reading fail but by an error, and it is
+// the same twice.
+func FuzzReading(f *testing.F) {
+	for _, s := range []string{
+		"echo $(rm x) `rm y` ${a:-$(b)} $((1+$(c)))", "sh <<A\nrm x\nA", "cat <<-'A' <<B\n\ta\n\tA\nb\nB", "bash <<< \"rm $x\"", "a >& b 2>&1 {x}>c <>d &>>e",
+		"[[ a == @(b|!(c)) && $x =~ (a|b) ]]", "time coproc x { \\a 'b' $'\\x72' $\"c\"; }", "declare -a a=(1 $(b)) b; let x=1", "f() (a) >b; case a in (b) c;; esac", "a=1 >b",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, line string) {
+		var a, b reading
+		errA, errB := a.read(line), b.read(line)
+		if (errA == nil) != (errB == nil) || !reflect.DeepEqual(a, b) {
+			t.Errorf("read twice: %v %v", errA, errB)
+		}
+	})
+}

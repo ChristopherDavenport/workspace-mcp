@@ -5,6 +5,16 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Security: a deny or ask rule for a command now reaches that command wherever it stands in a bash line. With `deny bash(rm:*)` and the rest of bash allowed, `echo $(rm x)`, `(rm x)`, `if true; then rm x; fi`, `f(){ rm x; }; f`, `X=1 rm x`, `"rm" x; true` and the like ran, because the claim named no `rm x`. A line outside the safe subset is now read with a parser of bash's grammar, and every simple command in it is a subject: in loops, functions, subshells, substitutions and here-documents too, its words without their quotes and without the assignments before it. The lines that run without a question under the default policy are as before, and the commands found this way make no line ask that did not, unless a deny or ask rule names one.
+- Not covered: a command that another one starts (`env rm x`, `timeout 5 rm x`, `xargs rm`, `find -exec rm`, `bash -c 'rm x'`, `eval`), one named by its path (`/bin/rm x`) or by an expansion (`$X x`, `{rm,x}`), and what a script does. `time rm x` or `coproc rm x` with nothing else on the line is a command `time` or `coproc`, as before. A rule for a command is no wall: use a box where it must hold.
+- Changed: a bash line that cannot be read is refused in every mode, as an unterminated quote was, with what is wrong and where. That includes some valid but rare lines, such as `$((cmd) | cmd)`: put a space after the first parenthesis, `$( (cmd) | cmd)`.
+- Security: a redirect in a substitution in double quotes (`echo "$(echo x > .env)"`) or in the script a shell reads from a here-document is a write of its file, so the rules for `write` decide it, as they did for the same redirect elsewhere in a line. Such a line can ask where bash is allowed and `write` is not.
+- Changed: a redirect to a quoted or escaped name is a write of the file it names: `echo x > a\ b` writes `a b`. The `>` of `[[ a > b ]]` and `((a > b))` is no write any more.
+- Changed: the go line is 1.26.0, as the parser asks.
+- Dependencies: `mvdan.cc/sh/v3` v3.15.0, its `syntax` package. golang.org/x/sync v0.25.0 and golang.org/x/sys v0.50.0 come with it.
+
 ## v0.0.31 - 2026-12-28
 
 - Added: over a workspace that follows links out of it (`workspace.WithFollowLinks`), a folder of links to clones elsewhere is served as one workspace. `glob` and `grep` from above a followed link search behind it, and the language servers and checks of the projects there are found; all are named by the link. Any other link to a directory is passed over, as before.
