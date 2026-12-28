@@ -107,6 +107,9 @@ type Options struct {
 	// find, when set, searches for the project that holds dir, a clean path relative
 	// to the root, so that check_status with a dir finds the checks of one not listed.
 	find func(ctx context.Context, dir string) projectFound
+	// links, when set, gives the directories outside the root that a check's commands run
+	// in, each with the name of the link that leads there.
+	links func(Check) map[string]string
 }
 
 // Engine is the checks of one session: its state, and the tools over it.
@@ -463,7 +466,11 @@ func (e *Engine) run(ctx context.Context, name string) (agenttool.Result, error)
 		if e.o.Root != nil {
 			root = e.o.Root()
 		}
-		r.tests, r.readNotes, judged = readTests(ck, res, root)
+		var links map[string]string
+		if e.o.links != nil {
+			links = e.o.links(ck)
+		}
+		r.tests, r.readNotes, judged = readTests(ck, res, root, links)
 	} else {
 		e.notInstalled(r, ck, res)
 	}

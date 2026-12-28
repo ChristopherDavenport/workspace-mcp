@@ -5,6 +5,15 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: over a workspace that follows links out of it (`workspace.WithFollowLinks`), a folder of links to clones elsewhere is served as one workspace. `glob` and `grep` from above a followed link search behind it, and the language servers and checks of the projects there are found; all are named by the link. Any other link to a directory is passed over, as before.
+- Fixed: a repository behind a followed link has a tree name, and `check_status` with a `dir` and the language tools find its project. They said that it was in no repository. One whose top is above what the link leads to still has none.
+- Added: a check whose directory is behind a followed link runs with `PWD` set to its path by the link, so `go` finds a `go.work` beside the link. A derived check whose program lies where such a link leads is not offered.
+- Added: `(*tools.Files).LinkAbove`.
+- Fixed: the answers of a language server whose directory holds several repositories, as with a `go.work` beside them, are no longer all marked as perhaps behind.
+- Dependencies: agentecosystem and its `workspacemd` module v0.0.11, agentworkspace and its modules v0.0.33.
+
 ## v0.0.30 - 2026-12-28
 
 - Changed: the task of a command left running has no message until the command prints: it was `running: <command>`. What it runs is in agenttool's `TaskAbout`, which crosses MCP in `_meta`; a client that shows only the status message no longer sees the command there.

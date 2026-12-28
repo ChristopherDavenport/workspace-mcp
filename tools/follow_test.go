@@ -212,3 +212,33 @@ func TestABashRedirectThroughALink(t *testing.T) {
 		})
 	}
 }
+
+// A search from above a followed link enters it, once, and names what is there
+// by the link; not a link that is not followed, nor one of a name it skips.
+func TestASearchEntersAFollowedLink(t *testing.T) {
+	f, dir, shared, _ := followWorkspace(t)
+	if err := os.Symlink(dir, filepath.Join(shared, "lib", "loop")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(dir, "vendor")); err != nil {
+		t.Fatal(err)
+	}
+	const want = "rel/a.txt\nshared/lib/a.txt"
+	for _, tc := range []struct {
+		tool       agenttool.Tool
+		args, want string
+	}{
+		{Glob(f), `{"pattern":"**/*.txt"}`, want},
+		{Glob(f), `{"pattern":"shared/lib/*"}`, "shared/lib/a.txt"},
+		{Grep(f), `{"pattern":"shared a|hunter2","output_mode":"files"}`, want},
+		{Grep(f), `{"pattern":"SECRET","output_mode":"files"}`, ".env\nshared/back"},
+	} {
+		if out, err := call(t.Context(), tc.tool, tc.args); err != nil || out != tc.want {
+			t.Errorf("%s %s = %q, %v; want %q", tc.tool.Name(), tc.args, out, err, tc.want)
+		}
+	}
+	unfollowed := newWS(t, dir)
+	if out, err := call(t.Context(), Glob(unfollowed), `{"pattern":"**/*.txt"}`); err != nil || out != "(no files match)" {
+		t.Errorf("not followed: %q, %v", out, err)
+	}
+}

@@ -464,7 +464,9 @@ that every command may write.
 
 A run is named by the git repository that holds the directories its commands run
 in (`dir`, the root when empty), so a served folder that is no repository can hold
-several. Its `trees` give that repository's path and tree name:
+several. One behind a link the workspace follows (`workspace.WithFollowLinks`) is
+named by the link, and a command there runs with `PWD` set to its path by the link,
+so that `go` finds a `go.work` beside the link. Its `trees` give that repository's path and tree name:
 the commit HEAD is on and the content hash of every file `git ls-files` lists (the
 tracked files and the untracked files the ignore rules do not hide), the text of a
 symbolic link (never followed), listed from git with NUL separated names and hashed

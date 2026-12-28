@@ -295,6 +295,11 @@ func (p *InPlace) command(ctx context.Context, deadline time.Time, c workspace.P
 		args[i] = strings.ReplaceAll(a, workspace.PlanOut, out)
 	}
 	var env []string
+	if _, _, ok := p.files.LinkAbove(cmp.Or(c.Dir, ".")); ok {
+		// A tool that looks above its directory (go for a go.work) finds what is
+		// above the link, not above where it leads.
+		env = append(env, "PWD="+filepath.Join(p.files.Dir(), c.Dir))
+	}
 	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
 		env = append(env, k+"="+strings.ReplaceAll(c.Env[k], workspace.PlanOut, out))
 	}
@@ -501,7 +506,7 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 		return abs, err
 	}
 	var refused []string
-	checks, refused = resolvePrograms(checks, look, root)
+	checks, refused = resolvePrograms(checks, look, root, linkedDirs(f, checks)...)
 	var find func(context.Context, string) projectFound
 	if len(o.Find) > 0 {
 		lookUpShipped(o.Find, look)
@@ -536,6 +541,7 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 	}
 	e, err := New(Options{
 		find:      find,
+		links:     func(ck Check) map[string]string { return linksOf(f, ck) },
 		Root:      func() string { return real },
 		Checks:    checks,
 		Late:      len(checks) == 0, // every derived check was left out: the notes say why
@@ -566,10 +572,11 @@ func NewInPlaceEngine(f *tools.Files, checks map[string]Check, o InPlaceOptions)
 // resolvePrograms gives each derived check's commands the absolute path of their program,
 // as look gives it (an absolute PATH entry only, as the workspace's own lookup does:
 // serve is local, so the host's file system is the one the commands run in). A derived
-// check whose program is not found, or is inside root, is left out and named in refused,
+// check whose program is not found, or is inside root or one of linked, the directories
+// outside root that its links lead to, is left out and named in refused,
 // in words for the statement. A program with a slash is kept as it is, and a configured
 // check is not touched: it is the user's own.
-func resolvePrograms(cs map[string]Check, look func(string) (string, error), root string) (map[string]Check, []string) {
+func resolvePrograms(cs map[string]Check, look func(string) (string, error), root string, linked ...string) (map[string]Check, []string) {
 	out := map[string]Check{}
 	var refused []string
 	for _, n := range slices.Sorted(maps.Keys(cs)) {
@@ -590,6 +597,8 @@ func resolvePrograms(cs map[string]Check, look func(string) (string, error), roo
 				switch {
 				case err != nil:
 					fail = fmt.Sprintf("%s was not found on this machine's PATH", strconv.Quote(one(c[i].Argv[0])))
+				case slices.ContainsFunc(linked, func(d string) bool { return inside(abs, d) }):
+					fail = fmt.Sprintf("%s resolves to %s, in a directory the served one links to, which the session can write", strconv.Quote(one(c[i].Argv[0])), strconv.Quote(one(abs)))
 				case inside(abs, root):
 					fail = fmt.Sprintf("%s resolves to %s, inside the served directory, which the session can write", strconv.Quote(one(c[i].Argv[0])), strconv.Quote(one(abs)))
 				default:
@@ -646,6 +655,31 @@ func lookPath(path, name string) (string, error) {
 		}
 	}
 	return "", fs.ErrNotExist
+}
+
+// linksOf is the followed links the check's commands run behind: the directory each leads
+// to, with its links resolved, and the link's name.
+func linksOf(f *tools.Files, ck Check) map[string]string {
+	var out map[string]string
+	for _, c := range slices.Concat(ck.Plan.Build, ck.Plan.Run) {
+		if link, real, ok := f.LinkAbove(cmp.Or(c.Dir, ".")); ok {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[real] = link
+		}
+	}
+	return out
+}
+
+// linkedDirs is where the links that cs run behind lead.
+func linkedDirs(f *tools.Files, cs map[string]Check) []string {
+	var out []string
+	for _, ck := range cs {
+		out = slices.AppendSeq(out, maps.Keys(linksOf(f, ck)))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // inside says whether p is root or lies under it, both with their links resolved.
