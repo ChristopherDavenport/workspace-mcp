@@ -37,6 +37,12 @@ const Key = "io.github.christopherdavenport.workspace/offering"
 // another version.
 const Version = 1
 
+// MakerRecordNS is the namespace of the record beside an error of the maker
+// offering's tools and of a box's place tools: the partial result, whether
+// the mode is unsupported and the reason of a refusal. Server and client name
+// it, so it is here; package maker's RecordNS is the same.
+const MakerRecordNS = "workspace-mcp.maker"
+
 // OldKey is the key of dax's executor capability before the move to
 // workspace-mcp. A server that offers only this is refused by a reader,
 // with ErrOldExecutor.

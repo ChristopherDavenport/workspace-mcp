@@ -71,6 +71,9 @@ func TestARunningTasksOutputIsReadThroughTheBox(t *testing.T) {
 		if err != nil || res.Task == nil {
 			t.Fatalf("background = %q, %v; want a task", res.Output.String(), err)
 		}
+		if about := agenttool.AboutOf(res.Task); about == "" || !strings.HasPrefix(command, strings.TrimSuffix(about, "…")) {
+			t.Errorf("the relayed task is about %q, want its command", about)
+		}
 		return res
 	}
 	// printed reads the task's output from since until it has n bytes.

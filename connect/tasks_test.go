@@ -74,8 +74,8 @@ func TestABackgroundCallBecomesAnMCPTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if task.ID() == "" || st.ID != task.ID() || st.Status != agenttool.TaskWorking || !strings.Contains(st.Message, "sleep 30") {
-		t.Errorf("state = %+v (id %q); want a working task that runs sleep 30", st, task.ID())
+	if task.ID() == "" || st.ID != task.ID() || st.Status != agenttool.TaskWorking || agenttool.AboutOf(task) != "sleep 30" {
+		t.Errorf("state = %+v (id %q), about %q; want a working task that runs sleep 30", st, task.ID(), agenttool.AboutOf(task))
 	}
 }
 
@@ -541,8 +541,8 @@ func TestAWrappedTaskKeepsTheOptionalInterfacesOfItsTask(t *testing.T) {
 			if a != answers || o != out || n != notifies {
 				t.Errorf("answers %v, output %v, notifies %v; want %v, %v, %v", a, o, n, answers, out, notifies)
 			}
-			if got.ID() != "t" {
-				t.Errorf("ID %q", got.ID())
+			if got.ID() != "t" || agenttool.AboutOf(got) != "a job" {
+				t.Errorf("ID %q, about %q", got.ID(), agenttool.AboutOf(got))
 			}
 		})
 	}
@@ -570,7 +570,8 @@ func taskOf(base plainTask, answers, out, notifies bool) agenttool.Task {
 // fakeBase is a plainTask as taskwrap takes it.
 type fakeBase struct{ plainTask }
 
-func (fakeBase) Wrapper() any { return nil }
+func (fakeBase) Wrapper() any  { return nil }
+func (fakeBase) About() string { return "a job" }
 
 // changingTask is a task that says when it changes, as the test makes it.
 type changingTask struct {

@@ -1,6 +1,7 @@
 package offer
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/ChristopherDavenport/agenttool/mcpserver"
@@ -28,7 +29,7 @@ func TestTheServedTasksKeepTheirOutputWhileTheyRun(t *testing.T) {
 	if _, err := srv.session(); err != nil {
 		t.Fatal(err)
 	}
-	if want := (mcpserver.TasksOptions{KeepOutput: true}); len(got) != 1 || got[0] != want {
+	if want := (mcpserver.TasksOptions{KeepOutput: true}); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("the server's tasks options = %+v, want %+v", got, want)
 	}
 }

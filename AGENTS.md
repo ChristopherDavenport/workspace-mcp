@@ -96,7 +96,8 @@ until it is switched to this one.
   maker offering (`maker.go`), which calls the tools by name through the
   executor and does not import `maker`. A client names the harness sets it asks for
   (`ConnectOptions.Sets`, `InProcessAsking`, `MakerSetID`), and `Remote.Serves` answers from
-  the filtered offering. A server's question goes to the call's elicitor, or, with
+  the filtered offering. Only a client that names one takes the failure records of the server's tools
+  (`handshake.MakerRecordNS`), so `box`, which names none to the program in its place, passes none on. A server's question goes to the call's elicitor, or, with
   `ConnectOptions.QuestionsAsResults` (never for a relay such as `box`), is the call's result. Its `set.go` and `executor.go`
   re-export the binding in `internal/bind`. `SSH` is a `Dialer` over ssh
   that provisions the remote: the URL (`sshurl.go`), the command line and
@@ -189,7 +190,7 @@ until it is switched to this one.
   tools, served outside the place: `Set` (a set for the harness: `make`, `return`,
   `abandon`, `discards`, `status`, `sweep`, served only to a session that asked for
   `SetID`) and `FetchSet` (`fetch`, in a set of its own: the one tool offered to a model). It imports `agenttool`,
-  `agentworkspace` and `toolset`, and copies `tools`' key check rather than
+  `agentworkspace`, `handshake` and `toolset`, and copies `tools`' key check rather than
   importing it; its client is `connect.Maker`.
 - `bundle`: the standard tools but `background` as a toolbundle `Bundle`
   named `workspace-mcp`, run one call per process in the current

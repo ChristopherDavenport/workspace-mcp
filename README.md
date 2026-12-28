@@ -537,7 +537,8 @@ run is over the place itself with the person's tests restored from the pin. Each
 A refusal of these tools carries a fixed reason code beside its sentence, so a client does not match text: `in-use` (a
 session holds the place, or it is not resting), `gone`, `cap`, `not-served` (the maker does not support the call) and
 `not-derivable`. It is the `reason` member of the result's failure record: `connect.Reason(err)` reads it from an
-executor's error, over the wire or in process.
+executor's error, over the wire or in process. A client made with `mcpclient` asks for the record: see
+[Connecting with mcpclient](#connecting-with-mcpclient).
 
 A config that still names `place_argument` or `place_idle_seconds` loads, whatever their value, and the box says once on
 standard error that they are gone and do nothing; a later release refuses them as unknown members.
@@ -1057,7 +1058,8 @@ before the maker sees it. `make` carries no services (`MakeRequest.Services`) an
 an error result whose text is the error; a method's value beside an error (a
 partial result, when it is not zero: `return` and `abandon` return one, and so
 do `fetch`, `sweep` and the others) and the mode flag travel with it in the
-result's record, which is how an MCP client reads them. `discards` and `status`
+result's record, which is how an MCP client reads them (one made with
+`mcpclient` must ask for it: see [below](#connecting-with-mcpclient)). `discards` and `status`
 only look; `fetch` and `return` run as tasks where the caller takes them.
 
 The harness calls `make`, `return`, `abandon` and `sweep` itself at fixed
@@ -1091,6 +1093,30 @@ Three things a host must know about the offering:
 - Under a task store, a `fetch` or `return` that fails ends its task
   completed with isError, as a failed inline call does: the result is the
   error's text, and the record beside it carries the partial result.
+
+## Connecting with mcpclient
+
+`connect.Connect` and `connect.Dial` do this for a session that names a set in
+`ConnectOptions.Sets`. A Go host that connects to a box or a maker offering with
+agenttool's `mcpclient` itself passes two options:
+
+```go
+r, err := mcpclient.Connect(ctx, transport,
+	mcpclient.WithRecords(maker.RecordNS), // the failure records
+	mcpclient.WithClientOptions(mcp.ClientOptions{Capabilities: &mcp.ClientCapabilities{
+		Experimental: handshake.WithAsked(nil, handshake.Asked{Sets: []string{box.PlacesSetID}}), // the harness sets
+	}}),
+)
+```
+
+Without `WithRecords` a failed call still gives its error's text, and nothing
+says that more was sent: the partial result, the mode flag and the reason code
+are missing. With it, `agenttool.RecordOf(res.Details)` gives the record, in the
+namespace `maker.RecordNS`, of a failed call and of a task that ended with an
+error, as JSON with the members `partial`, `mode_unsupported` and `reason`, each
+only when there is one. Ask it only of a box or a maker's server: a record is the
+server's word, and a harness acts on it. The program in a box's place cannot send
+one through the box, and the sets `serve` offers send none.
 
 ## Packages
 
