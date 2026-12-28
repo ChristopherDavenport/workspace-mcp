@@ -54,6 +54,12 @@ func newEngineKit(t *testing.T, dir string, own map[string]check.Check, o check.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close() })
+	return newKitOver(t, ws, dir, own, o)
+}
+
+// newKitOver is newEngineKit over ws, whose directory is dir.
+func newKitOver(t *testing.T, ws workspace.Workspace, dir string, own map[string]check.Check, o check.InPlaceOptions) *kit {
+	t.Helper()
 	f := tools.NewFiles(ws)
 	state := filepath.Join(t.TempDir(), "state")
 	o.Dir, o.StateDir = dir, state

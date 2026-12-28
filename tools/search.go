@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/ChristopherDavenport/agenttool"
+	workspace "github.com/ChristopherDavenport/agentworkspace"
 )
 
 const (
@@ -37,9 +38,11 @@ var skipDirs = map[string]bool{
 
 // walk visits every file under base (a name relative to the root, "."
 // for the root itself) in name order, skipping skipDirs below base. A
-// symbolic link to a directory is not followed, and a link whose
-// target is missing or outside the workspace is skipped. If base names
-// a file it is the only visit.
+// symbolic link to a directory is not followed but where the workspace
+// says a walk enters it (workspace.FollowsDir), which it says of no link
+// met behind another, so a walk ends; its files are named by the link.
+// A link whose target is missing or outside the workspace is skipped.
+// If base names a file it is the only visit.
 func (w *Files) walk(ctx context.Context, base string, visit func(rel string) (stop bool, err error)) error {
 	info, err := w.stat(base)
 	if err != nil {
@@ -70,10 +73,14 @@ func (w *Files) walk(ctx context.Context, base string, visit func(rel string) (s
 			typ := e.Type()
 			if typ&fs.ModeSymlink != 0 {
 				fi, err := w.stat(rel)
-				if err != nil || !fi.Mode().IsRegular() {
-					continue // a link to a directory, a FIFO or a device
+				switch {
+				case err == nil && fi.Mode().IsRegular():
+					typ = 0
+				case err == nil && fi.IsDir() && workspace.FollowsDir(w.fsys(), rel):
+					typ = fs.ModeDir
+				default:
+					continue // a link to another directory, a FIFO or a device
 				}
-				typ = 0
 			}
 			switch {
 			case typ.IsDir():

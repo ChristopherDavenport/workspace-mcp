@@ -296,8 +296,9 @@ func printed(res workspace.RunResult, said func(line []byte) bool) bool {
 // readTests reads the run step's kept output files through the check's reader, here,
 // outside the place. A reader that fails is a note, never an error of the check. A check
 // with a list of expected tests is held to it. root is the served location as the commands
-// saw it, or "".
-func readTests(ck Check, res workspace.RunResult, root string) (*Tests, []string, judgement) {
+// saw it, or "", and links are the directories outside it that the check runs in, each with
+// the name of the link that leads there.
+func readTests(ck Check, res workspace.RunResult, root string, links map[string]string) (*Tests, []string, judgement) {
 	var j judgement
 	name := ck.Reader
 	if name == "" || name == "exit" {
@@ -335,6 +336,12 @@ func readTests(ck Check, res workspace.RunResult, root string) (*Tests, []string
 		j.unread = len(ck.Expect) > 0
 		return nil, notes, j
 	}
+	for i := range sum.Failures {
+		sum.Failures[i].Package = byLink(links, sum.Failures[i].Package)
+	}
+	for i := range sum.Ran {
+		sum.Ran[i].Package = byLink(links, sum.Ran[i].Package)
+	}
 	t := &Tests{Passed: sum.Passed, Failed: sum.Failed, Skipped: sum.Skipped, Truncated: sum.Truncated, Unparsed: sum.Unparsed}
 	for i, f := range sum.Failures {
 		if i >= maxFailuresShown {
@@ -358,6 +365,17 @@ func readTests(ck Check, res workspace.RunResult, root string) (*Tests, []string
 		}
 	}
 	return t, notes, j
+}
+
+// byLink is a file a runner named by its absolute path, by the name it has behind one of
+// links; any other name is as it was.
+func byLink(links map[string]string, name string) string {
+	for real, link := range links {
+		if rest, ok := strings.CutPrefix(name, strings.TrimSuffix(real, "/")+"/"); ok {
+			return path.Join(link, rest)
+		}
+	}
+	return name
 }
 
 // withoutRedundant is missing without the entry of a package (for Node, a test file) that is

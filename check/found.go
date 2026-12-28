@@ -76,7 +76,7 @@ func findIn(ctx context.Context, f *tools.Files, enabled []string, look func(str
 		return nothing("the checks are not offered: " + one(err.Error()))
 	}
 	var refused []string
-	out.checks, refused = resolvePrograms(out.checks, look, root)
+	out.checks, refused = resolvePrograms(out.checks, look, root, linkedDirs(f, out.checks)...)
 	out.notes = append(out.notes, refused...)
 	return out
 }

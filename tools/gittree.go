@@ -192,7 +192,8 @@ func treeGit(ctx context.Context, f *Files) func(at string, args ...string) (*wo
 // one below the top that the repository ignores ErrTreeIgnored, a repository that
 // is not read ErrTreeWithheld (wrapped with why), and a tree over the bounds
 // ErrTreeTooBig. A submodule is named by its own repository. A top above the
-// workspace's root is outside it, and nothing there is read further.
+// workspace's root is outside it, and nothing there is read further; one behind a
+// link the workspace follows has the name it has there.
 func GitTreeName(ctx context.Context, f *Files, dir string) (top, name string, err error) {
 	return gitTreeName(ctx, f, dir, true, true)
 }
@@ -222,7 +223,7 @@ func gitTreeName(ctx context.Context, f *Files, dir string, withhold, hash bool)
 	if err != nil {
 		return "", "", err
 	}
-	topRel, err := f.Rel(at)
+	topRel, err := f.topName(rel, at, prefix)
 	if err != nil {
 		return "", "", err
 	}
