@@ -154,20 +154,56 @@ func TestADenyReachesACommandAnywhereInALine(t *testing.T) {
 		{"echo a;\nrm x # c\n", []string{"echo a", "rm x"}},
 		// Two deep.
 		{"echo $(echo $(rm x))", []string{"echo $(echo $(rm x))", "echo $(rm x)", "rm x"}},
-		{"echo `echo \\`rm x\\``", []string{"echo `echo \\`rm x\\``", "echo `rm x\\`", "rm x", `rm x\`}},
+		{"echo `echo \\`rm x\\``", []string{"echo `echo \\`rm x\\``", "echo `rm x`", "rm x"}},
 		{"if (for f in a; do { rm x; }; done); then :; fi", []string{"rm x", ":"}},
 		{`echo "$(X=1 \rm "x")"`, []string{`echo "$(X=1 \rm "x")"`, "rm x", `X=1 \rm "x"`}},
 		{"f() { case a in *) (! time rm x) ;; esac; }", []string{"time rm x", "rm x"}},
 		{"[[ a == @(b|@($(rm x))) ]]", []string{"[[ a == @(b|@($(rm x))) ]]", "rm x"}},
+		// Single quotes that quote nothing where they stand.
+		{`echo "${x:-'$(rm x)'}"`, []string{`echo "${x:-'$(rm x)'}"`, "rm x"}},
+		{"echo \"${x:-'`rm x`'}\"", []string{"echo \"${x:-'`rm x`'}\"", "rm x"}},
+		{`echo "${x+$'$(rm x)'}"`, []string{`echo "${x+$'$(rm x)'}"`, "rm x"}},
+		{`echo "${x:-${y:='$(rm x)'}}"`, []string{`echo "${x:-${y:='$(rm x)'}}"`, "rm x"}},
+		{"cat <<E\n${x:-'$(rm x)'}\nE", []string{"cat", "cat <<E", "${x:-'$(rm x)'}", "rm x"}},
+		{"echo $(( '$(rm x)' ))", []string{"echo $(( '$(rm x)' ))", "rm x"}},
+		{"(( '$(rm x)' ))", []string{"(( '$(rm x)' ))", "rm x"}},
+		{"for ((i='$(rm x)';;)); do :; done", []string{"rm x", ":"}},
+		{"a['$(rm x)']=1", []string{"a['$(rm x)']=1", "rm x"}},
+		{"a=(['$(rm x)']=1)", []string{"a=(['$(rm x)']=1)", "rm x"}},
+		{"echo ${a['$(rm x)']}", []string{"echo ${a['$(rm x)']}", "rm x"}},
+		{"echo ${a:'$(rm x)'}", []string{"echo ${a:'$(rm x)'}", "rm x"}},
+		// -- ends the options of time.
+		{"time -- rm x; true", []string{"time -- rm x", "rm x", "-- rm x", "true"}},
+		{"time -p -- rm x; true", []string{"time -p -- rm x", "rm x", "-- rm x", "true"}},
+		{"time -- ! rm x | a", []string{"time -- ! rm x | a", "rm x", "-- ! rm x", "a"}},
+		// Backquotes, at any depth and in quotes.
+		{"echo `echo \\`echo \\\\\\`rm x\\\\\\`\\``", []string{"echo `echo \\`echo \\\\\\`rm x\\\\\\`\\``", "echo `echo \\`rm x\\``", "echo `rm x`", "rm x"}},
+		{"echo \"`\\\"rm\\\" x`\"", []string{"echo \"`\\\"rm\\\" x`\"", `"rm" x`, `\"rm\" x`, "rm x"}},
+		{"echo `echo \\$(rm x)`", []string{"echo `echo \\$(rm x)`", "echo $(rm x)", "rm x"}},
+		// First words that may expand to nothing.
+		{"$u rm x", []string{"$u rm x", "rm x"}},
+		{"${u} rm x; true", []string{"${u} rm x", "rm x", "true"}},
+		{"$(:) rm x", []string{"$(:) rm x", "rm x", ":"}},
+		{"`:` $u rm x", []string{"`:` $u rm x", "rm x", ":"}},
+		{`"$@" rm x`, []string{`"$@" rm x`, "rm x"}},
+		{`"${a[@]}" "${@:2}" rm x`, []string{`"${a[@]}" "${@:2}" rm x`, "rm x"}},
+		{"X=1 $SUDO \\rm x >/dev/null", []string{"$SUDO rm x", `X=1 $SUDO \rm x`, "rm x"}},
+		// A carriage return before the line's end is a letter.
+		{": \\\r\nrm x\r\n", []string{": \r", ": \\\r", "rm x\r"}},
+		{"cat <<E\nE\r\n: '\nE\nrm x\n: ''", []string{"cat", "cat <<E", "E", ": '", "rm x", ": ", ": ''"}},
+		{"X=1 [[ a && rm x ]]", []string{"[[ a", "X=1 [[ a", "rm x ]]"}},
 		// What a shell reads on its standard input is a script.
 		{"sh <<E\nrm x\nE", []string{"sh", "sh <<E", "rm x"}},
-		{"bash -s a <<'E'\nif true; then \\rm x; fi\nE", []string{"bash -s a", "bash -s a <<'E'", "true", "rm x", `\rm x`}},
+		{"bash -s a <<'E'\nif true; then \\rm x; fi\nE", []string{"bash -s a", "bash -s a <<'E'", `if true; then \rm x; fi`, "true", "rm x", `\rm x`}},
 		{"sh <<E\necho \\$(rm x)\nE", []string{"sh", "sh <<E", "echo $(rm x)", "rm x"}},
 		{"bash <<< 'echo $(rm x)'", []string{"bash", "bash <<< 'echo $(rm x)'", "echo $(rm x)", "rm x"}},
 		{`zsh <<< "rm $x"`, []string{"zsh", `zsh <<< "rm $x"`, "rm $x"}},
-		{"sh <<A\nsh <<B\n(rm x)\nB\nA", []string{"sh", "sh <<A", "sh <<B", "rm x"}},
-		{"sh <<-E\n\t(rm x)\n\tE", []string{"sh", "sh <<-E", "rm x"}},
-		// Of any other command it is data, whose lines are still named.
+		{"sh <<A\nsh <<B\n(rm x)\nB\nA", []string{"sh", "sh <<A", "sh <<B", "(rm x)", "B", "rm x"}},
+		{"sh <<-E\n\t(rm x)\n\tE", []string{"sh", "sh <<-E", "(rm x)", "rm x"}},
+		{"{ bash; } <<E\n(rm x)\nE", []string{"(rm x)", "rm x", "bash"}},
+		{"cat <<E | bash\nif rm x; then :; fi\nE", []string{"cat", "cat <<E", "if rm x; then :; fi", "rm x", ":", "bash"}},
+		{"while read l; do $l; done <<< '\\rm x'", []string{`\rm x`, "rm x", "read l", "$l"}},
+		// It may be data for all that is known, and its lines are named.
 		{"ssh h <<E\nrm x\nE", []string{"ssh h", "ssh h <<E", "rm x"}},
 		{"bash run.sh <<E\nit's (\nrm x\nE", []string{"bash run.sh", "bash run.sh <<E", "it's (", "rm x"}},
 	} {
@@ -216,9 +252,12 @@ func TestWhatACommandStartsIsNotClaimed(t *testing.T) {
 		"find . -exec rm {} \\;; true": {"find . -exec rm {} ;", "find . -exec rm {} \\;", "true"},
 		"eval 'rm x'; true":            {"eval rm x", "eval 'rm x'", "true"},
 		"trap 'rm x' EXIT; true":       {"trap rm x EXIT", "trap 'rm x' EXIT", "true"},
-		"$X x; true":                   {"$X x", "true"},
+		"$X x; true":                   {"$X x", "x", "true"},
 		"{rm,x}; true":                 {"{rm,x}", "true"},
-		`$'\e' x; true`:                {`$'\e' x`, "true"},
+		"time rm x && ls":              {"time rm x", "ls"},
+		"exec rm x; true":              {"exec rm x", "true"},
+		"builtin rm x; true":           {"builtin rm x", "true"},
+		"unset 'a[$(rm x)]'; true":     {"unset a[$(rm x)]", "unset 'a[$(rm x)]'", "true"},
 		"echo 'a; rm x'; true":         {"echo a; rm x", "echo 'a; rm x'", "true"},
 	} {
 		calls, _, err := claim(t, an, line)
@@ -239,7 +278,10 @@ func TestWhatACommandStartsIsNotClaimed(t *testing.T) {
 // place. Each has a common spelling that is read.
 func TestALineThatCannotBeReadIsRefusedWithThePlace(t *testing.T) {
 	an := claimer(t)
-	const paren = "put a space after the first parenthesis"
+	const (
+		paren = "put a space after the first parenthesis"
+		key   = `quote an array's key, as in m["a.b"]`
+	)
 	for _, tc := range []struct {
 		line, spelling string
 		says           []string
@@ -247,8 +289,9 @@ func TestALineThatCannotBeReadIsRefusedWithThePlace(t *testing.T) {
 		{"echo $((echo a) | cat)", "echo $( (echo a) | cat)", []string{"1:14", paren}},
 		{"((echo a); echo b)", "( (echo a); echo b)", []string{"1:8", paren}},
 		{"a[x y]=1", `a["x y"]=1`, []string{"1:5"}},
-		{"a[x.y]=1", `a["x.y"]=1`, []string{"1:4"}},
+		{"a[x.y]=1", `a["x.y"]=1`, []string{"1:4", key}},
 		{"echo ${m[b c]}", `echo ${m["b c"]}`, []string{"1:12"}},
+		{"echo ${m[foo.go]}", `echo ${m["foo.go"]}`, []string{"1:13", key}},
 		{"function h ( echo z )", "h() ( echo z )", []string{"1:1"}},
 		{"! ! true", "! true", []string{"1:1"}},
 		{"a[0]=1 cmd", "a[0]=1; cmd", []string{"1:1"}},
@@ -258,7 +301,6 @@ func TestALineThatCannotBeReadIsRefusedWithThePlace(t *testing.T) {
 		{"echo 'a", "echo 'a'", []string{"1:6", "quote"}},
 		{"echo a\n\necho b)", "echo a\n\necho b", []string{"3:7"}},
 		{"git status &&", "git status && ls", []string{"1:12"}},
-		{"sh <<E\necho 'a\nE", "sh <<E\necho 'a'\nE", []string{"in what sh is given on its standard input", "1:6"}},
 	} {
 		_, _, err := claim(t, an, tc.line)
 		if err == nil {
@@ -275,6 +317,115 @@ func TestALineThatCannotBeReadIsRefusedWithThePlace(t *testing.T) {
 		}
 		if _, _, err := claim(t, an, tc.spelling); err != nil {
 			t.Errorf("%q: %v", tc.spelling, err)
+		}
+	}
+}
+
+// A line the parser reads otherwise than bash is refused, with what to
+// write instead. Each of these but the last few runs rm x in bash.
+func TestALineBashReadsOtherwiseIsRefused(t *testing.T) {
+	an := claimer(t)
+	const (
+		cr    = "holds a carriage return"
+		sub   = "a process substitution stands in"
+		back  = "plainer as $( )"
+		doc   = "close it with a plain word that begins no line in it"
+		quote = "quote nothing where they stand; leave them out"
+		glob  = "put it in a variable first"
+		hash  = "put a space before it, or quote it"
+		dollr = "a line is broken after a $"
+		excl  = "put a space after the !"
+	)
+	for _, tc := range []struct{ line, says, spelling string }{
+		{"true \r#; rm x", cr, "true; rm x"},
+		{"echo a\r#b; rm x", cr, "echo a$'\\r'#b; rm x"},
+		{"a; rm x\r", cr, "a; rm x\r\n"},
+		{"echo ${x:-<(rm x)}", sub, "y=<(rm x)"},
+		{"echo ${x:->(rm x)}", sub, "y=>(rm x)"},
+		{"echo ${x/a/<(rm x)}", sub, "y=<(rm x)"},
+		{"echo ${x#<(rm x)}", sub, "y=<(rm x)"},
+		{"[[ a =~ (<(rm x)) ]]", sub, "[[ a =~ ($y) ]]"},
+		{"echo @(<(rm x))", glob, "echo @($y)"},
+		{"[[ a == @(<(rm x)) ]]", glob, "[[ a == @($y) ]]"},
+		{`[[ a == @(')') ]]; rm x; : 'b' \' ]]`, glob, "y=')'; [[ a == @($y) ]]; rm x"},
+		{`[[ a == @(\() ]]; rm x; [[ a == \) ]]`, glob, "y='('; [[ a == @($y) ]]; rm x"},
+		{"echo `: '`; rm x; : `'`", back, "echo $(: ''); rm x"},
+		{"echo `: $'`; rm x; : `'`", back, "echo $(: ''); rm x"},
+		{"echo `: \"`; rm x; : `\"`", back, "echo $(: ''); rm x"},
+		{"echo `echo 'a`", back, "echo $(echo 'a')"},
+		{`echo "${x:-'}"; rm x; echo "'}"`, quote, `echo "${x:-}"; rm x; echo "}"`}, // in posix mode
+		{`echo "${x:-$'\x24(rm x)'}"`, quote, `echo "${x:-$(rm x)}"`},
+		{"a[0<(rm)]=1", "an index holds <(", "a[0< (rm)]=1"},
+		{"echo $(( '`' ))", quote, "echo $(( 1 ))"},
+		{"a=(b)#; rm x", hash, "a=(b) #; rm x"},
+		{"declare a=(b)#; rm x", hash, "declare a=(b) #; rm x"},
+		{"a=([0]=#; rm x\n)", hash, "a=([0]= #; rm x\n)"},
+		{"echo \"$\\\n(rm x)\"", dollr, "echo \"\\\n$(rm x)\""},
+		{"cat <<E\n$\\\n{x:-$(rm x)}\nE", dollr, "cat <<E\n\\\n${x:-$(rm x)}\nE"},
+		{"!(rm x)", excl, "! (rm x)"},
+		{"if !(rm x); then :; fi", excl, "if ! (rm x); then :; fi"},
+		{"cat <<E\n${x}E\n'\nE\nrm x\n: '\nE", doc, "cat <<F\n${x}E\n'\nF\nrm x"},
+		{"cat <<E\n\\\nE\n(rm x)\n: '\nE\n#'", doc, "cat <<F\n\\\nE\nF\n(rm x)"},
+		{"cat <<E\n${x:-\nE\nrm x\n}\nE", doc, "cat <<F\n${x:-\nE\n}\nF\nrm x"},
+		{"echo $(cat <<E\nE); (rm x); : '\nE\n)\n' ' #'", doc, "echo $(cat <<E\nE\n); (rm x)"},
+		{"cat <<$'\\x45'\n\\x45\n'\nE\nrm x\n: '", doc, "cat <<E\n\\x45\n'\nE\nrm x"},
+		// In a $( ) a line that only begins with the word may end it.
+		{"echo $(cat <<E\nEND (a)\nE\n)", doc, "echo $(cat <<EOF\nEND (a)\nEOF\n)"},
+	} {
+		_, _, err := claim(t, an, tc.line)
+		if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "it was not run") {
+			t.Errorf("%q: %v\ndoes not say %q", tc.line, err, tc.says)
+		}
+		subjects := BashSubjects(an.Files, 0)
+		if a, b := would(t, subjects, agentpolicy.Ask(), tc.line, "allow bash"), would(t, subjects, agentpolicy.Allow(), tc.line); a != agentturn.Block || b != agentturn.Block {
+			t.Errorf("%q = %v and %v, want Block", tc.line, a, b)
+		}
+		if _, _, err := claim(t, an, tc.spelling); err != nil {
+			t.Errorf("%q: %v", tc.spelling, err)
+		}
+	}
+}
+
+// $'...' is read by bash's rules. bash is asked by its parser alone (-n):
+// the word that closes a here-document is the text, so the parenthesis
+// after it is an error when the text is right and a line of it when not.
+func TestTheTextOfAnAnsiString(t *testing.T) {
+	bash, _ := exec.LookPath("bash")
+	file := filepath.Join(t.TempDir(), "line")
+	parses := func(text string) bool {
+		os.WriteFile(file, []byte(text), 0o600)
+		return exec.Command(bash, "-n", file).Run() == nil
+	}
+	an := claimer(t)
+	for s, want := range map[string]string{
+		`\u72m`: "rm", `\u0072m`: "rm", `\U72m`: "rm", `\U00000072m`: "rm", `\x72m`: "rm", `\x{72}m`: "rm", `\x{0000072}m`: "rm", `\162m`: "rm", `\162\155`: "rm",
+		`rm\0`: "rm", `rm\0y`: "rm", `rm\x00y`: "rm", `rm\u0y`: "rm", `rm\c@`: "rm", `rm\c@y`: "rm", `rm\x{0}y`: "rm", `rm\400y`: "rm",
+		`r\155`: "rm", `\x72\x6d`: "rm", `\x072m`: "\a2m", `\0162m`: "\x0e2m", `\u00072m`: "\a2m", `\x{172}m`: "rm",
+		`r\m`: `r\m`, `r\xm`: `r\xm`, `r\um`: `r\um`, `r\Um`: `r\Um`, `r\8m`: `r\8m`, `r\'m`: "r'm", `r\"m`: `r"m`, `r\?m`: "r?m", `r\\m`: `r\m`,
+		`r\em`: "r\x1bm", `r\Em`: "r\x1bm", `r\am`: "r\am", `r\bm`: "r\bm", `r\fm`: "r\fm", `r\vm`: "r\vm", `r\tm`: "r\tm",
+		`r\cam`: "r\x01m", `r\cAm`: "r\x01m", `r\c?m`: "r\x7fm", `r\c\\m`: "r\x1cm", `r\c[m`: "r\x1bm", `r\u00e9m`: "r\u00e9m",
+	} {
+		if got := ansiText(s); got != want {
+			t.Errorf("$'%s' is %q, want %q", s, got, want)
+		}
+		if bash != "" && !strings.ContainsAny(want, "\u00e9\x01\x7f") && (parses("cat <<$'"+s+"'\n"+want+"\n)\n") || !parses("cat <<$'"+s+"'\n"+want+".\n)\n")) {
+			t.Errorf("bash does not read $'%s' as %q", s, want)
+		}
+		if want != "rm" {
+			continue
+		}
+		line := "$'" + s + "' x; echo > $'" + s + "'"
+		calls, _, err := claim(t, an, line)
+		if err != nil || !slices.Contains(ordinary(calls), "rm x") || !slices.Contains(calls, [2]string{"write", "rm"}) {
+			t.Errorf("%q claims %q, %v", line, calls, err)
+		}
+		for name, got := range map[string]agentturn.ToolAction{
+			"bare allow":     would(t, BashSubjects(an.Files, 0), agentpolicy.Ask(), line, "allow bash", "allow write", "deny bash(rm:*)"),
+			"fallback allow": would(t, BashSubjects(an.Files, 0), agentpolicy.Allow(), line, "deny bash(rm:*)"),
+		} {
+			if got != agentturn.Block {
+				t.Errorf("%s: %q = %v, want Block", name, line, got)
+			}
 		}
 	}
 }
@@ -434,7 +585,8 @@ func TestAQuotedRedirectIsTheFileItNames(t *testing.T) {
 		`echo x > .en\v`:                  ".env",
 		`cd "sub" && echo x > '../notes'`: ".env",
 		"echo $(cd sub; echo x > a.go)":   "sub/a.go",
-		"sh <<E\necho x > notes\nE":       ".env",
+		"cat <<E\n$(echo x > notes)\nE":   ".env",
+		"echo x > 'a[b'":                  "a[b",
 		"{ echo a; } >| notes":            ".env",
 		"true <> notes":                   ".env",
 	} {
@@ -445,19 +597,32 @@ func TestAQuotedRedirectIsTheFileItNames(t *testing.T) {
 	}
 }
 
-// A write in quotes, or in what a shell reads, is a write too, and one
-// that only looks like it is none.
+// A write in quotes is a write too, one that only looks like it is none,
+// and what a here-document's lines write is not claimed: they may be data.
 func TestANestedRedirectIsAWrite(t *testing.T) {
 	an := claimer(t)
 	for line, want := range map[string]agentturn.ToolAction{
 		`echo "$(echo x > a.go)"`:      agentturn.Defer,
-		"sh <<E\necho x > a.go\nE":     agentturn.Defer,
+		"cat <<E\n$(echo x >a.go)\nE":  agentturn.Defer,
+		"sh <<E\necho x > a.go\nE":     agentturn.Allow,
 		"cat <<E\necho x > a.go\nE":    agentturn.Allow,
 		"[[ a > b ]] && ((a > b)); ls": agentturn.Allow,
 		"a=$(ls 2>&1 >/dev/null)":      agentturn.Allow,
 	} {
 		if got := would(t, BashSubjects(an.Files, 0), agentpolicy.Ask(), line, "allow bash"); got != want {
 			t.Errorf("%q under a bare allow of bash = %v, want %v", line, got, want)
+		}
+	}
+}
+
+// A name bash expands is its text, and not a file looked up by it.
+func TestAGlobIsNoFile(t *testing.T) {
+	an := claimer(t)
+	for _, line := range []string{"cd sub && echo x > a[b]", "cd sub && echo x > a*", "cd sub && echo x > 'a[b'"} {
+		calls, _, err := claim(t, an, line)
+		if err != nil || !slices.ContainsFunc(calls, func(c [2]string) bool { return c[0] == "write" }) ||
+			slices.ContainsFunc(calls, func(c [2]string) bool { return c[0] == "write" && strings.HasPrefix(c[1], "sub/") }) {
+			t.Errorf("%q claims %q, %v", line, calls, err)
 		}
 	}
 }
@@ -476,6 +641,13 @@ func TestAHostileLineIsReadOrRefusedSoon(t *testing.T) {
 		"many different lines":  manyLines(30_000, "echo "),
 		"redirects after cds":   manyLines(8_000, "cd a; echo x >"),
 		"here-documents nested": strings.Repeat("sh <<A\n", 20_000),
+		"quoted expansions":     `echo "` + strings.Repeat("${a:-", 9_000) + strings.Repeat("}", 9_000) + `"`,
+		"subscripts":            "echo " + strings.Repeat("${a[", 4_000) + "'b'" + strings.Repeat("]}", 4_000),
+		"arithmetic":            "echo " + strings.Repeat("$((1+", 4_000) + strings.Repeat("'a'+", 9_000) + "1" + strings.Repeat("))", 4_000),
+		"escaped backquotes":    strings.Repeat("a`", 1) + strings.Repeat("\\`", 60_000) + "`",
+		"backquotes in quotes":  strings.Repeat("\"`a \\\"b\\\"`\" ", 9_000),
+		"here-documents":        strings.Repeat("a <<E\nb\nE\n", 20_000),
+		"names that vanish":     strings.Repeat("$a ", 40_000) + "b",
 		"extglobs":              "[[ a == " + strings.Repeat("@(", 9_000) + strings.Repeat(")", 9_000) + " ]]",
 	} {
 		t.Run(name, func(t *testing.T) {

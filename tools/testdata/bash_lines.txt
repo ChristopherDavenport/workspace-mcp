@@ -305,7 +305,7 @@ echo a >x>y; echo a>x; echo 2>x; echo a2>x; echo a 2 >x
 ----
 <x cat; cat <<<$x; cat <<<"$x" <<<'y'
 ----
-echo ${x:-`ls`} ${x:-$(ls)} ${x:-<(ls)}
+echo ${x:-`ls`} ${x:-$(ls)} 
 ----
 echo "${x[$(echo 1)]}" ${x[`echo 1`]} ${x["$y"]}
 ----
@@ -381,3 +381,41 @@ declare -A a; a[x/y]=2; a[$x]=3; a["$x"]=4; echo ${a[x/y]} ${a[$x]}
 a=b c=d env; a= b; a=$(ls) b=`ls`; a+=x; A=1; B=$A
 ----
 function f() { local -r y=2 x=$(ls); local -a a; }
+----
+echo "${x//'"'/}" "${x%'"'}" "${x//"'"/}" ${X:-'{"a": 1}'}
+----
+echo "${m['a.b']}" "${a[0]:-x}" $((a['b']))
+----
+cat > f.json <<'EOF'
+{"a": "it's (b)"}
+EOF
+go test ./... 2>&1 | tail -5
+----
+x=$(cat <<'EOF'
+End (a)
+EOF
+)
+----
+a && # c
+b \
+  # d
+
+----
+if ! (a); then b; fi
+----
+msg=$(cat <<EOF
+fix: a thing (b)
+
+It's `c`
+EOF
+)
+----
+printf 'a
+b
+' > f
+----
+a[0]='{"x": "\d"}' m["k"]='}' b=([k]='{"y"}')
+----
+echo ${a[0]//'"'/} ${a[0]:-'{}'} "${a[@]:1:2}" ${x:$((n-1)):1}
+----
+let 'a=1' b=2; ((a['b']++)); [[ $x == *'}'* ]]

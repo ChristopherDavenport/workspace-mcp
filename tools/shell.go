@@ -49,10 +49,13 @@ const sentinel = "$(...) "
 // They name what the line says, not what a program then does: a command
 // another one starts (env rm, xargs rm, bash -c 'rm x', eval), one named
 // by its path (/bin/rm), by an expansion ($X, {rm,x}) or in a script is
-// not a subject of its own.
+// not a subject of its own. A redirect is not read from the directory of a
+// cd that stands after it but runs before it (a loop's, a function's).
 //
 // A command that cannot be read as bash is an error, which blocks the
-// call, and so are arguments with a key that is command or the stamp field
+// call; a few rare lines that are bash are refused so, where the parser
+// does not take them or reads them otherwise than bash (reading.read).
+// So are arguments with a key that is command or the stamp field
 // in another case (exactKeys), which the tool would read and the
 // analysis would not. The analysis runs under the context the policy
 // passes, the decision's, so the git-config check it runs through the
@@ -164,7 +167,7 @@ func redirectCalls(v view, cds []string, targets []target) []agenttool.FactCall 
 		}
 	}
 	for _, t := range targets {
-		if strings.HasPrefix(t.text, "~") || strings.ContainsAny(t.text, "$`*?\\") {
+		if strings.HasPrefix(t.text, "~") || strings.ContainsAny(t.text, "$`*?[\\") {
 			add("write", t.text, t.text)
 			continue
 		}
@@ -303,9 +306,7 @@ type target struct {
 	cds  int
 }
 
-// stdinShells are the shells whose here-document or here-string is a
-// script, and is read as one.
-var stdinShells = set("sh", "bash", "dash", "zsh", "ksh")
+var errTooMuch = errors.New("the command holds too much to be checked, so it was not run; split it into several calls")
 
 // spend counts n bytes against the most a reading may cost: commands
 // nested in each other repeat their text at every level, and a redirect
@@ -313,59 +314,192 @@ var stdinShells = set("sh", "bash", "dash", "zsh", "ksh")
 // for a very long analysis.
 func (r *reading) spend(n int) error {
 	if r.size += n; r.size > 4<<20 {
-		return errors.New("the command holds too much to be checked, so it was not run; split it into several calls")
+		return errTooMuch
 	}
 	return nil
 }
 
-// read adds what src, bash source, holds. One that cannot be read is an
-// error that says where: nothing could be said about what it runs.
+// place is what matters of where a node stands.
+type place struct {
+	subst  bool           // in $( ), where a here-document can end early
+	quoted bool           // in double quotes, or in a here-document that expands
+	bare   bool           // where a single quote quotes nothing
+	text   bool           // directly in what is quoted, where <( is text
+	doc    *syntax.Word   // the here-document of the redirect around it
+	arithm [3]syntax.Node // the index and the slice of what is around it
+}
+
+// read adds what src, bash source, holds. One that cannot be read, or that
+// the parser is known to read otherwise than bash does, is an error that
+// says so: what it runs could not be said.
 func (r *reading) read(src string) error {
 	if err := r.spend(len(src)); err != nil {
 		return err
 	}
-	f, err := syntax.NewParser().Parse(strings.NewReader(src), "")
+	if strings.Contains(strings.ReplaceAll(src, "\r\n", ""), "\r") {
+		return unread("it holds a carriage return, which is no blank to bash; leave it out, or write it as $'\\r'")
+	}
+	if strings.Contains(src, "$\\\n") {
+		return unread("a line is broken after a $; break it elsewhere")
+	}
+	// The parser drops a \r before a newline, which bash takes as a letter.
+	f, err := syntax.NewParser(syntax.KeepComments(true)).Parse(strings.NewReader(strings.ReplaceAll(src, "\r\n", cr+"\n")), "")
 	if err != nil {
 		return unreadable(src, err)
 	}
-	return r.walk(f, src)
+	return r.walk(f, src, place{})
+}
+
+// cr stands for a carriage return in what the parser reads.
+const cr = "\x01"
+
+// unread is the error of a line that is not read, with what to write instead.
+func unread(why string) error {
+	return errors.New("the command cannot be read as bash, so it was not run: " + why)
 }
 
 func unreadable(src string, err error) error {
 	hint := ""
-	if strings.Contains(src, "((") {
+	switch says := err.Error(); {
+	case strings.Contains(says, "floating point") && strings.Contains(src, "["):
+		hint = `; quote an array's key, as in m["a.b"]`
+	case strings.Contains(says, "closing quote") && strings.Contains(src, "`"):
+		hint = "; a quote in backquotes must close in them, and they are plainer as $( )"
+	case strings.Contains(src, "(("):
 		hint = "; where (( opens a subshell and not arithmetic, put a space after the first parenthesis, as in $( (a) | b )"
 	}
 	return fmt.Errorf("the command cannot be read as bash, so it was not run; at line:column %w%s", err, hint)
 }
 
-// walk adds what node, parsed from src, holds.
-func (r *reading) walk(node syntax.Node, src string) (err error) {
+// document adds what text holds where bash expands it as it does the text
+// of a here-document, quotes being letters.
+func (r *reading) document(text string) error {
+	w, err := syntax.NewParser().Document(strings.NewReader(text))
+	if err != nil || w == nil {
+		return err
+	}
+	return r.walk(w, text, place{doc: w})
+}
+
+// walk adds what node, parsed from src and standing at in, holds.
+func (r *reading) walk(node syntax.Node, src string, in place) (err error) {
 	at := func(from, to syntax.Pos) string { return src[from.Offset():to.Offset()] }
+	var around []place
 	syntax.Walk(node, func(n syntax.Node) bool {
+		if n == nil {
+			in, around = around[len(around)-1], around[:len(around)-1]
+			return true
+		}
 		if err != nil {
 			return false
 		}
-		switch n := n.(type) {
-		case *syntax.Stmt:
-			err = r.stmt(n, at)
-		case *syntax.TimeClause, *syntax.CoprocClause, *syntax.LetClause, *syntax.TestClause, *syntax.ArithmCmd:
-			err = r.add(strings.TrimRight(at(n.Pos(), n.End()), "; &"))
-		case *syntax.ExtGlob:
-			// The parser keeps the pattern as text; bash expands it.
-			w, werr := syntax.NewParser().Document(strings.NewReader(n.Pattern.Value))
-			if werr != nil {
-				err = unreadable(n.Pattern.Value, werr)
-			} else if w != nil {
-				err = r.walk(w, n.Pattern.Value)
+		next := in
+		next.text, next.arithm = false, [3]syntax.Node{}
+		if slices.Contains(in.arithm[:], n) {
+			next.bare = true
+			if text := at(n.Pos(), n.End()); strings.Contains(text, "<(") || strings.Contains(text, ">(") {
+				err = unread("an index holds <( or >(, which may start a command; put a space before the parenthesis")
 			}
 		}
-		return err == nil
+		switch n := n.(type) {
+		case *syntax.Stmt:
+			err = r.stmt(n, at, in.subst)
+		case *syntax.TimeClause, *syntax.CoprocClause, *syntax.TestClause:
+			err = r.add(strings.TrimRight(at(n.Pos(), n.End()), "; &"))
+		case *syntax.LetClause, *syntax.ArithmCmd:
+			next.bare = true
+			err = r.add(strings.TrimRight(at(n.Pos(), n.End()), "; &"))
+		case *syntax.ArithmExp, *syntax.CStyleLoop:
+			next.bare = true
+		case *syntax.Assign:
+			next.arithm[0] = n.Index
+		case *syntax.ArrayElem:
+			next.arithm[0] = n.Index
+		case *syntax.ParamExp:
+			// In quotes, ' is a letter in the word of ${x:-word}, and quotes
+			// in the pattern of ${x#pattern}.
+			next.bare = in.bare || in.quoted && n.Exp != nil && strings.ContainsAny(n.Exp.Op.String(), "-=+?")
+			if next.arithm[0] = n.Index; n.Slice != nil {
+				next.arithm[1], next.arithm[2] = n.Slice.Offset, n.Slice.Length
+			}
+		case *syntax.Redirect:
+			next.doc = n.Hdoc
+		case *syntax.Word:
+			if n == in.doc {
+				next.quoted, next.text = true, true
+			}
+		case *syntax.DblQuoted:
+			next.quoted, next.text = true, true
+		case *syntax.CmdSubst:
+			if n.Backquotes {
+				err = r.backquoted(src, int(n.Left.Offset())+1, int(n.Right.Offset()))
+				return false
+			}
+			next = place{subst: true}
+		case *syntax.ProcSubst:
+			next = place{subst: true}
+		case *syntax.SglQuoted:
+			if !in.bare {
+				break
+			}
+			// Where the parser ended it bash may not.
+			if strings.ContainsAny(n.Value, "}\"\\") || r.document(n.Value) != nil {
+				err = unread("the single quotes of " + at(n.Pos(), n.End()) + " quote nothing where they stand; leave them out")
+			}
+		case *syntax.Lit:
+			if !in.text && (strings.Contains(n.Value, "<(") || strings.Contains(n.Value, ">(")) {
+				err = unread("a process substitution stands in an expansion or a pattern; put what it gives in a variable first")
+			}
+		case *syntax.ExtGlob:
+			// The parser keeps the pattern as text, up to a parenthesis it
+			// counted without regard to quotes.
+			if strings.ContainsAny(n.Pattern.Value, "'\"\\<>") || r.document(n.Pattern.Value) != nil {
+				err = unread("the pattern " + at(n.Pos(), n.End()) + " holds quotes or a process substitution; put it in a variable first")
+			}
+			return false
+		case *syntax.Comment:
+			before := src[:n.Hash.Offset()]
+			for strings.HasSuffix(before, "\\\n") {
+				before = before[:len(before)-2]
+			}
+			if before != "" && !strings.ContainsAny(before[len(before)-1:], " \t\n;&|(") {
+				err = unread("a # stands against what is before it; put a space before it, or quote it")
+			}
+		}
+		if err != nil {
+			return false
+		}
+		in, around = next, append(around, in)
+		return true
 	})
 	return err
 }
 
+// backquoted adds what the backquotes around src[from:to] hold. bash takes
+// the text up to the next bare backquote, whatever quotes are in it, takes
+// off its backslashes and reads that; the parser reads on through quotes.
+func (r *reading) backquoted(src string, from, to int) error {
+	end := from
+	for ; end < len(src) && src[end] != '`'; end++ {
+		if src[end] == '\\' {
+			end++
+		}
+	}
+	err := unread("a quote in them is not closed")
+	if end == to {
+		err = r.read(unescape(src[from:to], "$`\\"))
+		if err == nil && strings.Contains(src[from:to], `\"`) { // in double quotes that goes too
+			err = r.read(unescape(src[from:to], "$`\\\""))
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("in backquotes, which are plainer as $( ): %w", err)
+	}
+	return nil
+}
+
 func (r *reading) add(cmd string) error {
+	cmd = strings.ReplaceAll(cmd, cr, "\r")
 	if cmd == "" || r.seen[cmd] {
 		return nil
 	}
@@ -381,7 +515,9 @@ func (r *reading) add(cmd string) error {
 // words, each plain one with its quotes and backslashes taken off, and,
 // when that is another text, the command as written, with its leading
 // assignments and the redirects that write no file.
-func (r *reading) stmt(st *syntax.Stmt, at func(from, to syntax.Pos) string) error {
+// Where the first words may expand to nothing ($SUDO rm x), what follows
+// them is a command too.
+func (r *reading) stmt(st *syntax.Stmt, at func(from, to syntax.Pos) string, subst bool) error {
 	written := map[uint]string{} // by where each part begins
 	keep := func(n syntax.Node, to syntax.Pos) string {
 		text := at(n.Pos(), to)
@@ -389,6 +525,8 @@ func (r *reading) stmt(st *syntax.Stmt, at func(from, to syntax.Pos) string) err
 		return text
 	}
 	var words []string
+	var also error
+	gone := 0 // how many first words may expand to nothing
 	switch c := st.Cmd.(type) {
 	case *syntax.CallExpr:
 		for _, a := range c.Assigns {
@@ -399,7 +537,18 @@ func (r *reading) stmt(st *syntax.Stmt, at func(from, to syntax.Pos) string) err
 			if text, plain := wordText(w.Parts, false, at); plain {
 				word = text
 			}
+			if gone == len(words) && mayVanish(w, at) {
+				gone++
+			}
 			words = append(words, word)
+		}
+		if len(c.Args) > 0 {
+			if g, ok := c.Args[0].Parts[0].(*syntax.ExtGlob); ok && g.Op == syntax.GlobExcept {
+				return unread("!( may be a pattern or a command; put a space after the !")
+			}
+		}
+		if len(words) > 1 && words[0] == "--" { // time -- rm x
+			also = r.read(at(c.Args[1].Pos(), st.End()))
 		}
 	case *syntax.DeclClause: // export, declare, local ...
 		for _, a := range c.Assigns {
@@ -421,7 +570,7 @@ func (r *reading) stmt(st *syntax.Stmt, at func(from, to syntax.Pos) string) err
 			if text == "" || text == "/dev/null" {
 				continue
 			}
-			r.targets = append(r.targets, target{text, len(r.cds)})
+			r.targets = append(r.targets, target{strings.ReplaceAll(text, cr, "\r"), len(r.cds)})
 			if err := r.spend(256 * (1 + len(r.cds))); err != nil {
 				return err
 			}
@@ -429,62 +578,107 @@ func (r *reading) stmt(st *syntax.Stmt, at func(from, to syntax.Pos) string) err
 			keep(rd, rd.Word.End())
 		}
 	}
-	if len(words) == 2 && words[0] == "cd" && !strings.HasPrefix(words[1], "-") && !strings.ContainsAny(words[1], "$`'\"\\~*?[]{}()") {
-		r.cds = append(r.cds, words[1])
+	if cd := words[gone:]; len(cd) == 2 && cd[0] == "cd" && !strings.HasPrefix(cd[1], "-") && !strings.ContainsAny(cd[1], "$`'\"\\~*?[]{}()") {
+		r.cds = append(r.cds, cd[1])
 	}
 	var texts []string
 	for _, pos := range slices.Sorted(maps.Keys(written)) {
 		texts = append(texts, written[pos])
 	}
-	err := errors.Join(r.add(strings.Join(words, " ")), r.add(strings.Join(texts, " ")))
+	err := errors.Join(r.add(strings.Join(words, " ")), r.add(strings.Join(texts, " ")), r.add(strings.Join(words[gone:], " ")), also)
 	for _, rd := range st.Redirs {
 		if err == nil {
-			err = r.stdin(rd, words, at)
+			err = r.stdin(rd, subst, at)
 		}
 	}
 	return err
 }
 
-// stdin adds what the here-document or here-string rd gives the command
-// words: the script a shell runs, or data, whose lines a deny or ask rule
-// can name too (ssh host <<EOF runs them).
-func (r *reading) stdin(rd *syntax.Redirect, words []string, at func(from, to syntax.Pos) string) error {
+// mayVanish says whether bash may expand w to no word at all: it is
+// expansions alone, not in quotes but for "$@" and its like.
+func mayVanish(w *syntax.Word, at func(from, to syntax.Pos) string) bool {
+	return !slices.ContainsFunc(w.Parts, func(p syntax.WordPart) bool {
+		switch p := p.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst:
+			return false
+		case *syntax.DblQuoted:
+			return !strings.Contains(at(p.Pos(), p.End()), "@")
+		}
+		return true
+	})
+}
+
+// stdin adds what the here-document or here-string rd holds: its lines, and
+// its commands when it can be read as bash, since a shell may be what reads
+// it (sh <<EOF, ssh host <<EOF). It may as well be data, so what it writes
+// is not claimed and one that cannot be read is no error.
+func (r *reading) stdin(rd *syntax.Redirect, subst bool, at func(from, to syntax.Pos) string) error {
 	var body string
 	switch {
-	case rd.Hdoc != nil:
-		end := rd.Hdoc.End()
-		if rd.ClosePos.IsValid() {
-			end = rd.ClosePos // before the closing word
-		}
-		body = at(rd.Hdoc.Pos(), end)
 	case rd.Op == syntax.WordHdoc:
 		body, _ = wordText(rd.Word.Parts, false, at)
+	case rd.Op != syntax.Hdoc && rd.Op != syntax.DashHdoc:
+		return nil
 	default:
+		if rd.Hdoc != nil {
+			end := rd.Hdoc.End()
+			if rd.ClosePos.IsValid() {
+				end = rd.ClosePos // before the closing word
+			}
+			body = at(rd.Hdoc.Pos(), end)
+		}
+		word, _ := wordText(rd.Word.Parts, false, at)
+		expands := !strings.ContainsAny(at(rd.Word.Pos(), rd.Word.End()), `'"\`)
+		if strings.Contains(at(rd.Word.Pos(), rd.Word.End()), "$'") || !endsAt(body, word, rd, expands, subst, at) {
+			return unread("the here-document may end at another line than it seems to; close it with a plain word that begins no line in it")
+		}
+		if expands {
+			body = unescape(body, "$`\\\n")
+		}
+	}
+	for line := range strings.Lines(body) {
+		if err := r.add(strings.TrimSpace(line)); err != nil {
+			return err
+		}
+	}
+	held := reading{size: r.size}
+	err := held.read(body)
+	if r.size = held.size; err != nil {
+		if errors.Is(err, errTooMuch) {
+			return err
+		}
 		return nil
 	}
-	if len(words) > 0 && stdinShells[words[0]] {
-		script := body
-		if rd.Hdoc != nil && !strings.ContainsAny(at(rd.Word.Pos(), rd.Word.End()), `'"\`) {
-			script = unescape(body, "$`\\\n")
-		}
-		err := r.read(script)
-		if err == nil {
-			return nil
-		}
-		// With an argument that is no flag the shell has its script or
-		// its command (-c) there, and this may be data.
-		if !slices.ContainsFunc(words[1:], func(w string) bool { return !strings.HasPrefix(w, "-") }) {
-			return fmt.Errorf("in what %s is given on its standard input: %w", words[0], err)
-		}
-	}
-	if rd.Hdoc != nil {
-		for line := range strings.Lines(body) {
-			if err := r.add(strings.TrimSpace(line)); err != nil {
-				return err
-			}
+	for _, cmd := range held.cmds {
+		if err := r.add(cmd); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// endsAt says whether bash ends the here-document rd where the parser did:
+// no line of body is its closing word, and what closes it is a line of its
+// own. In a $( ) bash also ends it at a line that only begins with the word
+// when a parenthesis follows.
+func endsAt(body, word string, rd *syntax.Redirect, expands, subst bool, at func(from, to syntax.Pos) string) bool {
+	if expands {
+		body = unescape(body, "\\\n")
+	}
+	for line := range strings.Lines(body) {
+		line = strings.TrimSuffix(line, "\n")
+		if rd.Op == syntax.DashHdoc {
+			line = strings.TrimLeft(line, "\t")
+		}
+		if rest, ok := strings.CutPrefix(line, word); ok && (rest == "" || subst && strings.Contains(rest, ")")) {
+			return false
+		}
+	}
+	if !rd.ClosePos.IsValid() {
+		return true
+	}
+	before := at(rd.Word.End(), rd.ClosePos)
+	return strings.HasSuffix(strings.TrimRight(before, "\t"), "\n")
 }
 
 // writesFile says whether a redirect opens a file to write: not a
@@ -518,7 +712,7 @@ func wordText(parts []syntax.WordPart, quoted bool, at func(from, to syntax.Pos)
 			text = unescape(p.Value, only)
 		case *syntax.SglQuoted:
 			if text = p.Value; p.Dollar {
-				text, ok = ansiText(p.Value)
+				text = ansiText(p.Value)
 			}
 		case *syntax.DblQuoted:
 			text, ok = wordText(p.Parts, true, at)
@@ -546,24 +740,64 @@ func unescape(s, only string) string {
 	return b.String()
 }
 
-// ansiText is the text of a $'...' string. The escapes Go does not share
-// with bash (\e, \c, a short \x or octal) and a NUL are not read, and ok
-// is false.
-func ansiText(s string) (text string, ok bool) {
+// ansiText is the text of a $'...' string by bash's rules: an escape it
+// does not know stays as it is, and a NUL ends the text.
+func ansiText(s string) string {
 	var b []byte
-	for s != "" {
-		c, multibyte, rest, err := strconv.UnquoteChar(s, '\'')
-		if err != nil || c == 0 {
-			return "$'" + s + "'", false
+	for s != "" && (len(b) == 0 || b[len(b)-1] != 0) {
+		c := s[0]
+		s = s[1:]
+		if c != '\\' || s == "" {
+			b = append(b, c)
+			continue
 		}
-		if multibyte {
-			b = utf8.AppendRune(b, c)
-		} else {
-			b = append(b, byte(c))
+		c, s = s[0], s[1:]
+		switch i := strings.IndexByte(`abeEfnrtv\'"?`, c); {
+		case i >= 0:
+			b = append(b, "\a\b\x1b\x1b\f\n\r\t\v\\'\"?"[i])
+		case '0' <= c && c <= '7':
+			n, rest := number(string(c)+s, 8, 3)
+			b, s = append(b, byte(n)), rest
+		case c == 'c' && s != "":
+			switch c, s = s[0], s[1:]; c {
+			case '?':
+				c = 0x7f
+			case '\\': // written \c\\
+				s = strings.TrimPrefix(s, `\`)
+				fallthrough
+			default:
+				c &= 0x1f
+			}
+			b = append(b, c)
+		case c == 'x' && strings.HasPrefix(s, "{"):
+			n, rest := number(s[1:], 16, len(s))
+			b, s = append(b, byte(n)), strings.TrimPrefix(rest, "}")
+		default:
+			n, rest := number(s, 16, map[byte]int{'x': 2, 'u': 4, 'U': 8}[c])
+			switch {
+			case rest == s:
+				b = append(b, '\\', c)
+			case c == 'x':
+				b = append(b, byte(n))
+			default:
+				b = utf8.AppendRune(b, rune(n))
+			}
+			s = rest
 		}
-		s = rest
 	}
-	return string(b), true
+	return strings.TrimSuffix(string(b), "\x00")
+}
+
+// number is the number s begins with, of at most most digits, and the rest.
+func number(s string, base, most int) (n uint32, rest string) {
+	for ; s != "" && most > 0; most-- {
+		d, err := strconv.ParseUint(s[:1], base, 8)
+		if err != nil {
+			break
+		}
+		n, s = n*uint32(base)+uint32(d), s[1:]
+	}
+	return n, s
 }
 
 // LinksUnknown is the subject a call is decided as when the workspace
