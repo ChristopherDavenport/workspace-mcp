@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.30 - 2026-12-28
 
 - Changed: the task of a command left running has no message until the command prints: it was `running: <command>`. What it runs is in agenttool's `TaskAbout`, which crosses MCP in `_meta`; a client that shows only the status message no longer sees the command there.
 - Changed: `taskguide.ListDesc` says what a list of tasks is to hold: the id, how long, what it is about and where it is, with the reader's ended ones as a number. `OutputDesc` says that the first line gives the ids by which other tools know the task.
