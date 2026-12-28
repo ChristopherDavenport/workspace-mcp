@@ -14,6 +14,7 @@ versions may break the API.
 - Changed (breaking): a Go host that connects to a box or a maker offering with `mcpclient` itself passes `mcpclient.WithRecords(maker.RecordNS)`, or has no failure records, with no error that says so. See the README, Connecting with mcpclient.
 - Fixed: the program in a box's place can no longer pass a failure record through the box, and so give a reason, a partial result or a mode error that reads as the box's own.
 - Added: `handshake.MakerRecordNS`, the namespace of those records; `maker.RecordNS` is the same.
+- Dependencies: agenttool, `mcpclient` and `mcpserver` v0.0.51, up from v0.0.46.
 
 ## v0.0.29 - 2026-12-26
 
