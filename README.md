@@ -63,6 +63,27 @@ Not covered:
 This holds the plain ways to read a file. A box, not a rule, is what keeps a
 command from one.
 
+## What a rule for read sees in a grep
+
+`grep` prints the lines of what it searches, so its claim names a read of
+`path` and of each of `paths`, and of where a link among them leads: a deny or
+ask rule for `read` reaches it. The read is marked implied, to be held to deny
+and ask rules alone, so no allow of `read` is needed. (agentpolicy v0.0.25,
+reading a claim itself, also puts such a call to the policy's default.) An
+`include` that is one name, no `*?[{\`, is a read of that name under each path,
+or from the root if it holds a `/`.
+
+Not covered:
+
+- a search from above a file, with no path or a directory over it, which prints
+  the file with the rest, a link to it too;
+- an `include` that is a glob or a brace list, and what one name with no `/`
+  matches deeper than directly under a path;
+- the other tools that show a file's lines: `edit` and the language tools.
+
+`exclude` is not taken off, so a rule may ask or refuse over a file the search
+would skip. `glob` and `ls` give names, not contents, and claim no read.
+
 ## Command
 
 `cmd/workspace-mcp` serves a directory's standard tools over MCP on standard
