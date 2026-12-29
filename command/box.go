@@ -11,7 +11,7 @@ package command
 // goes through an egress proxy, which is this binary's hidden subcommand
 // `box egress ARGS...`: a sidecar runs it, and it serves
 // container.ProxyMain. The place's fetch goes through the same proxy, and its
-// ecosystems are the shipped ones, of which those of --dir and the projects
+// ecosystems are the shipped ones (with the hosts of fetch_allow), of which those of --dir and the projects
 // below it are named. The egress subcommand is internal: a person does not run
 // it, and its flags are ProxyMain's.
 
@@ -32,7 +32,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ChristopherDavenport/agentecosystem"
 	"github.com/ChristopherDavenport/agentecosystem/checks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
@@ -159,6 +158,10 @@ type boxConfig struct {
 		Internet string   `json:"internet,omitempty"`
 		Allow    []string `json:"allow,omitempty"`
 	} `json:"network,omitempty"`
+	// FetchAllow are hosts, by ecosystem, that a fetch may reach beside those the
+	// ecosystem ships with (place.Ecosystems). A config that gives any is held to
+	// openOwn's checks and may not be inside --dir, so that no project widens it.
+	FetchAllow map[string][]string `json:"fetch_allow,omitempty"`
 	// Servers are the MCP servers the box offers apart from the place, each a
 	// unit (package unit) in containers of its own. A config that declares any
 	// is held to openOwn's checks and may not be inside --dir.
@@ -222,10 +225,9 @@ type boxFlags struct {
 }
 
 // loadBoxConfig reads the config at path: one JSON object, with no unknown
-// field and no data after it, and with the image named. A config that declares
-// servers says which programs get secrets, so what is used is read from a
-// file openOwn takes: not a link, owned by this user and not writable by
-// others.
+// field and no data after it, and with the image named. A config that says what only
+// the person may (boxConfig.own) is read from a file openOwn takes: not a link, owned
+// by this user and not writable by others.
 func loadBoxConfig(path string) (boxConfig, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -233,15 +235,27 @@ func loadBoxConfig(path string) (boxConfig, error) {
 	}
 	defer f.Close()
 	cfg, err := decodeBoxConfig(f)
-	if err != nil || len(cfg.Servers) == 0 {
+	if err != nil || cfg.own() == "" {
 		return cfg, err
 	}
 	own, err := openOwn(path)
 	if err != nil {
-		return boxConfig{}, fmt.Errorf("it declares servers, so it must be a file of your own: %w", err)
+		return boxConfig{}, fmt.Errorf("it %s, so it must be a file of your own: %w", cfg.own(), err)
 	}
 	defer own.Close()
 	return decodeBoxConfig(own)
+}
+
+// own says what in the config only a file of the person's own may say: servers, which
+// get secrets, and fetch_allow, which opens a host to what a fetch runs. "" is nothing.
+func (c boxConfig) own() string {
+	switch {
+	case len(c.Servers) > 0:
+		return "declares servers"
+	case len(c.FetchAllow) > 0:
+		return "sets fetch_allow"
+	}
+	return ""
 }
 
 // decodeBoxConfig is loadBoxConfig's reading of r.
@@ -263,6 +277,9 @@ func decodeBoxConfig(r io.Reader) (boxConfig, error) {
 	}
 	if err := checkNetwork(cfg.Network.Internet, cfg.Network.Allow); err != nil {
 		return boxConfig{}, err
+	}
+	if _, err := place.Ecosystems(cfg.FetchAllow); err != nil {
+		return boxConfig{}, fmt.Errorf("fetch_allow: %w", err)
 	}
 	if err := checkServers(cfg.Servers); err != nil {
 		return boxConfig{}, err
@@ -357,7 +374,7 @@ func (o Options) boxPlan(ctx context.Context, cfg boxConfig, dir, self string) (
 	if err != nil {
 		return checkout.DockerOptions{}, nil, nil, err
 	}
-	all, err := agentecosystem.Defaults()
+	all, err := place.Ecosystems(cfg.FetchAllow)
 	if err != nil {
 		return checkout.DockerOptions{}, nil, nil, fmt.Errorf("ecosystems: %w", err)
 	}

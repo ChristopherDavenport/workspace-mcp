@@ -9,6 +9,9 @@ versions may break the API.
 
 - Fixed: checking `git stash list` changed a table that the check of every bash command reads. Two checks at once, from two agents or two calls side by side, could end the whole process (`concurrent map read and map write`), or leave `git log main` asking each time until a restart.
 - Fixed: of two servers on one directory, one could give a check's run a number the other had used and removed, so the other's `check_output` could show the wrong run's output instead of saying it had expired. Nor does a run that is still going in one push out the run the other has just finished.
+- Added: the box config's `fetch_allow`, hosts by ecosystem that a `fetch` may reach beside those the ecosystem ships with, such as `{"go": ["storage.example.com"]}`. It is empty by default, so nothing widens by itself. A host is one plain name; a wildcard, scheme, port, path, IP address, a name ending in `localhost`, `localdomain`, `local`, `internal` or `svc`, or an ecosystem that is not a shipped one is an error at start. An entry opens ports 80 and 443 of the host. A config that sets it must be a file of your own outside `--dir`, as one with `servers` must. For a program of its own: `place.Ecosystems` and `place.CheckFetchHost`.
+- Added: a failed `fetch` names the hosts at which the fetch proxy may have refused it, at most five, and `fetch_allow`, where go said only `Forbidden`. They are read from what go, npm, pnpm, cargo and uv print, which a project can shape: allow only a host you know. A program that serves a box itself gives its maker's ecosystems in `box.Options.Ecosystems`.
+- Security: a file that must be your own (a config with `servers` or `fetch_allow`, `--servers`, the services file, the token file) is refused when it has a second hard link, by which it could be changed from inside the directory.
 
 ## v0.0.35 - 2026-12-29
 

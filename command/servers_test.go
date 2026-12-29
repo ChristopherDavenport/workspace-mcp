@@ -382,3 +382,22 @@ func TestADeclarationAnotherUserOwnsIsRefused(t *testing.T) {
 		t.Errorf("another user's file: %v", err)
 	}
 }
+
+// TestAFileWithASecondHardLinkIsRefused: its other name may lie where the tools write.
+func TestAFileWithASecondHardLinkIsRefused(t *testing.T) {
+	for name, body := range map[string]string{
+		"servers":     `{"image": "i", "servers": [{"name": "a", "image": "x", "command": ["c"]}]}`,
+		"fetch_allow": `{"image": "i", "fetch_allow": {"go": ["a.example.com"]}}`,
+	} {
+		path := writeFile(t, t.TempDir(), "box.json", body)
+		if _, err := loadBoxConfig(path); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := os.Link(path, filepath.Join(t.TempDir(), "other")); err != nil {
+			t.Skipf("no hard links here: %v", err)
+		}
+		if _, err := loadBoxConfig(path); err == nil || !strings.Contains(err.Error(), "it has 2 hard links") {
+			t.Errorf("%s: error %v, want a refusal that names the hard links", name, err)
+		}
+	}
+}

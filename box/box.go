@@ -12,6 +12,7 @@ import (
 	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/check"
@@ -48,6 +49,10 @@ type Options struct {
 	// image, the limits, the network. A make chooses only the mode and
 	// persistence, which Allow permits.
 	Request workspace.MakeRequest
+	// Ecosystems are the maker's (place.Ecosystems), by which a fetch refused at a host
+	// they do not list names the host and the person's setting for it, fetch_allow. nil
+	// leaves a failed fetch as the maker told it.
+	Ecosystems []ecosystem.Ecosystem
 	// Allow is what a session's make may choose.
 	Allow Allow
 	// Offer is the argv that runs the place's offering in the made place.

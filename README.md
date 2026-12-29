@@ -184,6 +184,7 @@ The config is one JSON object, and an unknown field is refused:
 | `allow.persistent` | a session's `make` may choose a persistent place |
 | `network.internet` | `off` (the default: no route out), `allow` (the hosts in `network.allow`) or `on` (any public host, on ports 80 and 443 only: the proxy's `*` names no port); `allow` and `on` go through an egress proxy |
 | `network.allow` | the hosts an `allow` network reaches, as the proxy's allow list takes them: a host, `*.domain`, or `*`, each with an optional `:port`; required with `allow`, refused with any other `internet` |
+| `fetch_allow` | hosts a `fetch` may reach beside those its ecosystem ships with, by ecosystem: `{"go": ["storage.example.com"]}`; none by default (see below) |
 | `servers` | the box's units, the MCP servers a client may start beside the place (see [Units](#units)) |
 | `checks` | the named checks the model may run over a snapshot of its place (see [Checks](#checks)) |
 | `language_servers` | the ecosystems whose language servers a session may start in its place, or `["all"]` (see [Language servers in a box](#language-servers-in-a-box)); none offers no language tools |
@@ -207,8 +208,25 @@ names are in each `make`'s request, in the place statement and, with their
 files, on a line of the server's log at start, for you to see. A persistent
 place found again keeps the ecosystems of its first make; return or abandon it
 for new ones. `fetch` brings in the dependencies of those ecosystems through the
-fetch proxy, which is always set, whatever `network.internet` says. The config
-names no ecosystem.
+fetch proxy, which is always set, whatever `network.internet` says.
+
+A fetch reaches only its ecosystem's registry (`proxy.golang.org` and
+`sum.golang.org` for go). One that fails at another host names at most five hosts at
+which it may have been refused, and the setting that allows one, `fetch_allow`: a map
+of ecosystem to hosts, empty by default. The hosts are read from what the tool
+printed, which a project's files can shape, so a host is named there because the
+project asked for it and not because it is safe. An entry opens the whole host, on
+ports 80 and 443. It is one plain name in lower case: no wildcard, scheme, port,
+path or IP address, and no name ending in `localhost`, `localdomain`, `local`,
+`internal` or `svc`. A name with other letters than a to z is taken, and shown, in its
+`xn--` form alone, so one that only looks like a name you know shows as `xn--`. The
+names are checked at start; that a name leads to a public address is checked by the
+proxy at each connection. An ecosystem that is not a shipped one is an error at
+start. Allow only a host you trust with what the project holds: a fetch runs the
+ecosystem's tools over the project's manifests, which could name an address there.
+For that reason a config with `fetch_allow` must be a file of yours, not a link,
+with no second hard link, not writable by others and outside `--dir`, and no file of a project can set it. It holds
+for places made after it: a persistent place keeps the hosts of its first make.
 
 A session serves these tool sets, one **set for the harness** only when it asks for it
 by ID (see below), one more when checks are configured, and the

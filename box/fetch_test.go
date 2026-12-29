@@ -1,6 +1,8 @@
 package box
 
 import (
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	placetext "github.com/ChristopherDavenport/workspace-mcp/place"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -114,5 +117,107 @@ func TestTheListingHasThePlaceThenFetchThenTheRelayedSets(t *testing.T) {
 	}
 	if got := r.Sets(); !slices.Equal(got, want) {
 		t.Errorf("the sets are %v; want %v", got, want)
+	}
+}
+
+// TestAFailedFetchNamesWhereItMayHaveBeenRefused: the outputs are what each tool printed
+// when run against a proxy that answers 403, with the host changed.
+func TestAFailedFetchNamesWhereItMayHaveBeenRefused(t *testing.T) {
+	all, err := placetext.Ecosystems(map[string][]string{"go": {"allowed.example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{o: Options{Ecosystems: all}}
+	const (
+		goLine = `go: github.com/a/b@v1.4.3: Get "https://%s/x/a-b-v1.4.3.zip?Expires=1&Signature=w": Forbidden` + "\n"
+		npm    = "npm error code E403\nnpm error 403 403 Forbidden - GET https://%s/a/-/a-1.0.0.tgz\nnpm error 403 In most cases, you or one of your dependencies are requesting\n"
+		pnpm   = " ERR_PNPM_FETCH_403  GET https://%s/a/-/a-1.0.0.tgz: Forbidden - 403\n\nThis error happened while installing a direct dependency of /x\n"
+		cargo  = "error: failed to get `a`\n\nCaused by:\n  failed to download from `https://%s/config.json`\n\nCaused by:\n  [56] Failure when receiving data from the peer (CONNECT tunnel failed, response 403)\n"
+		git    = "Caused by:\n  unable to update https://%s/a.git\n\nCaused by:\n  if a proxy or similar is necessary `net.git-fetch-with-cli` may help here\n  https://doc.rust-lang.org/cargo/reference/config.html\n\nCaused by:\n  [56] Failure when receiving data from the peer (CONNECT tunnel failed, response 403); class=Net (12)\n"
+		uv     = "  × Failed to download `a`\n  ├─▶ Failed to fetch: `https://%s/a-1.0-py3-none-any.whl`\n  ├─▶ client error (Connect)\n  ╰─▶ tunnel error: unsuccessful\n"
+	)
+	at := func(form string, hosts ...string) (out string) {
+		for _, h := range hosts {
+			out += fmt.Sprintf(form, h)
+		}
+		return out
+	}
+	many := make([]string, 5000)
+	for i := range many {
+		many[i] = fmt.Sprintf("h%d.example.com", i)
+	}
+	for _, tc := range []struct {
+		name, eco, out string
+		want           string // where it may have been refused; "" is the failure as it was
+	}{
+		{"go", "go", at(goLine, "storage.example.com", "storage.example.com"), "storage.example.com"},
+		{"npm", "npm", at(npm, "tar.example.org"), "tar.example.org"},
+		{"pnpm", "pnpm", at(pnpm, "codeload.github.com"), "codeload.github.com"},
+		{"cargo", "cargo", at(cargo, "crates.example.org"), "crates.example.org"},
+		{"cargo, git", "cargo", at(git, "git.example.org"), "git.example.org"},
+		{"uv", "uv", at(uv, "files.example.org"), "files.example.org"},
+		{"the ports an entry opens", "go", at(goLine, "a.example.com:443"), "a.example.com"},
+		{"two hosts", "go", at(goLine, "b.example.com", "a.example.com"), "b.example.com, a.example.com"},
+		{"five and more", "go", at(goLine, append(many, many...)...), "h0.example.com, h1.example.com, h2.example.com, h3.example.com, h4.example.com and 4995 more"},
+		{"a name that looks like another", "go", at(goLine, "xn--gthub-n4a.com"), "xn--gthub-n4a.com"},
+
+		{"words of a build script", "cargo", "tunnel docs at https://evil.example.com\n403 forbidden https://evil.example.com/x\n", ""},
+		{"a URL and no refusal", "uv", "Failed to fetch: `https://files.example.org/a.whl`\nclient error (Connect): timed out\n", ""},
+		{"another tool's form", "go", at(npm, "evil.example.com"), ""},
+		{"user information", "npm", at(npm, "github.com@evil.example.net", "github.com:443@evil.example.net"), ""},
+		{"another port", "go", at(goLine, "a.example.com:8443"), ""},
+		{"a registry's own 403", "npm", at(npm, "registry.npmjs.org"), ""},
+		{"a host that is allowed", "go", at(goLine, "allowed.example.com"), ""},
+		{"an address", "go", at(goLine, "169.254.169.254"), ""},
+		{"a private name", "go", at(goLine, "metadata.google.internal"), ""},
+		{"an ecosystem it does not know", "other", at(goLine, "storage.example.com"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const was = "it exited 1"
+			r := workspace.FetchResult{Ran: true, Exit: 1, Failed: was, Output: tc.out}
+			s.nameRefused(&r, tc.eco)
+			if tc.want == "" {
+				if r.Failed != was {
+					t.Errorf("failed %q, want it unchanged", r.Failed)
+				}
+				return
+			}
+			if want := was + ". By its output, which the project's files can shape, the fetch may have been refused at " + tc.want + ", which a " + tc.eco + " fetch may not reach."; !strings.HasPrefix(r.Failed, want) {
+				t.Errorf("failed %q, want it to begin %q", r.Failed, want)
+			}
+			if !strings.Contains(r.Failed, `under "`+tc.eco+`" in fetch_allow`) || !strings.Contains(r.Failed, "only one they know") {
+				t.Errorf("failed %q, want the setting and the warning", r.Failed)
+			}
+		})
+	}
+	landed := workspace.FetchResult{Ran: true, Output: at(goLine, "storage.example.com")}
+	if s.nameRefused(&landed, "go"); landed.Failed != "" {
+		t.Errorf("a fetch that landed failed: %q", landed.Failed)
+	}
+}
+
+// TestTheFetchToolSaysWhatWasRefused: the named host reaches the tool's result.
+func TestTheFetchToolSaysWhatWasRefused(t *testing.T) {
+	m := newFakeMaker(t)
+	m.fetchRes = &workspace.FetchResult{Ran: true, Exit: 1, Failed: "go exited 1", Output: `Get "https://storage.example.com/x": Forbidden`}
+	o := testOptions(m)
+	var err error
+	if o.Ecosystems, err = placetext.Ecosystems(nil); err != nil {
+		t.Fatal(err)
+	}
+	r := client(t, newBox(t, o))
+	if _, err := mk(t, r, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := run(t, r, toolFetch, `{"ecosystem":"go"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got workspace.FetchResult
+	if err := json.Unmarshal([]byte(tools.Text(res)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Failed, "refused at storage.example.com, ") {
+		t.Errorf("failed %q", got.Failed)
 	}
 }

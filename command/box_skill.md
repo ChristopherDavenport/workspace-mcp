@@ -121,6 +121,12 @@ host, on ports 80 and 443). A host in `network.allow` is a host name, a
 `*.domain` or `*`, each with an optional `:port`. A session may choose `rw`
 or `persistent` only when the config or the command line allows it.
 
+`fetch_allow` lets a fetch reach a host beside its ecosystem's registry, by
+ecosystem: `{"go": ["storage.example.com"]}`. A failed fetch names
+the hosts at which it may have been refused, read from the tool's output. Only the
+person sets it, in a file of theirs outside `--dir`: tell them the host and what asked
+for it, and make a new place after.
+
 `servers` declares units, one object each: `name`, `image` (on the docker
 host already), `command`, and optionally `description`, `env`, `secrets`
 (names of variables in the box's environment), `network` (`{"allow": [..]}`;

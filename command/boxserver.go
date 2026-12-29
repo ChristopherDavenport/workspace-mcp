@@ -86,15 +86,17 @@ func (o Options) NewBoxServer(ctx context.Context, b BoxServerOptions) (*BoxServ
 			return fail(err, false)
 		}
 	}
-	// The units come first: their secrets are read and taken out of this
-	// process's environment before anything is started.
-	if len(cfg.Servers) > 0 {
+	if what := cfg.own(); what != "" {
 		if in, err := within(b.Config, b.Dir); err != nil || in {
 			if err == nil {
-				err = errors.New("it declares servers, so it must be outside --dir, where the tools could rewrite it")
+				err = fmt.Errorf("it %s, so it must be outside --dir, where the tools could rewrite it", what)
 			}
 			return fail(fmt.Errorf("--config %s: %w", b.Config, err), true)
 		}
+	}
+	// The units come first: their secrets are read and taken out of this
+	// process's environment before anything is started.
+	if len(cfg.Servers) > 0 {
 		list, err := boxUnits(cfg.Servers)
 		if err != nil {
 			return fail(err, false)
@@ -140,6 +142,7 @@ func (o Options) NewBoxServer(ctx context.Context, b BoxServerOptions) (*BoxServ
 	// The language set and the flags that make the place's program run the servers are
 	// the box's own to add when box.Options.Language names them.
 	opts := o.boxOptions(cfg, boxFlags{dir: b.Dir, maxRead: b.MaxRead, allowRW: b.AllowRW, allowPersistent: b.AllowPersistent}, m, nw, eco, sets)
+	opts.Ecosystems = plan.Ecosystems
 	if err := checkRequest(opts.Request); err != nil {
 		return fail(err, true)
 	}

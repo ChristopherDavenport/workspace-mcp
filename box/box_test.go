@@ -32,6 +32,7 @@ type fakeMaker struct {
 	mu         sync.Mutex
 	reqs       []workspace.MakeRequest
 	made       []string
+	fetchRes   *workspace.FetchResult // what Fetch answers; nil is a fetch that landed
 	fetched    []fetchCall
 	returned   []string
 	abandoned  []string
@@ -163,6 +164,9 @@ func (m *fakeMaker) Fetch(_ context.Context, id string, req workspace.FetchReque
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.fetched = append(m.fetched, fetchCall{id: id, req: req})
+	if m.fetchRes != nil {
+		return *m.fetchRes, nil
+	}
 	return workspace.FetchResult{Ran: true, Output: fakeFetchOutput, Files: []string{"sub/out.txt"}}, nil
 }
 
