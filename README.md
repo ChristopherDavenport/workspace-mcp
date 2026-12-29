@@ -22,6 +22,47 @@ The field the harness sets on an allowed call is always `stamp`
 from `DefaultEnv` (or `ChildEnv`); the names a harness passes beyond the
 built-in credential rules are the variadic `secrets`.
 
+## What a rule sees in a bash line
+
+The bash tool's claim (`tools.BashSubjects`) says what a line names, for a
+policy to decide on:
+
+- each command anywhere in it, and what a command starts (`env`, `sudo`,
+  `xargs`, `bash -c`, `eval`, `find -exec`), for rules on `bash`;
+- each file an output redirect writes, for rules on `write`;
+- for rules on `read`: each file an input redirect opens (`<`, `3<`, `<>`,
+  `$(<file)`), the file `source` or `.` runs, the files given to `cat`,
+  `head`, `tail`, `wc`, `grep`, `egrep` and `fgrep`, and those that `git`
+  names to `diff` (`--no-index` too), `log`, `show`, `blame` and `annotate`
+  (`--contents` too), `cat-file` and `grep`, as a path or as `<rev>:<path>`,
+  with `-C` and git's other flags before the subcommand. `<<` and `<<<` open
+  no file. A file name written as `$'...'` with an escape that is not read
+  (`\56`, `\0`) refuses the line.
+
+A leading `$PWD/` or `${PWD}/` is the directory the command runs in. After a
+`cd`, `pushd` or `popd` that the check does not follow (`cd ..`, `cd -- sub`,
+`eval`, any in a line that names `CDPATH`), and under `env -C`, where the
+command is is not known: a file is then read from the workspace's root too, a
+leading `..` dropped. The bash tool runs a line with `CDPATH` empty, so the
+person's own does not move a `cd`.
+
+Not covered:
+
+- git output that names no file: `git log -p`, `git show HEAD`, `git grep x`,
+  `git stash show -p`, `git format-patch`;
+- a directory or a pathspec given to git (`git diff <rev> -- .`), and
+  `git archive`;
+- a script fed by a here-document, aliases, function arguments, loop words and
+  variables, `$(pwd)`, `~+`, `$OLDPWD` and globs (`.en*`);
+- `grep -r` over a directory, the files `find -exec` and `xargs` find, and a
+  long flag of `grep` cut short (`--reg=x`);
+- a link made in the same line, a path through a link outside the workspace,
+  `BASH_ENV`, another program's option for a directory (`sudo -D`), and
+  whatever another program opens (`sed`, `sort x`, a script).
+
+This holds the plain ways to read a file. A box, not a rule, is what keeps a
+command from one.
+
 ## Command
 
 `cmd/workspace-mcp` serves a directory's standard tools over MCP on standard

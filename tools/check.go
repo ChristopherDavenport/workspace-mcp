@@ -546,17 +546,26 @@ type fileCmd struct {
 	pattern bool
 	// valuedLong flags take =value matching numbers.
 	valuedLong map[string]*regexp.Regexp
+	// takes are the letters of the short flags whose value may be the next
+	// word, and takesLong the long ones, for finding the files of a command
+	// that the check does not pass (readerFiles).
+	takes     string
+	takesLong map[string]bool
 }
 
 var fileCmds = map[string]fileCmd{
-	"cat":  {bare: set("-n", "-b", "-s", "-E", "-T", "-A", "-v"), letters: "nbsETAv"},
-	"head": {bare: set("-q", "-v"), letters: "qv", spaced: map[string]*regexp.Regexp{"-n": signed, "-c": signed}, valuedLong: map[string]*regexp.Regexp{"--lines": signed, "--bytes": signed}},
-	"tail": {bare: set("-q", "-v"), letters: "qv", spaced: map[string]*regexp.Regexp{"-n": signed, "-c": signed}, valuedLong: map[string]*regexp.Regexp{"--lines": signed, "--bytes": signed}},
-	"wc":   {bare: set("-l", "-w", "-c", "-m", "-L"), letters: "lwcmL"},
+	"cat": {bare: set("-n", "-b", "-s", "-E", "-T", "-A", "-v"), letters: "nbsETAv"},
+	"head": {bare: set("-q", "-v"), letters: "qv", spaced: map[string]*regexp.Regexp{"-n": signed, "-c": signed}, valuedLong: map[string]*regexp.Regexp{"--lines": signed, "--bytes": signed},
+		takes: "nc", takesLong: set("--lines", "--bytes")},
+	"tail": {bare: set("-q", "-v"), letters: "qv", spaced: map[string]*regexp.Regexp{"-n": signed, "-c": signed}, valuedLong: map[string]*regexp.Regexp{"--lines": signed, "--bytes": signed},
+		takes: "ncs", takesLong: set("--lines", "--bytes", "--sleep-interval", "--pid", "--max-unchanged-stats")},
+	"wc": {bare: set("-l", "-w", "-c", "-m", "-L"), letters: "lwcmL"},
 	"grep": {bare: set("-i", "-v", "-c", "-n", "-E", "-F", "-w", "-x", "-o", "-h", "-H", "-l", "-L", "-q", "-s", "-a", "-I"),
 		letters: "ivcnEFwxohHlLqsaI",
 		spaced:  map[string]*regexp.Regexp{"-m": numArg, "-A": numArg, "-B": numArg, "-C": numArg},
-		pattern: true},
+		pattern: true, takes: "efmABCdD",
+		takesLong: set("--regexp", "--file", "--exclude-from", "--include", "--exclude", "--exclude-dir", "--max-count",
+			"--after-context", "--before-context", "--context", "--label", "--devices", "--directories", "--binary-files")},
 }
 
 var dashNum = regexp.MustCompile(`^-\d+$`)

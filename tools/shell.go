@@ -50,8 +50,10 @@ const sentinel = "$(...) "
 // deny and ask rules and needing no allow of its own, where it stands in
 // the line: after env, sudo, xargs and the like (starters), find's -exec,
 // eval, a shell's -c and in a here-string. So is a command named by its
-// path, as its base name: a rule for rm reaches /bin/rm. In the safe subset
-// so are the files such a command reads.
+// path, as its base name: a rule for rm reaches /bin/rm. So are the files a
+// line of either reads, for the rules for read: what an input redirect opens,
+// what source runs, and the files of the readers in fileCmds and of git
+// wherever they stand (open, readCalls).
 //
 // They name what the line says, not what a program then does: a command
 // named by an expansion ($X, {rm,x}), one in a script or a trap, one a
@@ -131,7 +133,7 @@ func bashCalls(ctx context.Context, an *Analyzer, command string) (calls []agent
 		return nil, nil, false, errors.New("command is empty")
 	}
 	c = an.Check(ctx, cmd)
-	var r reading
+	r := reading{cdpath: strings.Contains(command, "CDPATH")}
 	if c.Parsed {
 		var reads []agenttool.FactCall
 		for _, st := range c.Stages {
@@ -150,6 +152,11 @@ func bashCalls(ctx context.Context, an *Analyzer, command string) (calls []agent
 		calls = append(calls, mkCall("", "command", p, p))
 	}
 	calls = append(calls, r.impliedCalls()...)
+	reads, err := r.readCalls(an, an.Files.view().dir, r.opens, nil)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	calls = append(calls, reads...)
 	calls = append(calls, redirectCalls(an.Files.view(), r.cds, r.targets)...)
 	calls = append(calls, mkCall("", "command", sentinel+cmd, cmd))
 	return calls, c, len(r.targets) > 0, nil
@@ -253,19 +260,30 @@ func (v view) reach(cwd, p string) (string, reach) {
 // cdDirs are the directories, absolute in the workspace's namespace, a
 // line may be in after cds: root, and the one each leads to from the one
 // before, as bash's cd takes it, with its ".." taken off the names
-// before it.
+// before it. A "" is a move to a directory not known, after which a
+// relative one is also taken from root.
 func cdDirs(root string, cds []string) []string {
 	dirs := []string{root}
-	cur := root
+	add := func(dir string) {
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	cur, lost := root, false
 	for _, dir := range cds {
-		if filepath.IsAbs(dir) {
+		switch {
+		case dir == "":
+			lost = true
+			continue
+		case filepath.IsAbs(dir):
 			cur = filepath.Clean(dir)
-		} else {
+		default:
 			cur = filepath.Join(cur, dir)
+			if lost {
+				add(filepath.Join(root, dir))
+			}
 		}
-		if !slices.Contains(dirs, cur) {
-			dirs = append(dirs, cur)
-		}
+		add(cur)
 	}
 	return dirs
 }
@@ -310,16 +328,25 @@ func subjectsOf(calls []agenttool.FactCall) []agentpolicy.Subject {
 
 // reading is what a line outside the safe subset holds, read with a
 // parser of bash's grammar: the simple commands anywhere in it, each
-// text once, what they imply (imply), the directories its plain cds name
-// and the files its redirects write, in the line's order.
+// text once, what they imply (imply), the directories its plain cds name,
+// the files its redirects write, in the line's order, and what it opens to
+// read.
 type reading struct {
 	cmds    []string
 	seen    map[string]bool
 	implied []string
 	told    map[string]bool
 	cds     []string
+	cdpath  bool // the line names CDPATH, so no cd says where it goes
 	targets []target
-	size    int // what the reading cost so far, see spend
+	opens   []opened
+	// looked and listed are the files looked up and the names told (readCalls).
+	looked, listed map[string]bool
+	// stageCds are the cds of the safe subset's stages so far, and lost
+	// whether one of them was not followed (stage).
+	stageCds []string
+	lost     bool
+	size     int // what the reading cost so far, see spend
 }
 
 // target is a redirect's target: its text, the quotes taken off when it
@@ -583,9 +610,13 @@ func (r *reading) stmt(st *syntax.Stmt, at func(from, to syntax.Pos) string, sub
 		case simple:
 			keep(rd, rd.Word.End())
 		}
-	}
-	if cd := words[gone:]; len(cd) == 2 && cd[0] == "cd" && !strings.HasPrefix(cd[1], "-") && !strings.ContainsAny(cd[1], "$`'\"\\~*?[]{}()") {
-		r.cds = append(r.cds, cd[1])
+		if rd.Op == syntax.RdrIn || rd.Op == syntax.RdrInOut {
+			if text, _ := wordText(rd.Word.Parts, false, at); text != "/dev/null" {
+				if err := r.open("", "< "+text, text); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	var texts []string
 	for _, pos := range slices.Sorted(maps.Keys(written)) {
@@ -595,6 +626,8 @@ func (r *reading) stmt(st *syntax.Stmt, at func(from, to syntax.Pos) string, sub
 	if err == nil && gone < len(bare) {
 		err = r.imply(bare[gone:])
 	}
+	// After imply: what eval runs starts where the line was.
+	r.cds, _ = r.moved(r.cds, words[gone:])
 	for _, rd := range st.Redirs {
 		if err == nil {
 			// $(cat <<EOF) is a way to write text, a commit's message.

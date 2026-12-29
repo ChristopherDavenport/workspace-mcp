@@ -2,7 +2,9 @@ package tools
 
 import (
 	"errors"
+	"io/fs"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -36,8 +38,8 @@ var starters = map[string]starter{
 	"command": {none: set("-v", "-V")},
 	"builtin": {},
 	"exec":    {takes: set("-a")},
-	"coproc":  {},
-	"time":    {takes: set("-f", "--format", "-o", "--output")},
+	"coproc":  {assigns: true}, // bash's words, so assignments may follow them
+	"time":    {takes: set("-f", "--format", "-o", "--output"), assigns: true},
 	"nohup":   {},
 	"setsid":  {},
 	"busybox": {none: set("--list", "--install")},
@@ -98,6 +100,16 @@ func (r *reading) imply(words []string) error {
 		}
 	}
 	args := words[1:]
+	if name == "env" { // env -C runs it elsewhere
+		next, _, _ := starters[name].starts(args)
+		if dir, ok := chdir(args[:len(args)-len(next)]); ok {
+			defer func(cds []string) { r.cds = cds }(r.cds)
+			r.cds = append(slices.Clone(r.cds), "", dir)
+		}
+	}
+	if err := r.open(name, strings.Join(words, " "), args...); err != nil {
+		return err
+	}
 	if name == "runuser" && !slices.ContainsFunc(args, func(a string) bool {
 		return strings.HasPrefix(a, "-u") || strings.HasPrefix(a, "--user")
 	}) {
@@ -179,10 +191,10 @@ func (r *reading) follows(words []string) error {
 	return nil
 }
 
+var unmark = strings.NewReplacer(cr, "\r", vanishing, "")
+
 // asTyped is s without the marks a reading puts in words.
-func asTyped(s string) string {
-	return strings.NewReplacer(cr, "\r", vanishing, "").Replace(s)
-}
+func asTyped(s string) string { return unmark.Replace(s) }
 
 // script notes the commands of src, a command line given as an argument.
 // One that is not read as bash, as another shell's may not be, is its
@@ -192,15 +204,27 @@ func (r *reading) script(src string) error {
 		return nil
 	}
 	src = asTyped(src)
-	in := reading{size: r.size}
+	in := reading{size: r.size, cdpath: r.cdpath}
 	err := in.read(src)
 	r.size = in.size
 	if errors.Is(err, errTooMuch) {
 		return err
 	}
 	found := append(in.cmds, in.implied...)
+	for _, o := range in.opens {
+		o.cds = slices.Concat(r.cds, o.cds)
+		r.opens = append(r.opens, o)
+		if err := r.spend(64 + 16*len(o.cds)); err != nil {
+			return err
+		}
+	}
 	if err != nil {
 		found = strings.Split(src, "\n")
+		for _, line := range found {
+			if err := r.openLine(line); err != nil {
+				return err
+			}
+		}
 	}
 	for _, c := range found {
 		if c = strings.TrimSpace(c); c == "" {
@@ -213,36 +237,499 @@ func (r *reading) script(src string) error {
 	return nil
 }
 
+// What a lookup of a name to read costs a reading (spend), so that a line
+// names some thousands of files at most, and the most cds they are read
+// after: each is a directory to read from, and their paths grow.
+const (
+	lookCost   = 1 << 10
+	maxReadCds = 1000
+)
+
+// opened is a command that reads files, as far as its words say which, or
+// a redirect that reads one (name ""), and the plain cds before it.
+type opened struct {
+	name, text string
+	args, cds  []string
+}
+
+// open notes that the command name with args, or a redirect from args,
+// reads files, if name is one known to: fileCmds, git and source. text is it
+// as a person is told.
+func (r *reading) open(name, text string, args ...string) error {
+	if name == "egrep" || name == "fgrep" {
+		name = "grep"
+	}
+	switch name {
+	case "", "git", "source", ".":
+	default:
+		if _, reader := fileCmds[name]; !reader {
+			return nil
+		}
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	words := make([]string, len(args))
+	for i, a := range args {
+		words[i] = asTyped(a)
+	}
+	r.opens = append(r.opens, opened{name, asTyped(text), words, slices.Clone(r.cds)})
+	return r.spend((256 + len(text)) * (1 + len(r.cds)))
+}
+
+// openLine notes what a line of a script that is not read as bash may open:
+// the files of the command each part of it starts with, and what follows a <.
+func (r *reading) openLine(line string) error {
+	for _, part := range strings.FieldsFunc(line, func(c rune) bool { return c == ';' || c == '|' || c == '&' }) {
+		if err := r.openWords(part, strings.Fields(part)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// openWords is openLine's one command, text, as its words.
+func (r *reading) openWords(text string, words []string) error {
+	for i := range words {
+		words[i] = strings.Trim(words[i], `"'`)
+	}
+	if len(words) > 0 && words[0] != "" {
+		if err := r.open(path.Base(words[0]), text, words[1:]...); err != nil {
+			return err
+		}
+	}
+	for i, w := range words {
+		from, ok := strings.CutPrefix(strings.TrimLeft(w, "0123456789"), "<")
+		if !ok || strings.HasPrefix(from, "<") { // << and <<< name no file
+			continue
+		}
+		if from = strings.TrimPrefix(from, ">"); from == "" && i+1 < len(words) {
+			from = words[i+1]
+		}
+		if err := r.open("", "< "+from, from); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// files are the words of o that name what it reads in cwd. A word that is
+// plainly no file, a pattern, a flag's value, a revision or what a
+// substitution gives, is left out, since a rule may match it by chance. A name
+// that starts at $PWD is also the one in cwd.
+func (o opened) files(v view, cwd string) []string {
+	var names []string
+	switch o.name {
+	case "":
+		names = o.args
+	case "git":
+		names = gitFiles(o.args, cwd, v)
+	case "source", ".":
+		args := o.args
+		if len(args) > 1 && args[0] == "--" {
+			args = args[1:]
+		}
+		names = args[:min(1, len(args))]
+	default:
+		names = readerFiles(o.name, o.args)
+	}
+	names = slices.DeleteFunc(slices.Clone(names), noFile)
+	for _, name := range names {
+		if full, ok := fromPWD(name, cwd); ok {
+			names = append(names, full)
+		}
+	}
+	return names
+}
+
+// fromPWD is w, a name that starts at $PWD, in the directory dir.
+func fromPWD(w, dir string) (string, bool) {
+	for _, pwd := range []string{"$PWD/", "${PWD}/"} {
+		if rest, ok := strings.CutPrefix(w, pwd); ok {
+			return filepath.Join(dir, rest), true
+		}
+	}
+	return "", false
+}
+
+// under is the file name is in the directory dir.
+func under(dir, name string) string {
+	if full, ok := fromPWD(name, dir); ok {
+		return full
+	}
+	if filepath.IsAbs(name) {
+		return name
+	}
+	return filepath.Join(dir, name)
+}
+
+// unreadEscapes says whether w holds a $'...' that was not read.
+func unreadEscapes(w string) bool { return strings.Contains(w, "$'") }
+
+// noFile says whether the word cannot be a file's name as it stands:
+// standard input, find's {}, an operator, an expansion alone or what a
+// command puts out.
+func noFile(w string) bool {
+	switch {
+	case w == "-" || w == "{}" || strings.Trim(w, "<>|&;()") == "":
+		return true
+	case strings.HasPrefix(w, "$") && !strings.Contains(w, "/") && !unreadEscapes(w), strings.HasSuffix(w, "`"):
+		return true
+	}
+	return strings.HasSuffix(w, ")") && (strings.Contains(w, "$(") || strings.Contains(w, "<(") || strings.Contains(w, ">("))
+}
+
+// gitFiles are the files whose contents git, run with args in cwd, prints or
+// reads, by the ways that name them: a path of diff, log, show, blame or grep,
+// <rev>:<path> and --contents. It takes more than gitStage does, flags it does
+// not know among them, since it is for deny and ask rules alone. What prints a
+// file without naming it (log -p, show HEAD) is not found.
+func gitFiles(args []string, cwd string, v view) []string {
+	dir := cwd
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") { // git's own flags
+		flag := args[0]
+		args = args[1:]
+		switch flag {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env":
+			if len(args) == 0 {
+				return nil
+			}
+			if flag == "-C" { // a cd
+				dir = under(dir, args[0])
+			}
+			args = args[1:]
+		}
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	sub, args := args[0], args[1:]
+	var words []string
+	switch sub {
+	case "grep":
+		words = readerFiles("grep", args)
+	case "annotate", "diff", "log", "show", "blame", "cat-file":
+		spaced := gitSpecs[sub].spaced
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			switch value, contents := strings.CutPrefix(a, "--contents="); {
+			case a == "--":
+				words = append(words, args[i+1:]...)
+				i = len(args)
+			case contents:
+				words = append(words, value)
+			case spaced[a]:
+				i++
+			case !strings.HasPrefix(a, "-"):
+				words = append(words, a)
+			}
+		}
+	default:
+		return nil
+	}
+	after := map[string]bool{} // these are paths, there or not
+	if i := slices.Index(args, "--"); i >= 0 {
+		after = set(args[i+1:]...)
+	}
+	var names []string
+	for _, w := range words {
+		if file, ok := objectPath(w); ok && !after[w] {
+			// The path is the repository's, from its top unless it says here.
+			from := dir
+			if !strings.HasPrefix(file, "./") && !strings.HasPrefix(file, "../") {
+				from = repoTop(v, dir)
+			}
+			names = append(names, filepath.Join(from, file))
+			continue
+		}
+		name := strings.TrimPrefix(w, ":/")
+		// A word before -- that is not there is a revision to git.
+		if _, err := v.stat(under(dir, name)); errors.Is(err, fs.ErrNotExist) && !after[w] && !unreadEscapes(w) {
+			continue
+		}
+		if dir != cwd && !strings.HasPrefix(name, "$") {
+			name = under(dir, name)
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// objectPath is the path of w when it names a file of a revision or of the
+// index: rev:path, :path, :0:path. It is not one of a pathspec's magic.
+func objectPath(w string) (string, bool) {
+	s := w
+	if i := strings.LastIndex(s, "}:"); i >= 0 { // HEAD@{...}, whose date has colons
+		s = s[i+1:]
+	}
+	_, file, ok := strings.Cut(s, ":")
+	if ok && strings.HasPrefix(w, ":") && len(file) > 1 && file[1] == ':' && strings.Contains("0123", file[:1]) {
+		file = file[2:]
+	}
+	if !ok || file == "" || strings.HasSuffix(file, "}") || strings.HasPrefix(w, ":") && strings.ContainsAny(file[:1], "(!^/") {
+		return "", false
+	}
+	return file, true
+}
+
+// repoTop is the directory at or above dir that holds .git, and the
+// workspace's root when none does.
+func repoTop(v view, dir string) string {
+	for d := dir; ; d = filepath.Dir(d) {
+		if rel, ok := v.rel(d); !ok || rel == "." {
+			return v.dir
+		}
+		if _, err := v.stat(filepath.Join(d, ".git")); err == nil {
+			return d
+		}
+	}
+}
+
+// readerFiles are the words of args, those of the command name in fileCmds,
+// that name files: no flag, no flag's value that is not a file and not
+// grep's pattern. Of a flag not known here, one word too many is found
+// rather than one too few.
+func readerFiles(name string, args []string) (names []string) {
+	spec := fileCmds[name]
+	var words []string // the words that are no flag's
+	given := false     // whether a flag gave grep its pattern
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			words = append(words, args[i+1:]...)
+			i = len(args)
+		case !strings.HasPrefix(a, "-") || a == "-":
+			words = append(words, a)
+		case strings.HasPrefix(a, "--"):
+			flag, value, has := strings.Cut(a, "=")
+			if !has && spec.takesLong[flag] && i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			switch flag {
+			case "--regexp":
+				given = true
+			case "--file", "--exclude-from", "--files0-from":
+				given = given || flag == "--file"
+				names = append(names, value)
+			}
+		default:
+			for j := 1; j < len(a); j++ {
+				if strings.IndexByte(spec.takes, a[j]) < 0 {
+					continue
+				}
+				value := a[j+1:]
+				if value == "" && i+1 < len(args) {
+					i++
+					value = args[i]
+				}
+				if name == "grep" && (a[j] == 'e' || a[j] == 'f') {
+					given = true
+					if a[j] == 'f' {
+						names = append(names, value)
+					}
+				}
+				break
+			}
+		}
+	}
+	// An -e or -f may stand after the files, so the pattern is found last.
+	if spec.pattern && !given && len(words) > 0 {
+		words = words[1:]
+	}
+	return append(names, words...)
+}
+
+// readCalls are the reads of files that opens come to in the directory cwd,
+// and in those the cds before each lead to, but for the names in known and
+// those told before. Each name is looked up through the workspace, so the
+// lookups are spent (spend) like the rest of a reading.
+func (r *reading) readCalls(an *Analyzer, cwd string, opens []opened, known []string) (calls []agenttool.FactCall, err error) {
+	if r.looked == nil {
+		r.looked, r.listed = map[string]bool{}, map[string]bool{}
+	}
+	for _, name := range known {
+		r.listed[name] = true
+	}
+	v := an.Files.view()
+	for _, o := range opens {
+		if len(o.cds) > maxReadCds {
+			return nil, errTooMuch
+		}
+		lost := slices.Contains(o.cds, "")
+		for _, dir := range cdDirs(cwd, o.cds) {
+			for _, a := range o.args { // git's are looked at to say which are files
+				if err := r.spend(128 + len(dir) + len(a)); err != nil {
+					return nil, err
+				}
+			}
+			files := o.files(v, dir)
+			for _, file := range files {
+				// Where the directory is not known, a .. may climb to
+				// anywhere: the name without it is read too.
+				if up := filepath.Clean(file); lost && strings.HasPrefix(up, "../") {
+					for strings.HasPrefix(up, "../") {
+						up = up[len("../"):]
+					}
+					files = append(files, up)
+				}
+			}
+			for _, file := range files {
+				if unreadEscapes(file) {
+					return nil, unread("the escapes of " + file + " are not read; write the file's name plainly")
+				}
+				key := dir + "\x00" + file
+				if r.looked[key] {
+					continue
+				}
+				r.looked[key] = true
+				if err := r.spend(lookCost + len(dir) + len(file)); err != nil {
+					return nil, err
+				}
+				for _, name := range an.readNames(v, dir, file) {
+					if r.listed[name] || name == "." || name == ".." {
+						continue
+					}
+					r.listed[name] = true
+					c := mkCall("read", "path", name, o.text+"  [reads "+name+"]")
+					c.Implied = true
+					calls = append(calls, c)
+				}
+			}
+		}
+	}
+	return calls, nil
+}
+
+// readNames are the names the rules for read meet file by, as a command in
+// dir opens it: in the workspace, its name there and where its links lead;
+// outside, the path it comes to.
+func (an *Analyzer) readNames(v view, dir, file string) []string {
+	names := an.rels(dir, []string{file})
+	if names == nil {
+		_, in := v.rel(dir)
+		switch {
+		case filepath.IsAbs(file):
+			names = []string{file}
+			if clean := filepath.Clean(file); clean != file {
+				names = append(names, clean)
+			}
+		case in:
+			names = []string{file}
+		default: // after a cd out of the workspace
+			names = []string{filepath.Join(dir, file)}
+		}
+	}
+	// A .. after a link is taken from where the link leads (reach).
+	if to, r := v.reach(dir, file); r.in() && !slices.Contains(names, to) {
+		names = append(names, to)
+	}
+	return names
+}
+
 // stage notes what the stage st of a line in the safe subset implies, and
-// returns the reads of files that comes to, which plain cat .env has too.
-func (r *reading) stage(an *Analyzer, st StageCheck) (reads []agenttool.FactCall, err error) {
+// returns the reads of files that comes to and st does not name itself.
+// After a move the check does not follow (cd .., pushd, eval), where a stage
+// is is not known, so its files are also read as those of a line outside the
+// subset.
+func (r *reading) stage(an *Analyzer, st StageCheck) ([]agenttool.FactCall, error) {
 	if r.seen == nil {
 		r.seen = map[string]bool{}
 	}
 	r.seen[st.Match], r.told = true, nil // told in another directory maybe
-	from := len(r.implied)
+	from := len(r.opens)
 	if err := r.imply(st.Words); err != nil {
 		return nil, err
 	}
-	for _, cmd := range r.implied[from:] {
-		var words []word
-		args := strings.Fields(cmd)
-		for _, w := range args {
-			words = append(words, word{text: w})
+	reads, err := r.readCalls(an, st.cwd, r.opens[from:], st.Reads)
+	if err != nil {
+		return nil, err
+	}
+	if r.lost {
+		opens := slices.Clone(r.opens[from:])
+		for i := range opens {
+			opens[i].cds = slices.Concat(r.stageCds, opens[i].cds)
 		}
-		_, ok, _, names := an.stageFirst(words, st.cwd)
-		if _, reader := fileCmds[args[0]]; reader && !ok {
-			// The plain command would ask for want of a check; here any
-			// argument may be a file.
-			names = an.rels(st.cwd, args[1:])
+		more, err := r.readCalls(an, an.Files.view().dir, opens, nil)
+		if err != nil {
+			return nil, err
 		}
-		for _, name := range names {
-			c := mkCall("read", "path", name, cmd+"  [reads "+name+"]")
-			c.Implied = true
-			reads = append(reads, c)
-		}
+		reads = append(reads, more...)
+	}
+	if cds, ok := r.moved(r.stageCds, st.Words); ok {
+		r.stageCds = cds
+		// The check follows cd DIR alone, and st.cwd with it.
+		r.lost = r.lost || r.cdpath || !st.OK || len(st.Words) != 2 || st.Words[0] != "cd"
 	}
 	return reads, nil
+}
+
+// moved is cds with the move the command words make, if they make one. Under
+// a CDPATH the directory they name may not be where it goes, so it is also not
+// known.
+func (r *reading) moved(cds, words []string) ([]string, bool) {
+	dir, ok := moves(words)
+	switch {
+	case !ok:
+		return cds, false
+	case r.cdpath:
+		cds = append(cds, "")
+	}
+	return append(cds, dir), true
+}
+
+// chdir is the directory the options of env start its command in.
+func chdir(opts []string) (dir string, ok bool) {
+	for i, a := range opts {
+		opt, value, has := strings.Cut(a, "=")
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") {
+			opt, value, has = starters["env"].short(a)
+		}
+		if opt != "-C" && opt != "--chdir" {
+			continue
+		}
+		if !has && i+1 < len(opts) {
+			value = opts[i+1]
+		}
+		return value, true
+	}
+	return "", false
+}
+
+// moves says whether the command words may move the shell to another
+// directory, and dir is where when they say it exactly: "" is a directory not
+// known. eval and source may run a cd.
+func moves(words []string) (dir string, ok bool) {
+	for len(words) > 0 {
+		switch w := words[0]; {
+		case w == "!" || w == "time" || w == "builtin" || w == "command" || w == "-p" || strings.Contains(w, "="):
+			words = words[1:]
+			continue
+		}
+		break
+	}
+	if len(words) == 0 {
+		return "", false
+	}
+	switch words[0] {
+	case "popd", "eval", "source", ".":
+		return "", true
+	case "cd", "pushd":
+	default:
+		return "", false
+	}
+	args := words[1:]
+	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' && strings.Trim(args[0][1:], "LPe@") == "" {
+		args = args[1:]
+	}
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[0], "+") || strings.ContainsAny(args[0], "$`'\"\\~*?[]{}()") {
+		return "", true
+	}
+	return args[0], true
 }
 
 // impliedCalls are the implied commands that no call names already.

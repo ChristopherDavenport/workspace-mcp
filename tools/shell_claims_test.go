@@ -410,6 +410,242 @@ func TestWhatAnImpliedCommandReads(t *testing.T) {
 	}
 }
 
+// The files a line reads are met by the rules for read wherever in it they
+// stand, through a redirect too, and a line that names none of them is
+// decided as it was.
+func TestWhatALineReadsIsMetAnywhereInIt(t *testing.T) {
+	subjects := BashSubjects(claimer(t).Files, 0)
+	for _, line := range []string{
+		"cat .env; pwd", "cat .env || true", "pwd && cat .env", "(cat .env)", "{ cat .env; }", "cat .env > out", "cat .env &", "X=1 cat .env", "if true; then cat .env; fi",
+		"for i in 1; do cat .env; done", "echo $(cat .env)", `echo "$(cat .env)"`, "echo `cat .env`", "diff <(cat .env) main.go", "f() { cat .env; }; f", "$SUDO cat .env; true",
+		"cat notes; pwd", "cat ./sub/../.env; pwd", `cat ".env"; pwd`, "cat .e'n'v; pwd", "cd sub; cat ../.env", "cat main.go .env; pwd", "cat -- .env; pwd", "cat nosuch sub .env", "true | cat .env",
+		"head -n 3 .env; pwd", "head -c3 .env; pwd", "tail -f .env; pwd", "wc -l .env; pwd", "grep x .env; pwd", "grep -A 3 x .env; pwd", "grep -e x .env; pwd", "grep -ie x .env; pwd", "grep --regexp=x .env; pwd",
+		"grep -f pats .env; pwd", "grep -- x .env; pwd", "git diff -- .env; pwd", "env cat .env; pwd", "bash -c 'cat .env; pwd'",
+		"cat < .env", "cat <.env", "cat 0< .env", "cat 0<.env | wc -l", "exec 3< .env", "read x < .env", "cat <> .env", "cat < notes", "cat < ./sub/../.env", `cat < ".env"`, "cd sub && cat < ../.env", "< .env cat",
+		"base64 < .env", "mapfile -t a < .env", "echo $(<.env)", "echo $(< .env)", "cat < <(cat .env)", "while read l; do echo $l; done < .env", "{ cat; } < .env", "(cat) < .env", "if read x; then true; fi < .env",
+		"env cat < .env", "bash -c 'cat < .env'", "env bash -c 'cd sub; cat < ../.env'", "cd sub; bash -c 'cat < ../.env'", "eval 'cat < .env'", "bash <<< 'cat < .env'", "f() { cat; } < .env",
+		". .env", "source .env", "source ./.env && env", "bash -c 'set -a; . ./.env; env'", "cat < $(cat .env)",
+		"{fd}<.env cat <&$fd", "exec {fd}<.env", "cat &<.env", "cat<.env>out", "time < .env cat", "! cat < .env", "coproc cat < .env", "echo `<.env`", `echo "$(< .env)"`, "x=$(<.env)", "export X=$(< .env)",
+		"[[ -n $(<.env) ]]", "cat <<E\n$(<.env)\nE", "case x in x) cat < .env;; esac", "until cat < .env; do :; done", "for i in 1; do :; done < .env", "diff <(< .env) main.go", "sudo cat < .env", "timeout 1 cat < .env",
+		". -- .env", "\\. .env", "command . .env", "builtin source .env", "find . -name x -exec cat .env \\;", "xargs cat .env", "fish -c 'read x <.env; ('", "zsh -c 'cat .env; ('", "zsh -c 'echo; cat .env; ('", "fish -c '\"\" x; true | cat .env; ('",
+		// grep's pattern may be a flag's value, and a flag may name a file.
+		"grep .env -e x; pwd", "grep -f .env main.go; pwd", "grep -f.env main.go; pwd", "grep --file=.env main.go; pwd", "grep --exclude-from=.env -r x sub; pwd", "grep --exclude-from .env -r x sub; pwd",
+		// A flag the safe subset does not know left the files unread.
+		"cat -u .env", "env cat -u .env", "head -z .env", "grep -r x .env",
+		// A cd the check does not follow, and assignments after bash's words.
+		"cd sub && cd .. && cat .env", "cd sub && cd .. && env cat .env", "cd .. && cd - && head .env", "time LANG=C cat .env", "coproc LANG=C cat .env",
+	} {
+		for name, def := range map[string]agentpolicy.Default{"allow": agentpolicy.Allow(), "ask": agentpolicy.Ask()} {
+			if got := would(t, subjects, def, line, "allow bash", "deny read(.env)"); got != agentturn.Block {
+				t.Errorf("%q = %v by default %s under a deny for reading .env, want Block", line, got, name)
+			}
+		}
+		if got := would(t, subjects, agentpolicy.Ask(), line, "allow bash", "ask read(.env)"); got != agentturn.Defer {
+			t.Errorf("%q = %v under an ask for reading .env, want a question", line, got)
+		}
+		if got := would(t, subjects, agentpolicy.Allow(), line, "deny read(other)"); got != agentturn.Allow {
+			t.Errorf("%q = %v under a deny for another file, want Allow", line, got)
+		}
+	}
+	for _, line := range []string{
+		"cat main.go; pwd", "grep .env main.go; pwd", "grep -rn .env . | head", "grep -A 3 .env main.go || true", "grep -e .env main.go; pwd", "echo .env; pwd", "cat << .env\nx\n.env", "cat <<< .env", "cat <<< .env; pwd",
+		"git commit -m 'read .env'; pwd", "cat <&0; true", "cat < /dev/null", ". ./run.sh .env", "ls .env; pwd", "cat main.go # .env", "echo 'cat < .env'; pwd", "cat 2>/dev/null main.go; pwd",
+		"grep --recursive .env sub; pwd", "grep --fixed-strings .env main.go; pwd", "grep -rne .env sub; pwd", "true | grep -ve .env", "grep --regexp .env main.go; pwd",
+		"grep --exclude .env -r x sub; pwd", "grep --exclude=.env -r x sub; pwd", "grep -m 1 .env main.go; pwd",
+	} {
+		if got := would(t, subjects, agentpolicy.Allow(), line, "deny read(.env)"); got != agentturn.Allow {
+			t.Errorf("%q = %v, but it reads no .env: want Allow", line, got)
+		}
+	}
+	// One outside the workspace is met by its path.
+	for _, line := range []string{"cat /home/u/.ssh/id_rsa", "cat /home/u/.ssh/id_rsa; pwd", "cat < /home/u/.ssh/id_rsa", "cat < ~/.ssh/id_rsa"} {
+		if got := would(t, subjects, agentpolicy.Allow(), line, "ask read(**/.ssh/**)"); got != agentturn.Defer {
+			t.Errorf("%q = %v under an ask for .ssh, want a question", line, got)
+		}
+	}
+}
+
+// The names a line's reads are claimed by: the files, and no revision,
+// pattern, flag's value or other word that is no file.
+func TestTheNamesALineReads(t *testing.T) {
+	an := claimer(t)
+	dir := an.Files.Dir()
+	// d leads to sub/deep, so d/.. is sub and not the root.
+	if err := os.Symlink("sub/deep", filepath.Join(dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Dir(dir)
+	for _, tc := range []struct {
+		line string
+		want []string
+	}{
+		{"git log a#b", nil},
+		{"git log main; pwd", nil},
+		{"env git diff HEAD~1", nil},
+		{"git diff HEAD main.go; pwd", []string{"main.go"}},
+		{"git diff HEAD -- gone.go; pwd", []string{"gone.go"}}, // after --, a file git has
+		{"grep -rn TODO .; pwd", nil},
+		{"head -n 5 main.go; tail -s 2 -c 3 util.go", []string{"main.go", "util.go"}},
+		{"head --lines 3 main.go; pwd", []string{"main.go"}},
+		{"cat -; pwd", nil},
+		{"echo x | cat -", nil},
+		{"find . -name x -exec cat {} \\; ; pwd", nil},
+		{`cat "$f"; cat $1; cat ${f}; true`, nil},
+		{"cat $(pwd); cat `pwd`; cat <(pwd)", nil},
+		{"cat < $(ls | head -1)", nil},
+		{"cat $HOME/x; true", []string{"$HOME/x"}},
+		{"cat $PWD/x; true", []string{"$PWD/x", "x"}},
+		{"cat $(pwd)/go.mod; true", []string{"$(pwd)/go.mod"}},
+		{"cat < d/../a.go", []string{"a.go", "sub/a.go"}},
+		{"cat ../x; pwd", []string{"../x"}},
+		{"cd /etc; cat passwd", []string{"passwd", "/etc/passwd"}},
+		{"cd .. && cat < x", []string{"x", filepath.Join(parent, "x")}},
+		{"cd sub && cat a.go", []string{"sub/a.go"}},
+		{"cd sub && bash -c 'cat a.go'", []string{"sub/a.go"}},
+		{"cd sub && cd .. && cat a.go", []string{"sub/a.go", "a.go"}},
+		{"cat /etc/../etc/passwd; pwd", []string{"/etc/../etc/passwd", "/etc/passwd"}},
+	} {
+		calls, _, _, err := bashCalls(t.Context(), an, tc.line)
+		if err != nil {
+			t.Errorf("%q: %v", tc.line, err)
+			continue
+		}
+		var got []string
+		for _, c := range calls {
+			var m map[string]string
+			if json.Unmarshal(c.Args, &m); c.Tool == "read" {
+				got = append(got, m["path"])
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%q reads %q, want %q", tc.line, got, tc.want)
+		}
+	}
+}
+
+// A long line is refused or read at a bounded cost: what it reads is looked
+// up through the workspace, and is a subject the rules are read for.
+func TestWhatALineReadsCostsOnlySoMuch(t *testing.T) {
+	an := claimer(t)
+	numbered := func(n int, format string) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, format, i)
+		}
+		return b.String()
+	}
+	for name, line := range map[string]string{
+		"many files":                          "cat " + numbered(6000, "f%d "),
+		"many files, outside the safe subset": "cat " + numbered(6000, "f%d ") + "; pwd",
+		"many redirects":                      "cat " + numbered(6000, "<f%d "),
+		"many commands":                       numbered(6000, "cat<f%d;"),
+		"many cds":                            strings.Repeat("cd a;", 2000) + "cat x",
+		"many cds, many files":                numbered(300, "cd d%d;") + "git diff " + numbered(300, "f%d "),
+		"many cds round a script":             strings.Repeat("cd a;", 900) + "bash -c '" + numbered(2000, "cat<f%d;") + "'",
+	} {
+		if _, _, _, err := bashCalls(t.Context(), an, line); !errors.Is(err, errTooMuch) {
+			t.Errorf("%s: %v, want the line refused", name, err)
+		}
+	}
+	// A script of some hundreds of files is read.
+	calls, _, _, err := bashCalls(t.Context(), an, numbered(800, "cat pkg/f%d.go;"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(calls); n < 800 {
+		t.Errorf("%d calls for 800 files", n)
+	}
+}
+
+// deniedEnv fails for each line that a deny for reading .env does not stop,
+// under a policy that allows every other bash call and under one that asks.
+func deniedEnv(t *testing.T, lines ...string) {
+	t.Helper()
+	subjects := BashSubjects(claimer(t).Files, 0)
+	for _, line := range lines {
+		for name, def := range map[string]agentpolicy.Default{"allow": agentpolicy.Allow(), "ask": agentpolicy.Ask()} {
+			if got := would(t, subjects, def, line, "allow bash", "deny read(.env)"); got != agentturn.Block {
+				t.Errorf("%q = %v by default %s under a deny for reading .env, want Block", line, got, name)
+			}
+		}
+	}
+}
+
+// After any word that moves the shell and is not followed exactly, where a
+// relative name leads is not known, and a read of it is still met.
+func TestAReadAfterAMoveTheCheckDoesNotFollow(t *testing.T) {
+	var lines []string
+	for _, move := range []string{
+		"cd ..", "cd -- ..", "cd -P ..", "cd -L ..", "cd -e -P ..", "cd -", "builtin cd ..", "command cd ..", "command -p cd ..", "pushd .. >/dev/null",
+		"time cd ..", "X=1 cd ..", `\cd ..`, "eval 'cd ..'", `cd "$OLDPWD"`,
+	} {
+		lines = append(lines, "cd sub && "+move+" && cat .env", "cd sub; "+move+"; cat < .env")
+	}
+	lines = append(lines, "pushd sub >/dev/null; popd >/dev/null; cat .env", "cd sub/deep && cd - && cat .env",
+		"cd -- sub && cat < ../.env", "cd -P sub && cat < ../.env", "pushd sub && cat ../.env", "builtin cd sub; cat < ../.env", "cd -- sub && cat ../.env",
+		// CDPATH sends a relative cd elsewhere than its name says.
+		"CDPATH=sub cd deep; cat ../../.env", "CDPATH=sub; cd deep; cat ../../.env", "export CDPATH=sub && cd deep && cat ../../.env",
+		"declare -x CDPATH=sub; cd deep; cat < ../../.env", "CDPATH=sub bash -c 'cd deep && cat ../../.env'", `export "CDPATH"=sub; eval 'cd deep'; cat ../../.env`,
+		"env CDPATH=sub bash -c 'cd deep; cat ../../.env'",
+		// env's own cd.
+		"env -C sub cat ../.env", "env --chdir=sub cat ../.env", "env --chdir sub cat ../.env", "env -iCsub cat ../.env", "env -C sub bash -c 'cat ../.env'; pwd", `env -C "$D" cat ../.env`,
+		`cd "$D" && cat < ../.env`, "cd ~- ; cat ../.env", "eval 'cd sub'; cat < ../.env", "cd nosuch; cd -; cd sub; cat < ../.env", "bash -c 'cd -- sub && cat ../.env'")
+	deniedEnv(t, lines...)
+
+	for _, tc := range []struct{ line, rule string }{
+		{"env -C sub cat key", "deny read(sub/key)"},
+		{"CDPATH=x cd sub; cat key", "deny read(sub/key)"},
+	} {
+		if got := would(t, BashSubjects(claimer(t).Files, 0), agentpolicy.Allow(), tc.line, "allow bash", tc.rule); got != agentturn.Block {
+			t.Errorf("%q = %v under %s, want Block", tc.line, got, tc.rule)
+		}
+	}
+
+	// A write after a move that is now followed is a write of the file it opens.
+	subjects := BashSubjects(claimer(t).Files, 0)
+	for _, line := range []string{"cd -- sub && echo x > ../.env", "pushd sub; echo x > ../.env", "builtin cd sub; echo x > ../.env"} {
+		if got := would(t, subjects, agentpolicy.Allow(), line, "allow bash", "deny write(.env)"); got != agentturn.Block {
+			t.Errorf("%q = %v under a deny for writing .env, want Block", line, got)
+		}
+	}
+}
+
+// What git prints of a file, by the ways that name the file.
+func TestWhatGitReads(t *testing.T) {
+	deniedEnv(t,
+		"git --no-pager diff HEAD .env", "git -c core.pager=cat diff HEAD .env", "git --git-dir=.git diff HEAD .env", "git -C sub diff HEAD ../.env", "git -C sub -C .. diff .env",
+		"git show :.env", "git show HEAD:.env", "git show :0:.env", "git show HEAD:./.env", "cd sub && git show HEAD:../.env", "git -C sub show HEAD:.env", "git cat-file -p HEAD:.env", "git show 'HEAD@{1}:.env'",
+		"git diff --no-index main.go .env", "git blame --contents .env main.go", "git blame --contents=.env main.go",
+		"git grep S -- .env", "git grep S .env", "git grep -e S HEAD -- .env", "git grep -n -f .env -- main.go",
+		"git diff HEAD -- sub/../.env", "git diff --output=out -- .env", "git annotate .env", "git annotate --contents .env main.go",
+	)
+	subjects := BashSubjects(claimer(t).Files, 0)
+	for _, line := range []string{
+		"git log -n 5", "git grep .env -- main.go", "git log --grep .env", "git log -S .env main.go", "git commit -m .env; pwd", "git show HEAD:main.go", "git -C sub status", "git add .env; pwd", "git show ':(exclude).env'",
+	} {
+		if got := would(t, subjects, agentpolicy.Allow(), line, "deny read(.env)"); got != agentturn.Allow {
+			t.Errorf("%q = %v, but it prints no .env: want Allow", line, got)
+		}
+	}
+}
+
+// A name written the other ways bash has for it.
+func TestAReadOfANameWrittenAnotherWay(t *testing.T) {
+	// Not a name: a pattern, and what a command that reads nothing is given.
+	for _, line := range []string{`grep $'a\.b' main.go`, `echo $'\0'; pwd`} {
+		if got := would(t, BashSubjects(claimer(t).Files, 0), agentpolicy.Allow(), line, "deny read(.env)"); got != agentturn.Allow {
+			t.Errorf("%q = %v, want Allow", line, got)
+		}
+	}
+	deniedEnv(t,
+		`cat $'\x2eenv'`, `cat < $'\x2eenv'`,
+		// An escape that is not read, in a name, refuses the line.
+		`cat $'\56env'`, `cat < $'\056env\0junk'`, `cat $'.e\0junk'nv`, `cat a$'\c'; pwd`, `git diff $'\56env'`, `git show HEAD:$'\56env'`, `bash -c "cat \$'\\56env'"`,
+		"egrep x .env", "fgrep x .env", "egrep x .env; pwd", "env fgrep x .env",
+		"cat $PWD/.env", `cat "${PWD}/.env"`, `cat < "$PWD/.env"`, `. "$PWD/.env"`, `head -n 1 "$PWD/.env"; true`, "cd sub && cat $PWD/../.env", `cd sub; cat < "${PWD}/../.env"`, `git diff HEAD -- "$PWD/.env"`,
+	)
+}
+
 // A line that implies more commands than rules are to be read for is refused.
 func TestALineImpliesOnlySoMany(t *testing.T) {
 	var b strings.Builder

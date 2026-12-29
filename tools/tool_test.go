@@ -526,6 +526,25 @@ func TestAutoAllowedGoDoesNotSwitchToolchains(t *testing.T) {
 	}
 }
 
+// A relative cd goes where the check read it to, whatever CDPATH the person
+// has.
+func TestBashRunsWithoutThePersonsCDPATH(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	for _, d := range []string{dir, other} {
+		if err := os.Mkdir(filepath.Join(d, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CDPATH", other)
+	b := Bash(newWS(t, dir))
+	for _, args := range []string{`{"command":"cd sub && pwd"}`, stamped(t, dir, "cd sub && pwd")} {
+		out, err := call(context.Background(), b, args)
+		if err != nil || strings.Contains(out, other) || !strings.Contains(out, "[exit 0]") {
+			t.Errorf("%s: %q, %v", args, out, err)
+		}
+	}
+}
+
 func TestBashOutputIsBoundedInMemory(t *testing.T) {
 	out, err := call(context.Background(), Bash(newWS(t, t.TempDir())), `{"command":"head -c 5000000 /dev/zero | tr '\\0' x; echo; echo ERR"}`)
 	if err != nil {
