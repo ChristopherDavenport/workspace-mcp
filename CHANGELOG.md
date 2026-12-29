@@ -57,6 +57,7 @@ versions may break the API.
 - Added: `tools.ProcessTool`, the `background` tool's name.
 - Documented: what a stdio client that kills a box soon after it closes its input leaves, and what `sweep` does with it.
 - Dependencies: agentworkspace with `compose`, `mcpworkspace` and `tunnel`, whose refs carry a mark, and agenttool, `mcpclient` and `mcpserver` with `TaskRef`.
+- Fixed: `check_output` given the id of the task a check became says where the run's number is, in place of a JSON decoding error.
 
 ## v0.0.35 - 2026-12-29
 

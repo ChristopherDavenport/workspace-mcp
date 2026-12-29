@@ -321,6 +321,11 @@ func TestOutputIsClippedPagedAndKeptRunsAreEvicted(t *testing.T) {
 	if _, isErr := k.call("check_output", `{"run":9,"step":"run","command":0}`, false); !isErr {
 		t.Error("a run that was never made was answered")
 	}
+	// The id of the task a check became is not its run's number.
+	_, err = k.r.Facts(context.Background(), connect.Call{Tool: "check_output", Call: agenttool.Call{ID: "x", Args: json.RawMessage(`{"run":"a1b2c3","step":"run","command":0}`)}})
+	if err == nil || !strings.Contains(err.Error(), `"a1b2c3"`) || !strings.Contains(err.Error(), "check_status") {
+		t.Errorf("a task's id as the run: %v; want where the number is", err)
+	}
 }
 
 func TestTheClaimsAreTheSameInEveryMode(t *testing.T) {
