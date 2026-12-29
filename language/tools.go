@@ -179,14 +179,12 @@ func (t *toolkit) server() agenttool.Tool {
 						start++
 					}
 				}
-				if in.Action == "start" {
-					room := err == nil && t.p.full(m, start)
-					if room {
-						calls = append(calls, subject(makeRoom))
-					}
-					if rewrite, err = sealArgs(raw, serverScope(in), sealed{Pairs: named, Room: room}); err != nil {
-						return agenttool.Facts{}, err
-					}
+				room := in.Action == "start" && err == nil && t.p.full(m, start)
+				if room {
+					calls = append(calls, subject(makeRoom))
+				}
+				if rewrite, err = sealArgs(raw, serverScope(in), sealed{Pairs: named, Room: room}); err != nil {
+					return agenttool.Facts{}, err
 				}
 				if len(calls) == 0 && in.Ecosystem != "" {
 					// A pair that does not exist is still named, so a policy sees it.
@@ -210,6 +208,9 @@ func (t *toolkit) serverAction(ctx context.Context, m *lsp.Manager, in serverArg
 		if e, err := t.p.entry(ctx, t.ws); err == nil {
 			lines = append(lines, reportLines(e.st.report())...)
 		}
+		if _, silent := t.looks.get(); silent != "" {
+			lines = append(lines, fmt.Sprintf("edits are not told of new errors now: a language server did not answer for %s in time; they are again once it has", one(silent)))
+		}
 		return lines, nil
 	case "rescan":
 		return t.rescan(ctx, in)
@@ -232,11 +233,15 @@ func (t *toolkit) serverAction(ctx context.Context, m *lsp.Manager, in serverArg
 			return nil, fmt.Errorf("no language server for ecosystem %q in dir %q; language_server status lists them", in.Ecosystem, in.Dir)
 		}
 	}
-	if in.Action == "start" {
-		var err error
-		if ctx, _, err = t.may(ctx, serverScope(in), in.Stamp); err != nil {
-			return nil, err
-		}
+	ctx, _, err := t.may(ctx, serverScope(in), in.Stamp)
+	if err != nil {
+		return nil, err
+	}
+	// A start of one not asked about is refused where it is made (Provider.allow).
+	if may, ok := ctx.Value(startsKey{}).(starts); ok && in.Action == "stop" && slices.ContainsFunc(targets, func(s lsp.PairStatus) bool {
+		return !slices.Contains(may.pairs, pairKey(lsp.Pair{Ecosystem: s.Ecosystem, Dir: s.Dir}))
+	}) {
+		return nil, errNotAsked
 	}
 	var lines []string
 	for _, s := range targets {

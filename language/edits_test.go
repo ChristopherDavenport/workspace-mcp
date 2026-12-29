@@ -122,9 +122,16 @@ func TestAnEditWaitsOnceForAServerThatIsSilent(t *testing.T) {
 	if least >= settle {
 		t.Errorf("each edit after a miss took %v or more", least)
 	}
+	const line = "edits are not told of new errors now: a language server did not answer for slow.go in time"
+	if st := k.must("language_server", status); !hasLine(st, line) {
+		t.Errorf("status of a silent server: %s", st)
+	}
 	// Once the server answers, edits are told of again.
 	k.must("write", `{"path":"slow.go","content":"package a"}`)
 	k.until("b.go", "package a\n", "package a\nBAD\n", "b.go:2:1: bad thing")
+	if st := k.must("language_server", status); strings.Contains(st, "edits are not told") {
+		t.Errorf("status once it answers: %s", st)
+	}
 }
 
 // An error the manager's bound left out of an earlier list is not new.

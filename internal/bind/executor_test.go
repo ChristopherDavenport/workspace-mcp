@@ -161,6 +161,7 @@ func TestASetHasSomethingForAnothersTool(t *testing.T) {
 				return func(context.Context) string { return "told after" }
 			}},
 			{Tool: "edit", Around: func(context.Context, json.RawMessage) func(context.Context) string { return nil }},
+			{Tool: "edit"}, // gives nothing
 			{Tool: "ask", Around: never},
 			{Tool: "none such", Around: never},
 		}}, nil

@@ -172,6 +172,64 @@ func TestAProjectAddedByADeniedClaimIsStartedOnlyByAnother(t *testing.T) {
 	}
 }
 
+// A directory names its project as a file in it does, one discovery left out too, and
+// starts the servers of that project alone.
+func TestADirectoryNamesItsProject(t *testing.T) {
+	dir := folder(t)
+	writeIn(t, dir, "b/cmd/x/x.go", "package main\nfunc Other() {}\n")
+	writeIn(t, dir, "b/docs/a.txt", "x")
+	writeIn(t, dir, "deep/go.mod", "module deep\n")
+	writeIn(t, dir, "deep/pkg/p/p.go", "package p\nfunc P() {}\n") // no file beside its go.mod
+	writeIn(t, dir, "deep/aside/go.mod", "module aside\n")
+	writeIn(t, dir, "deep/aside/a.go", "package aside\n")
+	initRepo(t, filepath.Join(dir, "deep"))
+	for _, tc := range []struct{ in, symbol, project string }{
+		{"b", "M", "b"}, {"b/cmd/x", "Other", "b"}, {"deep", "P", "deep"}, {"deep/pkg", "P", "deep"},
+	} {
+		k := newKitAt(t, dir, discovering)
+		args := `{"file":"` + tc.in + `","symbol":"` + tc.symbol + `"}`
+		got, run := k.claim("definition", args)
+		if !strings.HasSuffix(got, " language_server:start:go:"+tc.project) || strings.Count(got, "language_server:start:") != 1 {
+			t.Errorf("claim in %s: %s", tc.in, got)
+		}
+		if text := k.must("definition", run); !strings.Contains(text, "started during this call: go "+tc.project+" (start 1)") || !strings.Contains(text, "func "+tc.symbol) {
+			t.Errorf("definition in %s: %q", tc.in, text)
+		}
+		// A directory of the project with no code in it is the project's too.
+		if got, _ := k.claim("definition", `{"file":"b/docs","symbol":"M"}`); tc.in == "b/cmd/x" && strings.Contains(got, "language_server:start:") {
+			t.Errorf("claim in b/docs with b's server running: %s", got)
+		}
+	}
+	// One above the projects names none.
+	k := newKitAt(t, dir, discovering)
+	if got, _ := k.claim("definition", `{"file":"a","symbol":"M"}`); strings.Contains(got, "language_server:start:") {
+		t.Errorf("claim in a directory of many modules: %s", got)
+	}
+}
+
+// A stop ends the servers its claim named, and no other added since; and one
+// action's stamp is not another's.
+func TestAStopIsOfWhatItWasAskedAbout(t *testing.T) {
+	k := newKitAt(t, folder(t), discovering)
+	_, stop := k.claim("language_server", `{"action":"stop"}`)
+	k.claimed("b")
+	if text, isErr := k.do("language_server", stop); !isErr || !strings.Contains(text, "a server this call was not asked about; call again") {
+		t.Errorf("a stop of one added since its claim: %q", text)
+	}
+	if text, isErr := k.do("language_server", `{"action":"stop"}`); !isErr {
+		t.Errorf("a stop with no stamp in a session that claims: %q", text)
+	}
+	if text, isErr := k.do("language_server", with(t, stop, "action", "start")); !isErr {
+		t.Errorf("a start with a stop's stamp: %q", text)
+	}
+	if st := k.must("language_server", status); !hasLine(st, "go dir=b state=ready") {
+		t.Errorf("status: %s", st)
+	}
+	if text := k.decided("language_server", `{"action":"stop"}`); !hasLine(text, "go dir=b state=off") {
+		t.Errorf("a stop as it was asked: %q", text)
+	}
+}
+
 func TestRescanKeepsTheAddedServers(t *testing.T) {
 	k := newKitFiles(t, map[string]string{"a/go.mod": "module a\n"}, discovering)
 	k.must("language_server", status)

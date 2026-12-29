@@ -178,7 +178,7 @@ func Build(env toolset.Env, builders ...toolset.Builder) (*Local, error) {
 // the tool served is an adapter over x, whose Call does it.
 func (x *Local) besides() {
 	for name, all := range x.beside {
-		x.beside[name] = slices.DeleteFunc(all, func(b besideOf) bool { return b.set == x.owner[name] })
+		x.beside[name] = slices.DeleteFunc(all, func(b besideOf) bool { return b.Around == nil || b.set == x.owner[name] })
 	}
 	for i, t := range x.tools {
 		if len(x.beside[t.Name()]) > 0 {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"regexp"
 	"slices"
@@ -246,32 +247,68 @@ func (t *toolkit) targets(ctx context.Context, m *lsp.Manager, rel string, bare 
 		}
 		return slices.DeleteFunc(all, func(s lsp.PairStatus) bool { return s.Dir != "" })
 	}
-	files := []string{rel}
-	if t.isDir(rel) {
-		files = nil
-		for _, eco := range t.p.o.Enabled {
-			files = append(files, path.Join(rel, "x"+firstExt(lsp.Shipped()[eco].Globs)))
+	if !t.isDir(rel) {
+		t.locate(ctx, m, rel)
+		if s, ok := m.PairFor(rel); ok {
+			return []lsp.PairStatus{s}
 		}
+		return nil
 	}
-	var out []lsp.PairStatus
-	for _, f := range files {
+	for _, f := range t.filesIn(ctx, rel) {
 		t.locate(ctx, m, f)
-		s, ok := m.PairFor(f)
-		if ok && !slices.ContainsFunc(out, func(o lsp.PairStatus) bool { return o.Ecosystem == s.Ecosystem && o.Dir == s.Dir }) {
+	}
+	var out []lsp.PairStatus // the deepest at or above rel, one an ecosystem
+	for _, s := range m.Status() {
+		if !slices.Contains(t.p.o.Enabled, s.Ecosystem) || s.Dir != "" && s.Dir != rel && !strings.HasPrefix(rel, s.Dir+"/") {
+			continue
+		}
+		if i := slices.IndexFunc(out, func(o lsp.PairStatus) bool { return o.Ecosystem == s.Ecosystem }); i < 0 {
 			out = append(out, s)
+		} else if len(s.Dir) > len(out[i].Dir) {
+			out[i] = s
 		}
 	}
 	return out
 }
 
-// firstExt is the extension of the files the first glob is of: ".ts" of
-// "**/*.{ts,tsx}".
-func firstExt(globs []string) string {
-	if len(globs) == 0 {
-		return ""
+// maxLooked is the most directory entries read to find a file of a directory's
+// project.
+const maxLooked = 2000
+
+// filesIn are the nearest files at or below the directory rel, one of each
+// ecosystem, by which its project is located. A module below rel is another
+// project, and is passed over.
+func (t *toolkit) filesIn(ctx context.Context, rel string) []string {
+	left := map[string][]string{} // by ecosystem, the extensions of the one glob it has: "**/*.{ts,tsx}"
+	for _, eco := range t.p.o.Enabled {
+		for _, g := range lsp.Shipped()[eco].Globs {
+			left[eco] = strings.Split(strings.Trim(g[strings.LastIndex(g, ".")+1:], "{}"), ",")
+		}
 	}
-	ext, _, _ := strings.Cut(strings.Replace(path.Ext(globs[0]), "{", "", 1), ",")
-	return strings.TrimSuffix(ext, "}")
+	var out []string
+	seen := 0
+	for dirs := []string{rel}; len(dirs) > 0 && len(left) > 0 && seen < maxLooked && ctx.Err() == nil; dirs = dirs[1:] {
+		entries, err := fs.ReadDir(t.ws.FS(), dirs[0])
+		if err != nil || dirs[0] != rel && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "go.mod" }) {
+			continue
+		}
+		seen += len(entries)
+		for _, e := range entries {
+			name := path.Join(dirs[0], e.Name())
+			switch {
+			case e.IsDir() && !strings.HasPrefix(e.Name(), ".") && e.Name() != "node_modules" && e.Name() != "vendor":
+				dirs = append(dirs, name)
+			case e.Type().IsRegular():
+				for eco, exts := range left {
+					if slices.Contains(exts, strings.TrimPrefix(path.Ext(name), ".")) {
+						out = append(out, name)
+						delete(left, eco)
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
 // notRunning says which servers were not asked, for an answer that found nothing.

@@ -67,7 +67,8 @@ analyse it, and nothing starts one but a query or `language_server start`.
 Ask them by a symbol's name alone (`{"symbol": "Type.Method"}`) rather than grep
 for it: `definition` shows its source, `references` every use. While a server
 runs, an `edit` or `write` of a file it covers ends with the errors
-that were not there at the last look.
+that were not there at the last look (the first edit after a server starts may be told
+nothing).
 `rename` returns the edits and applies nothing. If the place's image has no
 server for the language, `language_server status` says why it failed.
 

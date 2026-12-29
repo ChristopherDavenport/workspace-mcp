@@ -84,12 +84,13 @@ type looks struct {
 	mu    sync.Mutex
 	aside chan struct{} // closed when the last look aside is done
 	stood *standing     // at the last look, nil before one
-	// silent is set when a look an edit waited for was not answered in time: until
-	// one is, edits wait for none, and a look aside finds out.
-	silent bool
+	// silent is the file of a look that an edit waited for and that was not answered
+	// in time, "" when the last was: until one is, edits wait for none, and a look
+	// aside finds out. A file never answered for keeps it so (language_server status).
+	silent string
 }
 
-func (l *looks) get() (*standing, bool) {
+func (l *looks) get() (*standing, string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.stood, l.silent
@@ -109,12 +110,12 @@ func (l *looks) answered(now *standing) {
 			}
 		}
 	}
-	l.stood, l.silent = now, false
+	l.stood, l.silent = now, ""
 }
 
-func (l *looks) missed() {
+func (l *looks) missed(rel string) {
 	l.mu.Lock()
-	l.silent = true
+	l.silent = rel
 	l.mu.Unlock()
 }
 
@@ -140,13 +141,13 @@ func (t *toolkit) newErrors(ctx context.Context, args json.RawMessage) func(cont
 	}
 	stood, silent := t.looks.get()
 	_, gone := t.files.Stat(rel) // a file the edit makes has no error before it
-	if silent || gone == nil && !stood.has(rel, pair, serversOf(m)) {
+	if silent != "" || gone == nil && !stood.has(rel, pair, serversOf(m)) {
 		ask := rel
 		if judgesAll(pair) && (stood == nil || stood.whole) {
 			ask = "" // to show gopls the file first takes it far longer
 		}
 		done := t.lookAside(m, ask)
-		if silent {
+		if silent != "" {
 			return nil
 		}
 		select {
@@ -154,7 +155,7 @@ func (t *toolkit) newErrors(ctx context.Context, args json.RawMessage) func(cont
 		case <-time.After(firstWithin):
 		}
 		if stood, _ = t.looks.get(); !stood.has(rel, pair, serversOf(m)) {
-			t.looks.missed()
+			t.looks.missed(rel)
 			return nil
 		}
 	}
@@ -183,7 +184,7 @@ func (t *toolkit) newErrors(ctx context.Context, args json.RawMessage) func(cont
 		if !ok {
 			// One that had waited for others may have had too little time to say.
 			if waited < editWithin/2 {
-				t.looks.missed()
+				t.looks.missed(rel)
 			}
 			return ""
 		}

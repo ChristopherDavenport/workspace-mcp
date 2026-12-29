@@ -935,7 +935,9 @@ file's first. That is information, and another agent's edit or a command may hav
 them. It is absent when there are none, when no running server covers the file, and when
 the server has not settled within 1.5 seconds; after that no edit waits until the server
 answers again. Before an edit at most a quarter of a second is waited for the errors that
-stand. When the manager's bound cut a list (50 of a file, 500 in all) an old error could
+stand, so the first edit after a server starts may be told nothing: until it has loaded
+nobody knows what stood. `language_server status` says when a file that is not answered
+for keeps edits from being told. When the manager's bound cut a list (50 of a file, 500 in all) an old error could
 pass for a new one: a file whose own was cut is not told of, and when the workspace's was,
 only the edited file is. It starts no server and fails no edit. No event is pushed, and
 `bash` says nothing.
@@ -966,7 +968,8 @@ box's place is made. Claims: a claim may make the manager, which runs discovery 
 it asks that is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
 policy that allows reads does not thereby allow a start; when a start would pass the most
 that run at once, the claim adds `language_server:make-room`, since the server idle longest
-is ended for it, and a call whose claim did not say so ends none. `language_server` claims
+is ended for it, and a call whose claim did not say so ends none. A `stop` ends only
+servers its claim named: with one added since, it stops nothing and says to call again. `language_server` claims
 `language_server:<action>:<ecosystem>:<dir>` (dir `.` is the root), for each pair
 when none is named.
 
