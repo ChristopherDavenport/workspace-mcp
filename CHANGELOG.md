@@ -5,6 +5,10 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed, through agentworkspace v0.0.34 (with `compose`, `mcpworkspace` and `tunnel`): in a box over a folder where no ecosystem is detected, commands run with the image's PATH, so a `go`, `cargo` or `node` that the image keeps outside the system directories is found. They had the system directories alone. A persistent place made before this keeps the old PATH until it is made again.
+
 ## v0.0.33 - 2026-12-29
 
 - Security: a deny or ask rule for a command now reaches that command wherever it stands in a bash line. With `deny bash(rm:*)` and the rest of bash allowed, `echo $(rm x)`, `(rm x)`, `if true; then rm x; fi`, `f(){ rm x; }; f`, `X=1 rm x`, `"rm" x; true` and the like ran. A line outside the safe subset is now read with a parser of bash's grammar, and every simple command in it is a subject. After a first word that may be empty the rest is a command too, so `$SUDO rm x` is denied, and `$DOCKER rm -f c` with it. What runs without a question under the default policy is as before, and no line asks because of a command found this way unless a rule names it.
