@@ -14,6 +14,7 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
+	"github.com/ChristopherDavenport/workspace-mcp/internal/taskwrap"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -25,8 +26,11 @@ var errNoPlace = errors.New("no place: call make first")
 // relay is the tool records of a place offering's sets: what the place's
 // offering serves, as the offering names them, before the place exists.
 type relay struct {
-	sets  []handshake.SetID // the sets, in order, whether or not each has a tool
-	tools []bind.Tool       // the tools, in the sets' order
+	sets []handshake.SetID // the sets, in order, whether or not each has a tool
+	// tools are the tools, in the sets' order, as a client that takes MCP Tasks is
+	// offered them, and noTasks as one that takes none is: the background tool
+	// differs (tools.WithoutTasks). A session is served one of the two (tooling).
+	tools, noTasks []bind.Tool
 	// refused are the names of the place program's tools that are the box's own tool names
 	// (ownTools): they are not relayed, whatever session is served and whichever harness
 	// sets it asked for, and the statement says so. They stay in sets and tools, which are
@@ -47,10 +51,10 @@ var ownTools = []string{
 
 // newRelay builds builders over a throwaway workspace in a temporary
 // directory, and keeps the records of what they build. The records are
-// what a place's offering serves when it serves the same builders. The
-// environment is the one an MCP client that takes tasks gets from the
-// offering (Served, not NoTasks), at maxRead, the read limit the place's
-// offering serves at (a tool's description names it).
+// what a place's offering serves when it serves the same builders. They are
+// built twice, in the environment of an MCP client that takes tasks and of one
+// that takes none (NoTasks), as the offering builds them (Served), at maxRead,
+// the read limit the place's offering serves at (a tool's description names it).
 func newRelay(builders []toolset.Builder, maxRead int64) (*relay, error) {
 	dir, err := os.MkdirTemp("", "box-relay-")
 	if err != nil {
@@ -62,20 +66,43 @@ func newRelay(builders []toolset.Builder, maxRead int64) (*relay, error) {
 		return nil, err
 	}
 	defer ws.Close()
-	x, err := bind.Build(toolset.Env{Workspace: ws, Served: true, MaxReadBytes: maxRead}, builders...)
+	// No harness set of the place's program is asked for, so none is relayed: the box serves
+	// only its own harness sets, and what the program calls one never reaches a session.
+	listing := func(noTasks bool) ([]handshake.SetID, []bind.Tool, error) {
+		x, err := bind.Build(toolset.Env{Workspace: ws, Served: true, NoTasks: noTasks, MaxReadBytes: maxRead}, builders...)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer x.Close()
+		return x.Sets(), x.Records(), nil
+	}
+	r := &relay{}
+	if r.sets, r.tools, err = listing(false); err != nil {
+		return nil, err
+	}
+	sets, noTasks, err := listing(true)
 	if err != nil {
 		return nil, err
 	}
-	defer x.Close()
-	// No harness set of the place's program is asked for, so none is relayed: the box serves
-	// only its own harness sets, and what the program calls one never reaches a session.
-	r := &relay{sets: x.Sets(), tools: x.Records()}
-	for _, t := range r.tools {
-		if slices.Contains(ownTools, t.Name()) {
+	// The box serves one Builder for each set, before it knows its client.
+	if !slices.Equal(sets, r.sets) {
+		return nil, fmt.Errorf("the sets for a client that takes no tasks are %v, not the %v for one that does", sets, r.sets)
+	}
+	r.noTasks = noTasks
+	for _, t := range slices.Concat(r.tools, r.noTasks) {
+		if slices.Contains(ownTools, t.Name()) && !slices.Contains(r.refused, t.Name()) {
 			r.refused = append(r.refused, t.Name())
 		}
 	}
 	return r, nil
+}
+
+// tooling is the listing of a client that takes no tasks, or of one that does.
+func (r *relay) tooling(noTasks bool) []bind.Tool {
+	if noTasks {
+		return r.noTasks
+	}
+	return r.tools
 }
 
 // lazy is the executor of a session's relayed tools. Its tools are the
@@ -83,9 +110,10 @@ func newRelay(builders []toolset.Builder, maxRead int64) (*relay, error) {
 // tasks go to the place's executor once attach gives it, and fail with
 // errNoPlace before that and after detach.
 type lazy struct {
-	tools []bind.Tool
+	rel *relay
 
 	mu       sync.Mutex
+	noTasks  bool          // the session's client takes no tasks: which of the relay's listings it is served
 	x        bind.Executor // the place's executor; nil while none is attached
 	attached bool          // a place was attached once: a session makes one place
 
@@ -104,7 +132,23 @@ var (
 )
 
 // lazy is a new executor over the relay's tools.
-func (r *relay) lazy() *lazy { return &lazy{tools: slices.Clone(r.tools)} }
+func (r *relay) lazy() *lazy { return &lazy{rel: r} }
+
+// serve says which of the relay's listings the session is served, as its tools
+// are built (relay.builders). An offering builds them once when it is made, to
+// try them, and again for its session, before that can call one: the last holds.
+func (l *lazy) serve(noTasks bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.noTasks = noTasks
+}
+
+// takesNoTasks says the session is served the listing of a client that takes none.
+func (l *lazy) takesNoTasks() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.noTasks
+}
 
 // attach gives l the place's executor. A second attach is an error, even
 // after detach: a session makes one place.
@@ -139,9 +183,10 @@ func (l *lazy) place() (bind.Executor, error) {
 	return l.x, nil
 }
 
-// Tools are the relay's records, whether or not a place is attached.
+// Tools are the relay's records as the session is served them, whether or not a
+// place is attached.
 func (l *lazy) Tools(context.Context) ([]bind.Tool, error) {
-	return slices.Clone(l.tools), nil
+	return slices.Clone(l.rel.tooling(l.takesNoTasks())), nil
 }
 
 // Facts is the place's claim for the call, or errNoPlace.
@@ -180,7 +225,49 @@ func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) 
 	if err != nil {
 		return agenttool.Result{}, err
 	}
-	return x.Call(ctx, c)
+	res, err := x.Call(ctx, c)
+	if res.Task != nil && !plainID(res.Task.ID()) {
+		res.Task = unnamed(res.Task)
+	}
+	return res, err
+}
+
+// maxTaskID is the longest id a relayed task keeps; agenttool's are 32 bytes.
+const maxTaskID = 128
+
+// plainID says id is one the box serves a relayed task under. The id is the word
+// of the place's program, which the model can reach, and a client shows a task's
+// id and puts it in its own text for the model as the server's: so it may hold no
+// line break, control character or space to write more there than an id, nor be
+// long, nor need escaping in the URI its output is read at.
+func plainID(id string) bool {
+	if id == "" || len(id) > maxTaskID {
+		return false
+	}
+	for _, c := range []byte(id) {
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// unnamedTask is a relayed task without its id, which the box's server then
+// serves under a fresh one (mcpserver.TasksOptions.FindTask).
+type unnamedTask struct{ agenttool.Task }
+
+func (unnamedTask) ID() string      { return "" }
+func (u unnamedTask) About() string { return agenttool.AboutOf(u.Task) }
+func (unnamedTask) Wrapper() any    { return nil }
+
+// unnamed is t as an unnamedTask, with the optional interfaces t has.
+func unnamed(t agenttool.Task) agenttool.Task {
+	answers, _ := t.(agenttool.TaskAnswerer)
+	output, _ := t.(agenttool.TaskOutput)
+	notifies, _ := t.(agenttool.TaskNotifier)
+	return taskwrap.With(unnamedTask{t}, answers, output, notifies)
 }
 
 // BatchFacts reads the place's claims of the calls in one request when the
@@ -236,38 +323,29 @@ func (l *lazy) Close() error { return nil }
 // builders is one Builder per relayed set, in the relay's order. Each
 // returns its set's tools as agenttool adapters over l, so a call of one
 // runs through l, and its identity, read-only names and tool order are the
-// relay's.
+// relay's, in the listing for the client the Env is of (NoTasks), which l
+// serves from then on.
 func (r *relay) builders(l *lazy) []toolset.Builder {
-	bound, err := bind.Bind(context.Background(), l)
-	byset := map[string][]agenttool.Tool{}
-	if err == nil {
-		for _, b := range bound.Tools() {
-			byset[b.Set] = append(byset[b.Set], b.Adapter)
-		}
-	}
 	out := make([]toolset.Builder, 0, len(r.sets))
 	for _, s := range r.sets {
-		var readOnly []string
-		for _, t := range r.tools {
-			if t.Set == s.ID && t.ReadOnly {
-				readOnly = append(readOnly, t.Name())
-			}
-		}
-		out = append(out, func(toolset.Env) (toolset.Set, error) {
+		out = append(out, func(e toolset.Env) (toolset.Set, error) {
+			l.serve(e.NoTasks)
+			bound, err := bind.Bind(context.Background(), l)
 			if err != nil {
 				return toolset.Set{}, err
 			}
-			// A tool named as one of the box's own is not relayed.
-			tools := slices.DeleteFunc(slices.Clone(byset[s.ID]), func(t agenttool.Tool) bool {
-				return slices.Contains(r.refused, t.Name())
-			})
-			return toolset.Set{
-				ID:       s.ID,
-				Version:  s.Version,
-				Tools:    tools,
-				ReadOnly: slices.DeleteFunc(slices.Clone(readOnly), func(n string) bool { return slices.Contains(r.refused, n) }),
-				Harness:  s.Harness,
-			}, nil
+			set := toolset.Set{ID: s.ID, Version: s.Version, Harness: s.Harness}
+			for _, b := range bound.Tools() {
+				// A tool named as one of the box's own is not relayed.
+				if b.Set != s.ID || slices.Contains(r.refused, b.Name()) {
+					continue
+				}
+				set.Tools = append(set.Tools, b.Adapter)
+				if b.ReadOnly {
+					set.ReadOnly = append(set.ReadOnly, b.Name())
+				}
+			}
+			return set, nil
 		})
 	}
 	return out

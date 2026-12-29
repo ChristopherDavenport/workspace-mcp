@@ -84,8 +84,10 @@ box); a start that fails for want of it may be tried again once it is.
 - `return` lands the work. For clone, it makes branches named
   `workspace/<id>/<branch>` in the person's repositories. For rw, it
   fast-forwards the branch the place started on, where it can.
-  `return` runs as a task. Its result comes when the task ends, and
-  says what landed, what was refused and what needs review.
+  For a client that takes tasks, `return` runs as a task, and its result
+  comes when the task ends. For any other, the call answers when the
+  return ends. The result says what landed, what was refused and what needs
+  review.
 - `abandon` drops the work. What a return would keep for a terminal
   repository is kept, and the result says where.
 - A session that ends with neither has its place returned for it, unless

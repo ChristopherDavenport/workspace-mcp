@@ -131,7 +131,7 @@ until it is switched to this one.
   tools whose calls go through the executor (`executor.go`, `set.go`). Only
   this module may import it.
 - `internal/taskwrap`: a wrapper of a task with exactly the optional interfaces of the task it
-  wraps (`TaskAnswerer`, `TaskOutput`, `TaskNotifier`), for `connect`'s tracked tasks.
+  wraps (`TaskAnswerer`, `TaskOutput`, `TaskNotifier`), for `connect`'s tracked tasks and `box`'s relayed ones.
 - `check`: machine 1 of agentworkspace's `docs/proposals/behaviours.md`: the
   engine of the checks and their three tools (`check`, `check_status`,
   `check_output`, the set `workspace-mcp/check`), over a `Source` that runs a
@@ -159,6 +159,7 @@ until it is switched to this one.
   names servers: the place's own program runs them (`serve --language-servers`),
   and a place whose program lacks the set is tolerated by `sameListing`, with the
   language tools refused by name (`guardLanguage`).
+  The relay keeps two listings (`relay.tooling`), for a session whose client takes tasks and for one whose client does not; the place is connected to with the same (`ConnectOptions.NoTasks`).
   The relay refuses (`relay.refused`, noted in the statement) a tool of the place's program named as any of the box's own tools (`ownTools`, harness sets included).
   No place belongs to another session or place (`places.go`): a session has one, by `make`, `derive {from}`
   (the maker's `Deriver`, from a place a session holds) or `reopen {place}` (`PeerPlaces`), all three through

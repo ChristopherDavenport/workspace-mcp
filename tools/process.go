@@ -56,12 +56,14 @@ const (
 	waitMost    = 120
 )
 
-// ProcessArgs are the background tool's arguments, every action's. The
-// model is offered start alone (startArgs): under a harness that takes
-// tasks the task tools list, read, wait for and stop a process: a
-// second set of verbs for the same thing competed with them when a real
-// model was given both. list, output, wait
-// and stop stay for a harness without tasks and are refused under one.
+// ProcessArgs are the background tool's arguments, every action's, which
+// the model is offered WithoutTasks: nothing else there lists, reads, waits
+// for or stops what it started. Without that option it is offered start
+// alone (startArgs): under a harness that takes tasks the task tools do
+// the rest, and a second set of verbs for the same thing competed with them
+// when a real model was given both. There list, output, wait and stop are
+// refused under a harness that takes tasks and answer under one that does
+// not.
 type ProcessArgs struct {
 	Action  string `json:"action" enum:"start,list,output,wait,stop" desc:"start a command in the background, list the processes, read a process's new output, wait for one to end, or stop one"`
 	Command string `json:"command,omitempty" desc:"For start: the bash command line to run, decided as bash's would be"`
@@ -72,7 +74,8 @@ type ProcessArgs struct {
 	Stamp string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
-// startArgs are the arguments the model is offered: start only.
+// startArgs are the arguments the model is offered where a process becomes a
+// task: start only.
 type startArgs struct {
 	Action  string `json:"action" enum:"start" desc:"start: run the command in the background"`
 	Command string `json:"command" desc:"the bash command line to run, decided as bash's would be"`
@@ -132,11 +135,12 @@ func WithOwner(fn func(context.Context) string) ProcessOption {
 	return func(p *processes) { p.owner = fn }
 }
 
-// WithoutTasks says the tool's calls make no tasks, as where its tools
+// WithoutTasks has the tool's calls make no tasks, as where its tools
 // are served over a connection that takes none (HTTP): a process still
-// running after the start call's settle runs on with no task, so its end
-// is delivered to nobody, and nothing the model can call lists, reads or
-// stops it. The description says so.
+// running after the start call's settle runs on with no task, so no message
+// comes when it ends, and there are no task tools to reach it with. So the
+// model is offered every action (ProcessArgs), and the description says how
+// a process is read, waited for and stopped with them.
 func WithoutTasks() ProcessOption {
 	return func(p *processes) { p.noTasks = true }
 }
@@ -207,9 +211,9 @@ func (l *ProcessList) Running() []ProcessInfo {
 // workspace.Starter for start. A start is decided as a bash call of its
 // command (the same analysis, the same rules and the same stamp), and
 // list, output, wait and stop touch only the processes this tool started;
-// its facts claim says so. The model is offered start alone; the other
-// actions answer only where the call's harness takes no tasks (see
-// ProcessArgs). Closing the tool stops every process it holds.
+// its facts claim says so. The model is offered start alone, since the task
+// tools do the rest, or, WithoutTasks, every action (see ProcessArgs).
+// Closing the tool stops every process it holds.
 func Process(f *Files, maxFile int64, opts ...ProcessOption) agenttool.Tool {
 	p := &processes{f: f, an: &Analyzer{Files: f, MaxFile: maxFile}, byID: map[int]*proc{}}
 	for _, o := range opts {
@@ -221,19 +225,15 @@ func Process(f *Files, maxFile int64, opts ...ProcessOption) agenttool.Tool {
 		"its end, with its exit status and the output you have not read, comes to you by itself as a message, so never sleep in bash to poll it. " +
 		"To wait for it, end your turn: its end wakes you. Look at its output early with " + taskguide.OutputTool + ", " +
 		"stop it with " + taskguide.CancelTool + ", and list it with " + taskguide.ListTool + ". Processes end with the session."
-	if p.noTasks {
-		// No task is made, and the model is offered no verb that reads or
-		// stops a process, so the description promises none.
-		desc = "Run a long-lived command in the background in the working directory: a dev server, a watcher, or a long build, test run or release. " +
-			"Use it instead of `cmd &` in bash. A command that ends within a second answers here. One still running is left to run on after the call returns, " +
-			"with no task: its end is not delivered to you, and nothing here lists it, reads its output or stops it. " +
-			"To see what it did, have the command write to a file and read that file. Processes end with the session."
-	}
+	claims := []agenttool.Option{agenttool.WithFacts(p.facts), agenttool.WithBarrier(), agenttool.WithCloser(p.close),
+		agenttool.WithTaskResumer(p.resume)}
 	t := agenttool.New("background", desc,
 		func(ctx context.Context, in startArgs) (agenttool.Result, error) {
 			return p.run(ctx, ProcessArgs{Action: in.Action, Command: in.Command, Stamp: in.Stamp})
-		}, agenttool.WithFacts(p.facts), agenttool.WithBarrier(), agenttool.WithCloser(p.close),
-		agenttool.WithTaskResumer(p.resume))
+		}, claims...)
+	if p.noTasks {
+		t = agenttool.New("background", noTasksDesc, p.run, claims...)
+	}
 	fields := jsonFields(reflect.TypeFor[ProcessArgs]())
 	return agenttool.Wrap(t, func(ctx context.Context, c agenttool.Call) (agenttool.Result, error) {
 		if err := exactKeys(c.Args, fields...); err != nil {
@@ -246,15 +246,32 @@ func Process(f *Files, maxFile int64, opts ...ProcessOption) agenttool.Tool {
 		if in.Action == "start" {
 			return t.Execute(ctx, c)
 		}
-		// The verbs the model is not offered: a harness without tasks
-		// (and its tests) still reaches them; under tasks the task tools
-		// are the one set.
-		if _, ok := agenttool.TasksFrom(ctx); ok {
+		// Under tasks the task tools are the one set of verbs. Where a call
+		// makes no task these are, whether the model is offered them
+		// (WithoutTasks) or not.
+		if p.makesTasks(ctx) {
 			return agenttool.Result{}, fmt.Errorf("action %q: the background tool only starts; a process still running is a task: "+
 				"%s lists it, %s reads it, %s stops it, and ending your turn waits for it", in.Action, taskguide.ListTool, taskguide.OutputTool, taskguide.CancelTool)
 		}
 		return p.run(ctx, in)
 	})
+}
+
+// noTasksDesc is the description WithoutTasks. No task is made, so it
+// promises no message and names no task tool.
+const noTasksDesc = "Run a long-lived command in the background in the working directory: a dev server, a watcher, or a long build, test run or release. " +
+	"Use it instead of `cmd &` in bash. start answers with the end of a command that ends within a second; one still running runs on, and the answer gives its id. " +
+	"list shows the processes, output gives what one has printed since you last read it, stop ends one, " +
+	"and wait holds the call until one ends, at most 120 seconds. " +
+	"No message comes when a process ends: go on with other work and look at it when you need it, or wait for it, and do not poll it in a loop. " +
+	"Processes end with the session."
+
+// makesTasks says a call under ctx makes a task of a process that runs on: its
+// harness takes tasks (agenttool RFC 0002), and the tool was not built
+// WithoutTasks.
+func (p *processes) makesTasks(ctx context.Context) bool {
+	_, ok := agenttool.TasksFrom(ctx)
+	return ok && !p.noTasks
 }
 
 type processes struct {
@@ -267,7 +284,7 @@ type processes struct {
 	notice func(ExitNotice)
 	// owner says whose process a start call's is (WithOwner), or nil.
 	owner func(context.Context) string
-	// noTasks is WithoutTasks: the description says no task is made.
+	// noTasks is WithoutTasks: no task is made, and every action is offered.
 	noTasks bool
 
 	mu     sync.Mutex
@@ -494,7 +511,7 @@ func (p *processes) runText(ctx context.Context, in ProcessArgs) (string, error)
 		if err != nil {
 			return "", err
 		}
-		return r.wait(ctx, in.Timeout)
+		return r.wait(ctx, in.Timeout, r.asTask || p.notice != nil)
 	case "stop":
 		r, err := p.get(in.ID)
 		if err != nil {
@@ -548,7 +565,7 @@ func (p *processes) start(ctx context.Context, in ProcessArgs) (agenttool.Result
 		return agenttool.Result{}, fmt.Errorf("%d processes are running; stop one first", running)
 	}
 	p.next++
-	_, asTask := agenttool.TasksFrom(ctx)
+	asTask := p.makesTasks(ctx)
 	r := &proc{id: p.next, command: in.Command, started: time.Now(), done: make(chan struct{}), redact: plan, holds: 1, asTask: asTask}
 	if c, ok := agenttool.CallFrom(ctx); ok {
 		r.call = c.ID
@@ -797,8 +814,9 @@ func (r *proc) release() bool {
 // wait waits for the process to end, at most secs seconds (waitDefault
 // when zero), and reports it as output does. An end it sees is its to
 // report, so no notice follows; when the time passes first it says the
-// process still runs, and the notice will come.
-func (r *proc) wait(ctx context.Context, secs int) (string, error) {
+// process still runs, and, where told says a message will tell of the end
+// (its task's result, or a notice), that it will.
+func (r *proc) wait(ctx context.Context, secs int, told bool) (string, error) {
 	switch {
 	case secs == 0:
 		secs = waitDefault
@@ -830,6 +848,9 @@ func (r *proc) wait(ctx context.Context, secs int) (string, error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if !told {
+		return r.report(true) + fmt.Sprintf("\n[still running after %ds]", secs), nil
 	}
 	return r.report(true) + fmt.Sprintf("\n[still running after %ds; its end comes to you as a message, or wait again]", secs), nil
 }

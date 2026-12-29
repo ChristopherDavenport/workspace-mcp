@@ -282,10 +282,10 @@ func TestARunningTasksOutputIsReadOverTheWire(t *testing.T) {
 	readsItsOutputWhileItRuns(t, r, s.dir)
 }
 
-// Over HTTP no task is made, so the background description says the
-// process is left to run on, that its end is not delivered, and names no
-// task tool the model cannot reach there.
-func TestTheBackgroundDescriptionSaysNoTaskIsMadeOverHTTP(t *testing.T) {
+// Over HTTP no task is made, so the background tool offers its own actions,
+// says that no message comes, and names no task tool the model cannot reach
+// there.
+func TestTheBackgroundToolOffersItsOwnActionsOverHTTP(t *testing.T) {
 	ctx := context.Background()
 	x := dialHTTP(t, newServer(t).serveHTTP(t).URL, offer.KeepAlive)
 	tools, err := x.Tools(ctx)
@@ -297,7 +297,7 @@ func TestTheBackgroundDescriptionSaysNoTaskIsMadeOverHTTP(t *testing.T) {
 			continue
 		}
 		d := tl.Definition.Description
-		for _, want := range []string{"left to run on after the call returns", "its end is not delivered to you"} {
+		for _, want := range []string{"list shows the processes", "No message comes when a process ends"} {
 			if !strings.Contains(d, want) {
 				t.Errorf("the description lacks %q:\n%s", want, d)
 			}
@@ -312,7 +312,7 @@ func TestTheBackgroundDescriptionSaysNoTaskIsMadeOverHTTP(t *testing.T) {
 	t.Fatal("no background tool")
 }
 
-// Over HTTP no task is offered (HTTPTransport), so a background call
+// Over HTTP no task is offered (HTTPTransport), nor with NoTasks, so a background call
 // returns at once whether its context takes tasks or not, as it did before
 // tasks; over a stdio or in-memory connection a call whose context takes
 // tasks becomes one, and one whose context takes none runs in the call.
@@ -320,6 +320,7 @@ func TestABackgroundCallReturnsAtOnceWhereTheCallerTakesNoTask(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		http  bool // over HTTP
+		none  bool // connected with NoTasks
 		tasks bool // the call's context takes tasks
 		task  bool // so the call comes back as one
 	}{
@@ -327,6 +328,7 @@ func TestABackgroundCallReturnsAtOnceWhereTheCallerTakesNoTask(t *testing.T) {
 		{name: "over HTTP, tasks on the context", http: true, tasks: true},
 		{name: "in memory, no tasks"},
 		{name: "in memory, tasks on the context", tasks: true, task: true},
+		{name: "in memory, NoTasks, tasks on the context", none: true, tasks: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -335,9 +337,12 @@ func TestABackgroundCallReturnsAtOnceWhereTheCallerTakesNoTask(t *testing.T) {
 			}
 			s := newServer(t)
 			var x Executor
-			if c.http {
+			switch {
+			case c.http:
 				x = dialHTTP(t, s.serveHTTP(t).URL, offer.KeepAlive)
-			} else {
+			case c.none:
+				x = s.withoutTasks(t)
+			default:
 				x, _ = s.remote(t)
 			}
 			began := time.Now()

@@ -104,9 +104,9 @@ func TestStandardBackgroundDescription(t *testing.T) {
 		{name: "local", env: Env{Workspace: ws}, want: []string{"Look at its output early with task_output"}},
 		{name: "served", env: Env{Workspace: ws, Served: true}, want: []string{"Look at its output early with task_output"}},
 		{name: "no tasks", env: Env{Workspace: ws, NoTasks: true}, opts: []tools.ProcessOption{tools.WithoutTasks()},
-			want: []string{"with no task", "nothing here lists it"}, not: []string{"task_output", "becomes a task"}},
+			want: []string{"list shows the processes", "No message comes when a process ends"}, not: []string{"task"}},
 		{name: "served and no tasks", env: Env{Workspace: ws, Served: true, NoTasks: true}, opts: []tools.ProcessOption{tools.WithoutTasks()},
-			want: []string{"with no task"}, not: []string{"task_output"}},
+			want: []string{"No message comes when a process ends"}, not: []string{"task"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			set := build(t, c.env)

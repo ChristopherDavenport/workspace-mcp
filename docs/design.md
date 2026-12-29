@@ -16,7 +16,8 @@ the stage 1 plan above.
   - `Env` is what a set is built for: `Workspace` (an agentworkspace
     `Workspace`), `Files` (`*tools.Files`), `MaxReadBytes`, `Served` (the
     tools are served over MCP to a client in another process) and
-    `NoTasks` (the connection takes no MCP Tasks, as over HTTP). These
+    `NoTasks` (the connection takes no MCP Tasks, as over HTTP, so the
+    background tool offers `list`, `output`, `wait` and `stop` too). These
     are the fields of dax's `extension.ToolEnv` the executor sets.
   - `Set` is `ID` (such as `workspace-mcp/standard`), `Version` (such as
     `1`), `Tools []agenttool.Tool` in order, and `ReadOnly []string`.
@@ -28,7 +29,8 @@ the stage 1 plan above.
 - The standard set's builder is `toolset.Standard`, so `tools` stays
   free of `toolset`, with
   `StandardID = "workspace-mcp/standard"` and `StandardVersion = "1"`.
-  It builds `tools.BuiltinsWith` with `WithoutTasks` when `NoTasks`, and
+  It builds `tools.BuiltinsWith` with `WithoutTasks` when `NoTasks` (the
+  background tool offers every action, not `start` alone), and
   the harness's `Env.Process` options, and its read-only list is
   `read, glob, grep, ls, bash` (`tools.ReadOnly`).
 - `handshake`: the capability, standard library and

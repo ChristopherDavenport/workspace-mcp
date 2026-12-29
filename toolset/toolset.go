@@ -45,7 +45,8 @@ type Env struct {
 	// another process. The standard set is the same either way.
 	Served bool
 	// NoTasks is set when the connection takes no MCP Tasks, as over HTTP:
-	// a call makes no task, so the background tool's description says so.
+	// a call makes no task, so the background tool offers its own list,
+	// output, wait and stop (tools.WithoutTasks).
 	NoTasks bool
 	// Process are extra options a harness passes to the background tool,
 	// such as an exit notice or a process list. Standard appends them after
