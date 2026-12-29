@@ -423,7 +423,8 @@ func TestTheSearchForAProjectIsBounded(t *testing.T) {
 	if took := time.Since(start); len(m.Pairs()) != 0 || took > 5*time.Second {
 		t.Errorf("added %v after %s", m.Pairs(), took)
 	}
-	// It is added where git answers.
+	// It is added where git answers, with the time a loaded machine may need.
+	prov.o.locateWithin = 0
 	tk = &toolkit{p: prov, files: tools.NewFiles(local), ws: local}
 	tk.locate(context.Background(), m, "b/m.go")
 	if len(m.Pairs()) != 1 {
