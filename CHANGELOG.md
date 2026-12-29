@@ -58,6 +58,7 @@ versions may break the API.
 - Documented: what a stdio client that kills a box soon after it closes its input leaves, and what `sweep` does with it.
 - Dependencies: agentworkspace with `compose`, `mcpworkspace` and `tunnel`, whose refs carry a mark, and agenttool, `mcpclient` and `mcpserver` with `TaskRef`.
 - Fixed: `check_output` given the id of the task a check became says where the run's number is, in place of a JSON decoding error.
+- Added: package `rules`, whose `Matchers` say how a permission rule's specifier is matched against a call of each tool: `bash(git status:*)` by the command, `write(docs/**)` by the path, `check(check:run:*)` by the subject the call claims. A harness gives them to agentpolicy's `Build` and needs no table of its own.
 
 ## v0.0.35 - 2026-12-29
 

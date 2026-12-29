@@ -1269,6 +1269,9 @@ one through the box, and the sets `serve` offers send none.
   (the names a box puts in its `make` request and its statement, for the person
   to see; each brings its caches, offline variables and registry hosts wherever
   the project is), and `Observe`, the toolchains on the place's path.
+- `rules`: how a permission rule's specifier is matched for these tools
+  (`Matchers`, for agentpolicy's `Build`), so that a harness can take
+  `bash(git status:*)` or `write(docs/**)` from its person.
 - `unit`: MCP servers in containers of their own, a box's units. `box` takes
   them through an interface and imports no docker code.
 - `command`: `serve` and `box` as a library.

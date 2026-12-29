@@ -146,6 +146,10 @@ until it is switched to this one.
   and `Observe` runs each ecosystem's version command through the
   workspace's `Exec` from `/`. `offer` serves the statement and `connect`
   reads it. It imports no harness's package.
+- `rules`: the matchers a harness gives agentpolicy for the tools served here. A
+  table and no server's statement, so a rule holds while the server is away. It
+  imports agentpolicy alone, so its list of tools is spelled out, and its test holds
+  it against what is served: a new tool is added to it.
 - `internal/bind`: the binding both sides share. A `Local` builds a
   session's sets in one process (`Build`, with `Sets`, `Records` and
   `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool
