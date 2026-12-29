@@ -29,7 +29,17 @@ func TestTheServedTasksKeepTheirOutputWhileTheyRun(t *testing.T) {
 	if _, err := srv.session(); err != nil {
 		t.Fatal(err)
 	}
-	if want := (mcpserver.TasksOptions{KeepOutput: true}); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
-		t.Errorf("the server's tasks options = %+v, want %+v", got, want)
+	if len(got) != 1 {
+		t.Fatalf("tasks were added %d times, want once", len(got))
+	}
+	// FindTask is there, so that a relayed task keeps its id, and finds nothing.
+	if got[0].FindTask == nil {
+		t.Error("the server's tasks options have no FindTask")
+	} else if task, err := got[0].FindTask(t.Context(), "an id"); task != nil || err != nil {
+		t.Errorf("FindTask = %v, %v; want nothing", task, err)
+	}
+	got[0].FindTask = nil
+	if want := (mcpserver.TasksOptions{KeepOutput: true}); !reflect.DeepEqual(got[0], want) {
+		t.Errorf("the server's tasks options = %+v, want %+v", got[0], want)
 	}
 }

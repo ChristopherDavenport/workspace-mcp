@@ -5,6 +5,10 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: through a box, the task of a command `background` leaves running is served under the id that the call's text names. It was served under another one, so a client that used the id in the text was told that there is no such task. A task whose id is not a plain one (letters, digits, `-`, `_` and `.`, at most 128 bytes), or is that of a task still served, gets a fresh id as before.
+
 ## v0.0.31 - 2026-12-28
 
 - Added: over a workspace that follows links out of it (`workspace.WithFollowLinks`), a folder of links to clones elsewhere is served as one workspace. `glob` and `grep` from above a followed link search behind it, and the language servers and checks of the projects there are found; all are named by the link. Any other link to a directory is passed over, as before.

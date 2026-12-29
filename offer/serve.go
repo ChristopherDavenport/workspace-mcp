@@ -547,7 +547,7 @@ func (s *Server) session() (*sdk.Server, error) {
 	// relayed tool hands back read from the place that runs it. A task is
 	// kept as long as it runs, and then only for its end to be fetched
 	// (mcpserver's default TTL).
-	if _, err := addTasks(srv, mcpserver.TasksOptions{KeepOutput: true}); err != nil {
+	if _, err := addTasks(srv, mcpserver.TasksOptions{KeepOutput: true, FindTask: findNoTask}); err != nil {
 		return nil, err
 	}
 	// The facts method and its capability are the server's from the
@@ -560,6 +560,16 @@ func (s *Server) session() (*sdk.Server, error) {
 	srv.AddReceivingMiddleware(b.middleware)
 	return srv, nil
 }
+
+// findNoTask is the FindTask of a session's tasks. It finds nothing, so an id
+// the server does not serve is still not found; it is set for what setting it
+// does to a task a tool hands back, as a relay's does (package box): the task is
+// served under its own id, the one the tool's text names, and not a fresh one
+// that nothing the model reads names. What mcpserver asks for that holds here:
+// the server is one session's (session, ensure), so it has one caller, and a
+// task keeps the id it came with. That ids are unique is the relayed program's
+// word, and need not be true: a task whose id is served already gets a fresh one.
+func findNoTask(context.Context, string) (agenttool.Task, error) { return nil, nil }
 
 // builder builds one session's tools, on its server, when the session
 // starts: at its initialize, or, from a client of the protocol without

@@ -14,6 +14,7 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/check"
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 	"github.com/ChristopherDavenport/workspace-mcp/internal/bind"
+	"github.com/ChristopherDavenport/workspace-mcp/internal/taskwrap"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
@@ -180,7 +181,49 @@ func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) 
 	if err != nil {
 		return agenttool.Result{}, err
 	}
-	return x.Call(ctx, c)
+	res, err := x.Call(ctx, c)
+	if res.Task != nil && !plainID(res.Task.ID()) {
+		res.Task = unnamed(res.Task)
+	}
+	return res, err
+}
+
+// maxTaskID is the longest id a relayed task keeps; agenttool's are 32 bytes.
+const maxTaskID = 128
+
+// plainID says id is one the box serves a relayed task under. The id is the word
+// of the place's program, which the model can reach, and a client shows a task's
+// id and puts it in its own text for the model as the server's: so it may hold no
+// line break, control character or space to write more there than an id, nor be
+// long, nor need escaping in the URI its output is read at.
+func plainID(id string) bool {
+	if id == "" || len(id) > maxTaskID {
+		return false
+	}
+	for _, c := range []byte(id) {
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-', c == '_', c == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// unnamedTask is a relayed task without its id, which the box's server then
+// serves under a fresh one (mcpserver.TasksOptions.FindTask).
+type unnamedTask struct{ agenttool.Task }
+
+func (unnamedTask) ID() string      { return "" }
+func (u unnamedTask) About() string { return agenttool.AboutOf(u.Task) }
+func (unnamedTask) Wrapper() any    { return nil }
+
+// unnamed is t as an unnamedTask, with the optional interfaces t has.
+func unnamed(t agenttool.Task) agenttool.Task {
+	answers, _ := t.(agenttool.TaskAnswerer)
+	output, _ := t.(agenttool.TaskOutput)
+	notifies, _ := t.(agenttool.TaskNotifier)
+	return taskwrap.With(unnamedTask{t}, answers, output, notifies)
 }
 
 // BatchFacts reads the place's claims of the calls in one request when the
