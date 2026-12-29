@@ -123,7 +123,7 @@ until it is switched to this one.
   workspace is a `workspace.Local` (`Unwrap` is followed): names of variables
   never go over the wire, or a client could ask for any. It imports neither
   `connect` nor `offer`, and holds no permission: a harness decides before it calls.
-- `internal/redact`: what `servers` and `unit` offer their servers through: the
+- `internal/redact`: what `servers`, `unit` and `command` (`--servers`) offer their servers through: the
   secrets filter on standard output, and for standard error a writer
   (`writer.go`) that cleans (`internal/clean`), then redacts, and holds back only
   an end that may be the start of a secret, in any spelling the filter knows. It
@@ -224,7 +224,9 @@ until it is switched to this one.
   a name of its own (`Main`, `Serve`, `Box`, with its name, version, tool
   sets and the words that reach it, in `Options`): `serve`, which serves a
   directory's sets over MCP on standard input and output, with the MCP
-  servers `--servers` declares, and `box`, which
+  servers `--servers` declares (`proxy.go` serves their tools too with `--serve-servers`, for a client that
+  starts none: started once for all sessions, their own words kept to the log and out of the statement, and
+  nothing they say of their tools or ask passed on as serve's), and `box`, which
   serves package `box` the same way from a JSON config, with its hidden
   `box egress`, the place's egress proxy, and `box export-skill`. Linking
   it brings in `box` and agentworkspace's `checkout` and `container`, the

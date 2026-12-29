@@ -31,7 +31,7 @@ time from a shell, for a host that gives a model a shell but no MCP.
 ```
 workspace-mcp serve [--dir D] [--processes] [--max-read N] [--place F | --place-json J] [--observe]
                     [--kind K] [--ref R] [--host H] [--instance I] [--project P]
-                    [--pass-env NAME]... [--servers F]
+                    [--pass-env NAME]... [--servers F [--serve-servers]]
 workspace-mcp box --config F [--dir D] [--max-read N] [--allow-rw] [--allow-persistent]
 workspace-mcp <tool> [flags]        read, write, edit, glob, grep, ls or bash
 workspace-mcp export-skill <dir>    write <dir>/workspace-mcp/SKILL.md
@@ -97,7 +97,8 @@ runs, so pass only what is not secret.
 ### Declared MCP servers
 
 `--servers F` declares MCP servers that a client may start in the workspace and
-speak to over the connection. It needs `--processes`. The file is one JSON
+speak to over the connection. It needs `--processes`, or `--serve-servers`
+([below](#their-tools-for-any-client)). The file is one JSON
 object, with no unknown field and nothing after it:
 
 ```json
@@ -129,6 +130,36 @@ from its working directory (`python -m`, a config file there) runs what the
 tools may have written: declare only programs that do not. A program that looks
 up another by name, as a `#!/usr/bin/env` script does, searches the whole
 `PATH`, so keep relative entries and entries inside `--dir` out of it.
+
+#### Their tools for any client
+
+A client starts a declared server through this module's own methods, which a
+client that knows only MCP does not have. For such a client `--serve-servers`
+starts the servers with `serve` and offers their tools beside the others, each as
+`<server>__<tool>`. It is off by default, and with it `--servers` does not need
+`--processes`.
+
+- The client's first answer waits for the servers to start, all at once and for
+  20 seconds at the most. One that does not start is left out, and a line of the
+  place statement (the server's instructions) names it. Why goes to standard
+  error, with what the servers write there, each line after its server's name.
+- A tool that cannot be served is left out too, and counted in that statement: one
+  whose whole name is not 1 to 64 of `A-Z a-z 0-9 _ -`, one listed twice, one
+  with a schema that is not an object's or with more than 32 KiB of description and
+  schema, and what comes after a server's first 256.
+- The tools are those listed at the start. A server that ends is started again by
+  the next call, whose result says so. A tool that its server has changed since is
+  refused until `serve` starts again.
+- What a server says for itself does not reach the client, which would take it as
+  this server's word: its questions, instructions, titles, and the hints and claims
+  of its tools. Every tool is listed as one that may destroy, reads what others
+  wrote and sends what it is given. Its description is the server's text. Its
+  resources, prompts, events and tasks are not served either: a call answers when
+  its work is done. A client that can start the servers itself loses none of these,
+  so do not give it the option.
+- To the client's permissions a server's tool is one more tool of this server.
+- The servers end with `serve`. One that is killed (`SIGKILL`) cannot end them: they,
+  and what they started, may be left running.
 
 The one-call form is a toolbundle program (package `bundle`). It acts in the
 current directory, and each call is its own process, so `background` is left

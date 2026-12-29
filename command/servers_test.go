@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -25,7 +26,16 @@ import (
 const asServerEnv = "WORKSPACE_MCP_TEST_SERVER"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(asServerEnv) != "" {
+	switch os.Getenv(asServerEnv) {
+	case "":
+	case "proxied":
+		os.Exit(proxiedServer())
+	case "many":
+		os.Exit(manyTools())
+	case "silent":
+		_, _ = io.Copy(io.Discard, os.Stdin) // it never answers
+		os.Exit(0)
+	default:
 		os.Exit(testServer())
 	}
 	os.Exit(m.Run())
@@ -212,6 +222,7 @@ func TestServeRefusesAServersDeclaration(t *testing.T) {
 	}
 	cases := []refusal{
 		{"without --processes", []string{"--servers", outside}, "--servers needs --processes"},
+		{"--serve-servers without --servers", []string{"--serve-servers"}, "(--serve-servers) needs Servers (--servers)"},
 		{"inside the served directory", []string{"--processes", "--servers", inside}, "outside the served directory"},
 		{"a link into it", []string{"--processes", "--servers", intoDir}, "outside the served directory"},
 		{"a link inside it", []string{"--processes", "--servers", innerLink}, "outside the served directory"},

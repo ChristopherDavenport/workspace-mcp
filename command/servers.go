@@ -17,6 +17,7 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/internal/redact"
 )
 
 // The MCP servers serve --servers declares: programs the served workspace
@@ -236,7 +237,7 @@ func checkOwn(info fs.FileInfo) error {
 // whose methods it keeps, and a workspace.ServerProvider of them.
 type withServers struct {
 	*workspace.Local
-	offering *workspace.Offering
+	offering *redact.Offering // no secrets: for the cleaning of standard error
 }
 
 var (
@@ -259,7 +260,7 @@ func declare(local *workspace.Local, servers []handshake.DeclaredServer, program
 			Command: workspace.Command{Args: append([]string{programs[i]}, s.Args...), Env: env},
 		}
 	}
-	offering, err := workspace.Offer(local, offered)
+	offering, err := redact.Offer(local, offered)
 	if err != nil {
 		return withServers{}, err
 	}

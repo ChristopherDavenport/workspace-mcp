@@ -47,6 +47,8 @@ versions may break the API.
 - Added: groups, places that share a network and reach each other by name, and nothing else that way. The box's `make` and `derive` take `group` and `member`, allowed by the config's `allow.groups` (`box.Allow.Groups`; off by default). A config that sets it must be a file of your own outside `--dir`. `connect.BoxMake` and `connect.BoxDerive` have them as `Group` and `Member`. The maker offering's `make` takes `group` (`maker.GroupArgs`). The network needs the runtime `runc`, and sessions of one server (`--listen`). See "Groups" in the README.
 - Changed: `place.Render` says of an internal network that what the notes name is on it, beside the services if there are any.
 - Dependencies: agentworkspace, with groups.
+- Added: `serve --serve-servers` (`ServeOptions.ServeServers`) starts the servers `--servers` declares and serves their tools as `<server>__<tool>`, for a client that knows only MCP. Off by default. A server that does not start within 20 seconds is left out and named in the place statement, as is the number of its tools that cannot be served. A server's questions and what it claims for its tools are not passed on: each is listed as open to the world and destructive. `--servers` with it does not need `--processes`.
+- Changed: what a server declared with `--servers` writes to standard error is cleaned of terminal control characters by `serve`, before it goes to the client that started it.
 
 ## v0.0.35 - 2026-12-29
 
