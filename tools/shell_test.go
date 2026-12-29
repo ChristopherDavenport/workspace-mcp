@@ -118,7 +118,7 @@ func TestTheSubjectsOfAnAskedCommandAreWhatBashRuns(t *testing.T) {
 		{"the line goes on after <<", "cat <<A > /x; touch /y\nit's\nA", []string{"cat", "cat <<A", "it's", "touch /y", "write:/x"}},
 		{"two bodies, <<- strips tabs", "cat <<-A <<\"B\"\na'\n\tA\nb\"\nB\ntouch /z", []string{"cat", "cat <<-A <<\"B\"", "a'", "b\"", "touch /z"}},
 		{"a body never closed runs to the end", "cat <<EOF\nit's", []string{"cat", "cat <<EOF", "it's"}},
-		{"<<< is a here-string, not a body", "cat <<< 'x'\ntouch /w", []string{"cat", "cat <<< 'x'", "x", "touch /w"}},
+		{"<<< is a here-string, not a body", "cat <<< 'x'\ntouch /w", []string{"cat", "cat <<< 'x'", "touch /w"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

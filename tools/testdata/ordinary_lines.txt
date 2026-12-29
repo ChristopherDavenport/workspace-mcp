@@ -1,0 +1,238 @@
+cat > Dockerfile <<'EOF'
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/app /usr/local/bin/app
+ENTRYPOINT ["/usr/local/bin/app"]
+EOF
+docker build -t app .
+----
+cat <<EOF > Dockerfile
+FROM golang:$GO_VERSION
+RUN apt-get update && rm -rf /var/lib/apt/lists/*
+RUN go build -o /app ./cmd/app; rm -rf /root/.cache
+EOF
+----
+cat > main.go <<'EOF'
+package main
+
+import "fmt"
+
+// main says it's done, and doesn't return `nil`.
+func main() {
+	re := `^\s*(rm|mv) "x"$`
+	for i := 0; i < 3; i++ {
+		fmt.Printf("%d%%\t%q\n", i, re)
+	}
+	ch := make(chan<- int, 1)
+	ch <- 1
+}
+EOF
+gofmt -l . && go vet ./...
+----
+python3 - <<'EOF'
+import json, re
+d = {"a": [1, 2], 'b': "it's"}
+print(json.dumps(d, indent=2)); s = re.sub(r"\$\((.*?)\)", r'\1', "$(x)")
+if s != "x" and not (len(s) > 3):
+    raise SystemExit(f"bad: {s!r}")
+EOF
+----
+python3 -c 'import sys, json; d = json.load(sys.stdin); print(d["a"][0])' < x.json
+----
+cat > config.json <<'EOF'
+{
+  "name": "it's (a) test",
+  "scripts": {"clean": "rm -rf dist && echo done", "build": "tsc -p ."},
+  "files": ["src/**/*.ts", "!src/**/*.test.ts"]
+}
+EOF
+jq . config.json
+----
+cat > .github/workflows/ci.yml <<'EOF'
+name: ci
+on: {push: {branches: [main]}}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          make check
+          docker rm -f db || true
+        env:
+          TOKEN: ${{ secrets.TOKEN }}
+      - run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+EOF
+----
+psql "$DATABASE_URL" <<'SQL'
+BEGIN;
+DELETE FROM t WHERE name = 'it''s' AND (a > 1 OR b < 2); -- remove
+INSERT INTO t (a, b) VALUES (1, E'x\ny');
+COMMIT;
+SQL
+----
+psql -v ON_ERROR_STOP=1 <<SQL
+SELECT count(*) FROM "${TABLE}" WHERE created_at > now() - interval '1 day';
+SQL
+----
+cat >> README.md <<'EOF'
+
+## Clean up
+
+Don't run `rm -rf /`; use:
+
+```sh
+make clean && rm -rf build
+```
+
+| a | b |
+|---|---|
+| `x` | (y) |
+
+> It's *fine* (mostly) & "quoted" -- see [docs](https://example.com/a?b=c#d).
+EOF
+----
+cat > script.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+if [[ -f x ]]; then echo "it's there"; fi
+EOF
+chmod +x script.sh
+----
+git commit -m "$(cat <<'EOF'
+Drop the cache on start
+
+rm -rf of the directory isn't enough: the index (see #12) keeps
+`old` entries. Now the index goes too.
+
+Co-Authored-By: A <a@example.com>
+EOF
+)"
+----
+git commit -m "$(cat <<EOF
+Release $VERSION
+
+rm x is no longer needed (it's gone)
+EOF
+)"
+----
+git add -A && git commit -q -F - <<'EOF' && git log --oneline -1
+fix(parser): don't drop the last "token"
+
+The lexer's `next()` returned early; see (#34) & friends.
+EOF
+----
+git commit -m "fix: don't rm the cache (see #12)" -m 'rm -rf is gone; "quoted" `too`'
+----
+gh pr create --title "Fix the parser (again)" --body "$(cat <<'EOF'
+## Summary
+- it's `rm`-free now
+rm x
+
+## Test plan
+- [ ] `go test ./...`
+EOF
+)"
+----
+msg=$(cat - <<'EOF'
+rm x
+EOF
+)
+echo "$msg"
+----
+awk -F: '$3 >= 1000 && $1 != "nobody" { printf "%s\t%s\n", $1, $6; n++ } END { print n " users" }' /etc/passwd
+----
+awk 'NR==FNR { a[$1]=$2; next } ($1 in a) { print a[$1], $0 > "out.txt" }' x.txt y.txt
+----
+git log --format='%h %an' | awk '{ c[$2]++ } END { for (n in c) print c[n], n }' | sort -rn | head -5
+----
+jq -r '.items[] | select(.a > 1 and (.b | test("^x(y|z)$"))) | "\(.name)\t\(.id)"' x.json | sort -u
+----
+curl -s "https://api.example.com/v1/items?page=1&per_page=100" | jq '.[] | {id, name: (.name // "none")}'
+----
+curl -sS -X POST -H 'Content-Type: application/json' -d '{"a": "it'\''s", "b": [1, 2]}' "$URL/x" -w '\n%{http_code}\n'
+----
+find . -name '*.go' -not -path './vendor/*' -print0 | xargs -0 grep -ln 'TODO(' | sort
+----
+find . \( -name '*.log' -o -name '*.tmp' \) -mtime +7 -exec ls -la {} \; 2>/dev/null
+----
+find . -type f -name "*.md" -exec sed -i 's/foo(\(.*\))/bar(\1)/g' {} +
+----
+while IFS= read -r -d $'\0' f; do echo "$f"; done < <(find . -name '*.txt' -print0)
+----
+printf $'\e[31m%s\e[0m\n' "red"; printf $'a\tb\n' | cut -d $'\t' -f 2
+----
+IFS=$'\n' read -r -d '' -a lines < <(git status --short && printf '\0'); echo "${#lines[@]}"
+----
+grep -rn --include='*.go' $'\t//' . | head; tr -d $'\r' < a.txt > b.txt
+----
+for f in *.txt; do mv -- "$f" "${f%.txt}.md"; done
+----
+for i in $(seq 1 5); do curl -fsS localhost:8080/healthz && break || sleep 1; done
+----
+for ((i = 0; i < 10; i++)); do printf '%d ' "$((i * 2))"; done; echo
+----
+declare -A m; m["a.b"]=1; m['c']=2; for k in "${!m[@]}"; do echo "$k=${m[$k]}"; done
+----
+files=(a.go b.go); files+=("c d.go"); echo "${files[@]:1}" "${#files[@]}" "${files[-1]}"
+----
+arr=(
+  one   # the first
+  "two" # the second
+)
+echo "${arr[*]}"
+----
+(cd sub && make)#done
+----
+(cd web && npm ci && npm run build) 2>&1 | tail -20
+----
+if ! git diff --quiet; then echo "dirty"; else echo "clean"; fi
+----
+if [[ "$x" =~ ^v([0-9]+)\.([0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; fi
+----
+if [[ $a == *.go && ! -e "$b" || ( -n $c && $d -gt 3 ) ]]; then echo yes; fi
+----
+case "$1" in -h|--help) usage ;; v[0-9]*) echo "$1" ;; *) echo "bad: $1" >&2; exit 1 ;; esac
+----
+echo "${NAME:-default}" "${X:-'default'}" "${HOME}/x" "${p##*/}" "${p%/*}" "${s//\//_}" "${s//'"'/}" ${T:-'{"a": 1}'}
+----
+DATE=$(date +%F) VERSION="$(git describe --tags --always)" make release
+----
+export PATH="$HOME/go/bin:$PATH" GOFLAGS=-mod=readonly; go test ./... 2>&1 | tee /tmp/x.log | tail -40
+----
+diff <(sort a.txt) <(sort b.txt) || true
+----
+cmd1 && { echo ok; cmd2; } || { echo "failed: $?" >&2; exit 1; }
+----
+trap 'kill $pid 2>/dev/null' EXIT; server & pid=$!; sleep 1; curl localhost:8080
+----
+ssh host 'cd /srv/app && git pull && systemctl restart app'
+----
+ssh host <<'EOF'
+cd /srv/app && git pull
+systemctl restart app
+EOF
+----
+sed -n '10,20p' f.go; sed -i -e 's/a/b/' -e "s|$x|$y|g" f.go
+----
+sed -i '/^rm x$/d; s/\(a\)\n/\1/' f.txt; perl -pe 's/(\d+)/$1+1/ge' f.txt
+----
+$SUDO apt-get install -y jq && $DOCKER ps -a
+----
+tar czf - dir | ssh host "tar xzf - -C /tmp"; echo `date` "`git rev-parse HEAD`"
+----
+make -j"$(nproc)" CFLAGS="-O2 -DX=\"y\"" 2> >(grep -v warning >&2)
+----
+node -e 'const a = {b: (x) => `v${x}`}; console.log(a.b(1), "rm x")'
+----
+git status # rm x is not run (it's a comment)
+git diff --stat
+----
+echo "a (b) & c; rm x" 'rm x' \"rm\" x\;y
+----
+tee -a notes.txt <<-EOF
+	Today: $(date +%F)
+	It costs \$5 (or \`x\`)
+	EOF
