@@ -101,12 +101,9 @@ func (o Options) NewBoxServer(ctx context.Context, b BoxServerOptions) (*BoxServ
 		if err != nil {
 			return fail(err, false)
 		}
-		units, err := unit.New(list, unit.Options{
-			Proxy:   &container.ProxySidecar{Binary: self, Args: o.words("box", "egress")},
-			LockDir: cfg.LockDir,
-			Labels:  o.unitLabels(),
-			Docker:  o.docker,
-		})
+		uo := o.unitOptions(cfg.LockDir)
+		uo.Proxy = &container.ProxySidecar{Binary: self, Args: o.words("box", "egress")}
+		units, err := unit.New(list, uo)
 		if err != nil {
 			return fail(err, true)
 		}

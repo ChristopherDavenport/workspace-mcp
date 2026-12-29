@@ -7,6 +7,7 @@ package redact
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strconv"
 	"strings"
@@ -43,11 +44,15 @@ func Offer(ws workspace.Starter, list []workspace.OfferedServer) (*Offering, err
 
 // StartServer starts the server called name. What it writes to standard error
 // reaches stderr as it comes, but for an end that may be the start of a secret,
-// which waits for what follows, or for the server's end.
+// which waits for what follows, or for the server's end. A stderr that stalls holds
+// up neither the server nor its end: one more than a megabyte behind, or two
+// seconds at the end, is cut, and told so once it takes writes again. An error has no
+// value of a secret in its text.
 func (o *Offering) StartServer(ctx context.Context, name string, stderr io.Writer) (workspace.Process, error) {
 	s, ok := o.servers[name]
 	if !ok || stderr == nil {
-		return o.Offering.StartServer(ctx, name, stderr)
+		p, err := o.Offering.StartServer(ctx, name, stderr)
+		return p, Error(err, valuesOf(s))
 	}
 	// The offering's filter reads a line at a time, which standard error need
 	// not have: it goes around it, to a writer that cuts as it can.
@@ -59,10 +64,31 @@ func (o *Offering) StartServer(ctx context.Context, name string, stderr io.Write
 	p, err := one.StartServer(ctx, name, nil)
 	if err != nil {
 		w.flush()
-		return nil, err
+		return nil, Error(err, valuesOf(s))
 	}
 	return &flushed{Process: p, w: w}, nil
 }
+
+// Error is err with values, by the secrets' names, out of its text. When there
+// were any, errors.Is still reaches err, and nothing reaches its text.
+func Error(err error, values map[string]string) error {
+	if err == nil {
+		return nil
+	}
+	msg := redactor(values).String(err.Error())
+	if msg == err.Error() {
+		return err
+	}
+	return redactedError{msg, err}
+}
+
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e redactedError) Error() string        { return e.msg }
+func (e redactedError) Is(target error) bool { return errors.Is(e.err, target) }
 
 // errorTo is a workspace whose processes write their standard error to w.
 type errorTo struct {

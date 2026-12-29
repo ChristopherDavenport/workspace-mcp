@@ -779,7 +779,7 @@ it, and what it started ends with the session.
 | `image` | the unit's image, on the docker host already: nothing is pulled (required) |
 | `command` | the program and its arguments; a bare name is looked up on the image's `PATH` (required) |
 | `env` | variables that are not secret, over the image's |
-| `secrets` | names of variables of the box's environment whose values the unit is given |
+| `secrets` | names of variables of the box's environment whose values the unit is given; a value needs a line of 8 bytes or more, or the unit does not start, and a shorter line of it is not redacted |
 | `network.allow` | the hosts the unit may reach, through the egress proxy; none is no network |
 | `runtime` | `runsc` (the default), `kata` or `runc` |
 | `user` | the `uid:gid` it runs as; empty is this process's, which may not be root |

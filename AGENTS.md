@@ -207,7 +207,9 @@ until it is switched to this one.
   `workspace-mcp/service` (`services`, `service_logs`, `service_restart`) runs over the maker's `ServiceRunner`.
 - `unit`: MCP servers in containers of their own (a box's units): a `Set` of
   `Unit`s over `container.Starter`, offered through `internal/redact`, with each unit's place statement and the
-  digest of the declaration. It imports agentworkspace's root and
+  digest of the declaration. A unit's one starter is kept, and its secrets (`Secret`, a function) are read at each start
+  into an offering of that start alone, so a process is redacted of what it was given. `Sweep` (`sweep.go`) removes what
+  dead units with the program's labels left; `command` and harnesses call it. It imports agentworkspace's root and
   `container`, and nothing of `box`.
 - `maker`: the maker offering: a `workspace.Maker`'s methods as seven MCP
   tools, served outside the place: `Set` (a set for the harness: `make`, `return`,

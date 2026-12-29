@@ -28,6 +28,8 @@ type fakeDocker struct {
 	failImage string
 	// failCreate fails every create with this on standard error.
 	failCreate string
+	// failList fails every ps with this on standard error.
+	failList string
 	// program runs as the container's first process.
 	program func(env map[string]string, stdin io.Reader, stdout, stderr io.Writer)
 }
@@ -181,6 +183,11 @@ func (f *fakeDocker) RunEnv(ctx context.Context, env, args []string, stdin io.Re
 		f.mu.Unlock()
 		return 0, nil
 	case "ps":
+		if f.failList != "" {
+			return fail(f.failList)
+		}
+		return 0, nil
+	case "volume":
 		return 0, nil
 	case "run":
 		return say("sidecar")

@@ -226,7 +226,7 @@ func TestBoxSweepsDeadUnitContainersAtStart(t *testing.T) {
 		return 0, nil
 	}}
 	b := startBox(t, root, "", f)
-	want := "workspace-mcp box: sweep: removed the unit containers a box left: agentworkspace-proc-dead\n"
+	want := "workspace-mcp box: sweep: removed the unit containers a dead session left: agentworkspace-proc-dead\n"
 	waitFor(t, "line about the removed container", func() bool { return strings.Contains(b.stderr.String(), want) })
 	if code := b.end(t); code != 0 {
 		t.Errorf("exit %d\nstderr: %s", code, b.stderr)
@@ -302,7 +302,7 @@ func TestBoxServesWhenTheSweepFails(t *testing.T) {
 }
 
 // TestBoxDoesNotWaitForTheSweep: a client initializes while the sweep's docker
-// command does not answer, and the box's end cuts the sweep short.
+// command does not answer, and the box's end cuts the sweep short, without a word.
 func TestBoxDoesNotWaitForTheSweep(t *testing.T) {
 	f := &fakeDocker{handle: func(ctx context.Context, _ []string, _, _ io.Writer) (int, error) {
 		<-ctx.Done()
@@ -313,9 +313,8 @@ func TestBoxDoesNotWaitForTheSweep(t *testing.T) {
 	if code := b.end(t); code != 0 {
 		t.Errorf("exit %d\nstderr: %s", code, b.stderr)
 	}
-	want := "workspace-mcp box: sweep: cut short (context canceled); the next start sweeps again\n"
-	if got := b.stderr.String(); got != want {
-		t.Errorf("standard error %q, want %q", got, want)
+	if got := b.stderr.String(); got != "" {
+		t.Errorf("standard error %q, want nothing", got)
 	}
 }
 

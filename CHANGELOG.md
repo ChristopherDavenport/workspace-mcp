@@ -34,6 +34,9 @@ versions may break the API.
 - Added: `connect.Box`, the client of a box server's own tools for a harness: `Sweep`, `Make`, `Derive`, `Reopen`, `Return`, `Abandon`, `Bring`, `Land`, `Drop` and `Derived`, over a `Remote` or, with `connect.CallerOf`, an agenttool `mcpclient` connection. `BoxReturned.Summary` says in plain lines what came back and whether the checks cover it.
 - Changed: an error of `connect.Maker` has its reason (`connect.Reason`), and one that ran as a task says "this client does not wait for", not "the maker client".
 - Added: `box.Server.Dial`, a connection to the server in process, one session for each connect, which lives until its client or the server closes it. A `connect.Dialer` is itself a transport, dialed as its client connects.
+- Security: the error of a server that did not start is redacted of the secrets it was given, as what it writes is. Docker's words for a container it could not make are in it.
+- Changed (breaking): a `unit.Unit`'s `Secrets` are functions (`unit.Secret`), called at each start, so a value that changed is the next start's. What a process writes is searched for the values it was given itself. `unit.Value` is the secret of a value already read. A value that is empty, or has no line of 8 bytes without the white space around it, fails the start, as package `servers` has it: a unit with a short one, such as `ab`, started, and every `ab` in its messages was replaced.
+- Added: `unit.Sweep` removes what the units of a program that died left. The box command's own sweep is this one, with its words: "removed the unit containers a dead session left", "the units' containers were not all swept in 2m0s; the next start sweeps again", and nothing when the box's end cuts it short.
 
 ## v0.0.35 - 2026-12-29
 

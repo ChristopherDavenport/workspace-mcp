@@ -94,9 +94,9 @@ func boxUnits(servers []boxServer) ([]unit.Unit, error) {
 				return nil, fmt.Errorf("server %q: its secret %s is not set in the environment", s.Name, name)
 			}
 			if u.Secrets == nil {
-				u.Secrets = map[string]string{}
+				u.Secrets = map[string]unit.Secret{}
 			}
-			u.Secrets[name] = v
+			u.Secrets[name] = unit.Value(v)
 			named = append(named, name)
 		}
 		units = append(units, u)
