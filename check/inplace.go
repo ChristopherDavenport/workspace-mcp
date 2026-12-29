@@ -124,17 +124,7 @@ func NewInPlace(f *tools.Files, stateDir string, kept int) (*InPlace, error) {
 	if err := os.Chmod(stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	p := &InPlace{files: f, stateDir: stateDir, kept: kept, mine: map[int]bool{}}
-	ents, err := os.ReadDir(runs)
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range ents {
-		if n, err := strconv.Atoi(e.Name()); err == nil && n > p.seq {
-			p.seq = n
-		}
-	}
-	return p, nil
+	return &InPlace{files: f, stateDir: stateDir, kept: kept, mine: map[int]bool{}}, nil
 }
 
 // errSeveralRepos is a plan whose commands run in more than one repository: no
@@ -364,24 +354,49 @@ const staleRun = 24 * time.Hour
 
 // newRunDir makes the directory of the next run. Another process serving the same
 // directory shares the state directory, so the number is taken by making the
-// directory, and a number that is taken (the directory exists) is passed over.
+// directory, and a number that is taken (the directory exists) is passed over. So
+// is one below the highest there is: the other may have had it and evicted it, and
+// a run's number must not come to name another run. Eviction leaves the highest.
 func (p *InPlace) newRunDir() (string, error) {
 	runs := filepath.Join(p.stateDir, "runs")
 	for range 1000 {
-		p.seq++
+		last, err := lastRun(runs)
+		if err != nil {
+			return "", err
+		}
+		p.seq = max(p.seq, last) + 1
 		dir := filepath.Join(runs, strconv.Itoa(p.seq))
-		err := os.Mkdir(dir, 0o700)
-		switch {
-		case err == nil:
+		if err := os.Mkdir(dir, 0o700); errors.Is(err, fs.ErrExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		// The other may have taken this number and gone past it since it was chosen.
+		if last, err = lastRun(runs); err == nil && last <= p.seq {
 			p.mine[p.seq] = true
 			return dir, nil
-		case errors.Is(err, fs.ErrExist):
-			continue
-		default:
+		}
+		_ = os.Remove(dir)
+		if err != nil {
 			return "", err
 		}
 	}
 	return "", errors.New("check: no free run number")
+}
+
+// lastRun is the highest number of a run in runs, 0 when there is none.
+func lastRun(runs string) (int, error) {
+	ents, err := os.ReadDir(runs)
+	if err != nil {
+		return 0, err
+	}
+	last := 0
+	for _, e := range ents {
+		if n, err := strconv.Atoi(e.Name()); err == nil {
+			last = max(last, n)
+		}
+	}
+	return last, nil
 }
 
 // evict removes the output of the runs older than the last kept, but only the runs

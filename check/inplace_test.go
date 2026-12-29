@@ -458,6 +458,39 @@ func TestTwoProcessesOnOneDirectoryShareTheStateDirSafely(t *testing.T) {
 	}
 }
 
+// A number the other process had and evicted is not given to a new run: what was
+// told of that number would then name another run's output.
+func TestAnEvictedRunsNumberIsNotTakenByTheOtherProcess(t *testing.T) {
+	ws, err := workspace.NewLocal(t.TempDir(), tools.DefaultEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	f := tools.NewFiles(ws)
+	state := filepath.Join(t.TempDir(), "state")
+	a, err := check.NewInPlace(f, state, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := check.NewInPlace(f, state, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last workspace.RunResult
+	for range 3 { // 1 and 2 are evicted
+		if last, err = a.Run(context.Background(), run(sh("echo hi"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := b.Run(context.Background(), run(sh("echo hi")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := filepath.Base(res.Dir); got != "4" {
+		t.Errorf("the run after %s of the other process is %s, want 4", filepath.Base(last.Dir), got)
+	}
+}
+
 // The status and the output of a run say that an in-place result is not proof.
 func TestEveryResultOfAnInPlaceCheckSaysItIsNotDefinitive(t *testing.T) {
 	k := newKit(t, map[string]string{"a": "a"}, true, plans(), 0, 0)
