@@ -24,6 +24,13 @@ versions may break the API.
 - Changed: the language tools but `language_server` are marked read-only, so a client that gives an agent the read-only tools gives it these.
 - Changed: the language set is version 2. A box refuses a place whose program serves version 1, so make the image's `workspace-mcp` and the host's the same release.
 - Changed: gopls is started with `diagnosticsDelay` 0, so that what an edit breaks in another package is known in a fraction of a second.
+- Security: a unit's standard error is cleaned of control characters and then redacted again. A server that put a control character inside its secret's value got it past the redaction, and a client that cleans what it shows joined it up.
+- Security: a unit's secret of several lines, such as a key file, passed the redaction whole, since the filter reads a line at a time. Each line of 8 bytes or more is redacted by itself now, on both outputs. A shorter line of such a value is not redacted: it would be found inside the unit's own messages.
+- Security: a unit's secret with white space around it passed the redaction where it was written without, as docker does in an error. It is redacted both ways, as is each line of it.
+- Added: package `servers` starts an MCP server that is a command in a workspace, on this machine or over a connection: `Transport` is one server as a client's transport, started anew at each connect, and `Offer` several, by name. A server may be given secrets from this process's environment. They are redacted from what it writes, and refused where the workspace is not this machine's (`ErrSecret`).
+- Added: `connect.Remote.Workspace`, the workspace of a connection as an agentworkspace `Workspace`: its files read-only, its commands, processes, ports and servers. A write is `connect.ErrReadOnly`.
+- Changed: text from a server or a project that a result shows also loses the direction marks U+061C, U+200E and U+200F, and a byte that is not UTF-8 shows as U+FFFD. A service's log, a command's kept output and a check's description are cut between characters, not inside one.
+- Changed: a unit's standard error is passed on as it is written, not a line at a time, so a prompt without a newline is seen. An end that may be the start of a secret waits for what follows it, or for the unit's end. A reader of it that stalls holds up neither the unit nor its end: past a megabyte, or two seconds after the end, it is cut, with a line that says so.
 
 ## v0.0.35 - 2026-12-29
 

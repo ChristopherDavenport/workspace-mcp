@@ -29,9 +29,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ChristopherDavenport/agentredact/secrets"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/container"
+
+	"github.com/ChristopherDavenport/workspace-mcp/internal/redact"
 )
 
 // The limits a unit takes for each field of Unit.Limits it leaves zero.
@@ -132,7 +133,7 @@ type unit struct {
 
 	mu      sync.Mutex // held while the starter is made
 	starter *container.Starter
-	offer   *workspace.Offering
+	offer   *redact.Offering
 }
 
 // New checks units and returns their Set. It makes nothing: no container, no
@@ -314,7 +315,7 @@ func (s *Set) StartServer(ctx context.Context, name string, stderr io.Writer) (w
 }
 
 // offering is u's starter, offering u as a server, made once.
-func (s *Set) offering(ctx context.Context, u *unit) (*workspace.Offering, error) {
+func (s *Set) offering(ctx context.Context, u *unit) (*redact.Offering, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if s.isClosed() {
@@ -371,25 +372,17 @@ func (s *Set) offering(ctx context.Context, u *unit) (*workspace.Offering, error
 	for _, name := range cfg.SecretEnv {
 		entries = append(entries, name+"="+u.secrets[name])
 	}
-	offer, err := workspace.Offer(starter, []workspace.OfferedServer{{
+	offer, err := redact.Offer(starter, []workspace.OfferedServer{{
 		Server:  workspace.Server{Name: u.name, Description: u.description},
 		Command: workspace.Command{Args: u.command, Env: entries},
 		Secrets: cfg.SecretEnv,
-	}}, workspace.WithOutputFilter(filter))
+	}})
 	if err != nil {
 		starter.Close()
 		return nil, err
 	}
 	u.starter, u.offer = starter, offer
 	return offer, nil
-}
-
-// filter reads a secret-holding unit's standard output or standard error: each
-// secret's value, in every spelling a JSON encoder writes it in, is replaced
-// by "[REDACTED NAME]", a line at a time. It is a backstop: a value the server
-// encodes otherwise passes.
-func filter(_ string, values map[string]string, r io.Reader) io.Reader {
-	return secrets.New(values).Reader(r, nil)
 }
 
 // Place is the made part of the place statement the unit called name is in:

@@ -1179,6 +1179,12 @@ one through the box, and the sets `serve` offers send none.
 - `connect`: its client, and the same sets in process with no wire.
   `Remote.Place` reads the place statement a server serves, and `SSH` dials
   a directory on another machine.
+  `Remote.Workspace` is the workspace itself: files to read, commands and
+  servers to start.
+- `servers`: starts an MCP server that is a command in a workspace, here or
+  over a connection, as a client's transport (`Transport`), or offers several
+  by name (`Offer`). A server's secrets are redacted from what it writes and
+  stay on this machine.
 - `place`: the place statement: `Render`, the one fixed text a model reads,
   `Declared`, the ecosystems a local project declares at its root or below it
   (the names a box puts in its `make` request and its statement, for the person

@@ -112,6 +112,8 @@ func TestASecretIsInOneDockerProcessAloneAndFilteredFromOutput(t *testing.T) {
 		quoted, _ := json.Marshal(env["TOKEN"])
 		fmt.Fprintf(stdout, "raw %s json %s\n", env["TOKEN"], quoted)
 		fmt.Fprintf(stderr, "raw %s json %s\n", env["TOKEN"], quoted)
+		// A control character inside the value, which cleaning would join up.
+		fmt.Fprintf(stderr, "split %s\a%s\n", env["TOKEN"][:3], env["TOKEN"][3:])
 		fmt.Fprintf(stdout, "home %s over %s path %s\n", env["HOME"], env["OVER"], env["PATH"])
 		io.Copy(io.Discard, stdin)
 	}
@@ -148,7 +150,7 @@ func TestASecretIsInOneDockerProcessAloneAndFilteredFromOutput(t *testing.T) {
 	if got[0] != want {
 		t.Errorf("standard output %q, want %q", got[0], want)
 	}
-	if stderr.String() != want {
+	if want += "split [REDACTED TOKEN]\n"; stderr.String() != want {
 		t.Errorf("standard error %q, want %q", stderr.String(), want)
 	}
 	// The program was given the image's environment, HOME over it, and the
@@ -258,6 +260,45 @@ func TestCloseEndsTheProcessesAndRefusesAStart(t *testing.T) {
 	}
 	if _, err := s.StartServer(ctxT(t), "echo", nil); !errors.Is(err, fs.ErrClosed) {
 		t.Errorf("start after close: %v, want fs.ErrClosed", err)
+	}
+}
+
+// stalled is a standard error nobody reads.
+type stalled struct {
+	once         sync.Once
+	entered, let chan struct{}
+}
+
+func (s *stalled) Write(p []byte) (int, error) {
+	s.once.Do(func() { close(s.entered) })
+	<-s.let
+	return len(p), nil
+}
+
+// A unit's end does not wait for whoever reads its standard error.
+func TestAUnitEndsThoughItsStandardErrorStalls(t *testing.T) {
+	f := newFake(t)
+	f.program = func(_ map[string]string, stdin io.Reader, _, stderr io.Writer) {
+		io.WriteString(stderr, "hello\n")
+		io.WriteString(stderr, "more\n")
+		io.Copy(io.Discard, stdin)
+	}
+	s := newSet(t, options(t, f), plain("echo"), secretive("api", "api.example.com"))
+	for _, name := range []string{"echo", "api"} {
+		sink := &stalled{entered: make(chan struct{}), let: make(chan struct{})}
+		defer close(sink.let)
+		p, err := s.StartServer(ctxT(t), name, sink)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-sink.entered
+		ended := make(chan struct{})
+		go func() { defer close(ended); p.Close(); p.Wait() }()
+		select {
+		case <-ended:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("%s: Close or Wait has not returned", name)
+		}
 	}
 }
 

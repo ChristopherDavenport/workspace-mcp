@@ -29,10 +29,11 @@ until it is switched to this one.
   `agentpolicy` too. `command` also imports agentworkspace's
   `checkout` and `container` (the box command's docker maker and its egress proxy) and
   `compose` (the nested module that reads a services file), with `box` and `unit`. `unit`
-  imports agentworkspace's root and `container`, and agentredact's `secrets`
+  imports agentworkspace's root and `container`. `internal/redact` alone
+  imports agentredact's `secrets`
   module (`github.com/ChristopherDavenport/agentredact/secrets`, which
   imports the standard library alone; no other part of agentredact is
-  allowed), which filters what a secret-holding unit writes. The SDK's own
+  allowed), which filters what a secret-holding server or unit writes. The SDK's own
   requirements (`google/jsonschema-go`, `segmentio/asm` and
   `segmentio/encoding`, `yosida95/uritemplate/v3`, and the
   `golang.org/x` modules `oauth2`, `sync`, `sys/cpu` and `time`) are
@@ -110,7 +111,21 @@ until it is switched to this one.
   probe, cache and copy (`provision.go`) and the connection (`ssh.go`).
   Every script it sends is one line of POSIX sh inside `sh -c '...'`, with
   no `!` or backslash, so fish and csh read it too, and every value in it
-  goes through `shellQuote`.
+  goes through `shellQuote`. `Remote.Workspace` (`workspace.go`) is the
+  connection as a `workspace.Workspace`, read-only, whose commands and
+  servers start in the executor.
+- `servers`: the one start of an MCP server that is a command in a workspace:
+  `Transport` (one, anew at each connect) and `Offer` (several, by name), over
+  a `workspace.Starter`, which is this machine's or a `connect.Workspace`. A
+  server's secrets are looked up in this process and refused unless the
+  workspace is a `workspace.Local` (`Unwrap` is followed): names of variables
+  never go over the wire, or a client could ask for any. It imports neither
+  `connect` nor `offer`, and holds no permission: a harness decides before it calls.
+- `internal/redact`: what `servers` and `unit` offer their servers through: the
+  secrets filter on standard output, and for standard error a writer
+  (`writer.go`) that cleans (`internal/clean`), then redacts, and holds back only
+  an end that may be the start of a secret, in any spelling the filter knows. It
+  never waits for who reads: its queue is bounded, and a server's end by a grace.
 - `offer`: the server of an offering. `NewServer` serves each session its
   own tool sets, built over an `Env` at the read limit the session asked
   for, and `Handler` serves the same over streamable HTTP (`serve.go`,
@@ -189,8 +204,7 @@ until it is switched to this one.
   had services reports its failures in fixed sentences (a reference to `OnError`), and the set
   `workspace-mcp/service` (`services`, `service_logs`, `service_restart`) runs over the maker's `ServiceRunner`.
 - `unit`: MCP servers in containers of their own (a box's units): a `Set` of
-  `Unit`s over `container.Starter`, offered with `workspace.Offer` and
-  agentredact's `secrets` filter, with each unit's place statement and the
+  `Unit`s over `container.Starter`, offered through `internal/redact`, with each unit's place statement and the
   digest of the declaration. It imports agentworkspace's root and
   `container`, and nothing of `box`.
 - `maker`: the maker offering: a `workspace.Maker`'s methods as seven MCP

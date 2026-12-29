@@ -37,7 +37,7 @@ func FromProject(n project.Named, derived []Derived) Check {
 	plan.Services = nil
 	desc := one(n.Check.Description)
 	if len(desc) > maxDescription {
-		desc = strings.ToValidUTF8(desc[:maxDescription], "")
+		desc = clipStart(desc, maxDescription)
 	}
 	file := one(n.File.Path)
 	if file == "" {

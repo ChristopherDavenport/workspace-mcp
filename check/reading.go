@@ -173,7 +173,7 @@ func commandText(dir, output string, n int, fromEnd bool) string {
 	if err != nil && !errors.Is(err, io.EOF) {
 		return ""
 	}
-	return strings.ToValidUTF8(string(buf[:got]), "\uFFFD")
+	return strings.ToValidUTF8(clean.Range(string(buf[:got])), "\uFFFD")
 }
 
 // installText is the start and the end of what the setup command that failed printed. The
@@ -192,7 +192,7 @@ func clipStart(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return strings.ToValidUTF8(s[:n], "")
+	return s[:n-clean.Partial([]byte(s[:n]))]
 }
 
 // pnpm starts a line with the name of its error; a package's name may hold it elsewhere.

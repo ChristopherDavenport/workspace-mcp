@@ -256,7 +256,7 @@ func (s *session) serviceLogsTool() agenttool.Tool {
 				if err != nil {
 					return nil, err
 				}
-				return map[string]any{"text": clean.Text(l.Text), "truncated": l.Truncated, "next": clean.Text(l.Next)}, nil
+				return map[string]any{"text": clean.Text(clean.Range(l.Text)), "truncated": l.Truncated, "next": clean.Text(l.Next)}, nil
 			}, a.Name)
 		},
 		func(a serviceLogsArgs) agenttool.Facts { return s.serviceFacts("logs:" + oneToken(a.Name)) })

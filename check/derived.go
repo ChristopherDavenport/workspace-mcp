@@ -85,7 +85,7 @@ func FromDerived(d Derived, inPlace bool) Check {
 	notes = append(notes, cleanAll(d.Default.ExpectNotes)...)
 	desc := d.Default.Description
 	if len(desc) > maxDescription {
-		desc = desc[:maxDescription]
+		desc = clipStart(desc, maxDescription)
 	}
 	return Check{
 		Plan: plan, Description: desc, Reader: d.Default.Reader,
