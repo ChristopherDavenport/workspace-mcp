@@ -3,27 +3,27 @@ module github.com/ChristopherDavenport/workspace-mcp
 go 1.26.0
 
 require (
-	github.com/ChristopherDavenport/agentecosystem v0.0.11
-	github.com/ChristopherDavenport/agentecosystem/workspacemd v0.0.11
-	github.com/ChristopherDavenport/agentpolicy v0.0.22
-	github.com/ChristopherDavenport/agentredact/secrets v0.0.8
-	github.com/ChristopherDavenport/agenttool v0.0.51
-	github.com/ChristopherDavenport/agenttool/mcpclient v0.0.51
-	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.51
-	github.com/ChristopherDavenport/agentturn v0.0.52
+	github.com/ChristopherDavenport/agentecosystem v0.0.12
+	github.com/ChristopherDavenport/agentecosystem/workspacemd v0.0.12
+	github.com/ChristopherDavenport/agentpolicy v0.0.25
+	github.com/ChristopherDavenport/agentredact/secrets v0.0.10
+	github.com/ChristopherDavenport/agenttool v0.0.52
+	github.com/ChristopherDavenport/agenttool/mcpclient v0.0.52
+	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.52
+	github.com/ChristopherDavenport/agentturn v0.0.68
 	github.com/ChristopherDavenport/agentworkspace v0.0.34
 	github.com/ChristopherDavenport/agentworkspace/compose v0.0.34
 	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.34
 	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.34
-	github.com/ChristopherDavenport/openresponses v0.0.26
-	github.com/ChristopherDavenport/toolbundle v0.0.4
+	github.com/ChristopherDavenport/openresponses v0.0.28
+	github.com/ChristopherDavenport/toolbundle v0.0.5
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	mvdan.cc/sh/v3 v3.15.0
 )
 
 require (
-	github.com/ChristopherDavenport/agentskill v0.0.14 // indirect
-	github.com/coder/websocket v1.8.15 // indirect
+	github.com/ChristopherDavenport/agentskill v0.0.15 // indirect
+	github.com/coder/websocket v1.8.17 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
