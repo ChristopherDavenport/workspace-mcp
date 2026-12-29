@@ -79,6 +79,7 @@ Not covered:
   the file with the rest, a link to it too;
 - an `include` that is a glob or a brace list, and what one name with no `/`
   matches deeper than directly under a path;
+- a hard link to the file, which is another file by name, for `read` too;
 - the other tools that show a file's lines: `edit` and the language tools.
 
 `exclude` is not taken off, so a rule may ask or refuse over a file the search

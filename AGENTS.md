@@ -258,7 +258,9 @@ until it is switched to this one.
   names it and agenttool checks the arguments; there is no per-harness
   name.
 - A new file tool gets a claim (`WithFacts`) that names only its own
-  tool's subjects, and a case in the cross-workspace tests
+  tool's subjects, and, if it prints what a file holds, an implied `read`
+  of each file it is pointed at (`grepFacts`); and a case in the
+  cross-workspace tests
   (`tools/helpers_test.go`'s `served` and `tunneled`).
 - Tests are table-driven and offline. The ssh dialer's run against a fake
   ssh (`connect/sshfake_test.go`), never a real host; the test binary is
