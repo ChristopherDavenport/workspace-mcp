@@ -130,8 +130,9 @@ type Server struct {
 	sessions map[*sdk.ServerSession]*sessionTools
 	closed   bool
 	// closing counts the tools of ended sessions being closed, which
-	// Close waits for.
-	closing sync.WaitGroup
+	// Close waits for; closeErr is the last error of one, guarded by mu.
+	closing  sync.WaitGroup
+	closeErr error
 }
 
 // addTasks serves MCP Tasks on a session's server with the options given
@@ -484,8 +485,10 @@ func (s *Server) endSession(ss *sdk.ServerSession) {
 
 // Close closes the tools of every session that has not ended, waits
 // for those of the sessions that have, and refuses another session;
-// the sessions themselves are their transports' to end. The caller
-// closes the workspace after it.
+// the sessions themselves are their transports' to end. Its error is
+// that of the tools it closed, and the last there was in closing those
+// of a session that had ended: a command that may still run, for one.
+// The caller closes the workspace after it.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	if !s.closed {
@@ -500,7 +503,10 @@ func (s *Server) Close() error {
 		errs = append(errs, st.x.Close())
 	}
 	s.closing.Wait()
-	return errors.Join(errs...)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeErr = errors.Join(append(errs, s.closeErr)...)
+	return s.closeErr
 }
 
 var errServerClosed = errors.New("executor: the server is closed")
@@ -769,7 +775,11 @@ func (b *builder) build(ss *sdk.ServerSession, req sdk.Request) (handshake.Offer
 		}
 		s.mu.Unlock()
 		if ok {
-			st.x.Close()
+			if err := st.x.Close(); err != nil {
+				s.mu.Lock()
+				s.closeErr = err
+				s.mu.Unlock()
+			}
 			s.closing.Done()
 		}
 	}()

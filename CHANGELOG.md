@@ -80,6 +80,7 @@ versions may break the API.
 - Changed: `diagnostics` with no file that finds no error says, where a Python, TypeScript or Rust server runs, that only the files that changed or that a call named were looked at.
 - Dependencies: agentturn v0.0.69-0.20261229100834-9b181847bc7a, which is not tagged yet.
 - Dependencies: agenttool, `mcpclient` and `mcpserver` v0.0.53-0.20261229175342-49e57191580b, which is not tagged yet.
+- Fixed: `offer.Server.Close` gives the error there was in closing the tools of a session that had ended before it, such as a background command that was not ended and may still run. It was dropped, so a program that ends the session first could not know.
 
 ## v0.0.35 - 2026-12-29
 
