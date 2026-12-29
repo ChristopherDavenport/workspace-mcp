@@ -7,7 +7,7 @@ versions may break the API.
 
 ## Unreleased
 
-- Dependencies: agentpolicy v0.0.24, up from v0.0.22, agentredact/secrets v0.0.9, up from v0.0.8, agentturn v0.0.67, up from v0.0.52, and openresponses v0.0.27, up from v0.0.26.
+- Dependencies: agentecosystem and agentecosystem/workspacemd v0.0.12, up from v0.0.11; agentpolicy v0.0.25, up from v0.0.22; agentredact/secrets v0.0.10, up from v0.0.8; agenttool, agenttool/mcpclient and agenttool/mcpserver v0.0.52, up from v0.0.51; agentturn v0.0.68, up from v0.0.52; openresponses v0.0.28, up from v0.0.26; toolbundle v0.0.5, up from v0.0.4.
 
 ## v0.0.34 - 2026-12-29
 
