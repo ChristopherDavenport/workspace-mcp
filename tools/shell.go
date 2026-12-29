@@ -46,10 +46,18 @@ const sentinel = "$(...) "
 //     question the user is asked and for deny and ask rules, and nothing
 //     is allowed because of them.
 //
+// Of either line, what a command starts is a constraint, checked against
+// deny and ask rules and needing no allow of its own, where it stands in
+// the line: after env, sudo, xargs and the like (starters), find's -exec,
+// eval, a shell's -c and in a here-string. So is a command named by its
+// path, as its base name: a rule for rm reaches /bin/rm. In the safe subset
+// so are the files such a command reads.
+//
 // They name what the line says, not what a program then does: a command
-// another one starts (env rm, xargs rm, bash -c 'rm x', eval), one named
-// by its path (/bin/rm), by an expansion ($X, {rm,x}) or in a script is
-// not a subject of its own, nor is one in a line made to be read otherwise
+// named by an expansion ($X, {rm,x}), one in a script or a trap, one a
+// program not known here starts, one in other letters where the file
+// system takes them for the same (/bin/RM), and what a shell's -c writes
+// are no subjects, nor is a command in a line made to be read otherwise
 // by bash than by a parser of its grammar ($(( '$(rm x)' )), a=(b)#c; rm x):
 // the box is the boundary, a deny rule is not. A redirect is not read from
 // the directory of a cd that stands after it but runs before it (a loop's,
@@ -113,7 +121,8 @@ func bashFacts(ctx context.Context, an *Analyzer, args json.RawMessage, stamp bo
 // bashCalls is the claim's calls for the bash line command, trimmed, and
 // the analysis they come from. A line in the safe subset is its stages
 // (parsedCalls). Any other line is the commands anywhere in it (reading),
-// what its redirects write (redirectCalls) and a subject no rule names;
+// what its redirects write (redirectCalls) and a subject no rule names.
+// What the commands of either imply (imply) is marked so;
 // writes says it has a redirect to a file, which makes its calls depend
 // on where the links on the way lead.
 func bashCalls(ctx context.Context, an *Analyzer, command string) (calls []agenttool.FactCall, c *Check, writes bool, err error) {
@@ -122,16 +131,25 @@ func bashCalls(ctx context.Context, an *Analyzer, command string) (calls []agent
 		return nil, nil, false, errors.New("command is empty")
 	}
 	c = an.Check(ctx, cmd)
-	if c.Parsed {
-		return parsedCalls(c), c, false, nil
-	}
 	var r reading
+	if c.Parsed {
+		var reads []agenttool.FactCall
+		for _, st := range c.Stages {
+			more, err := r.stage(an, st)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			reads = append(reads, more...)
+		}
+		return slices.Concat(parsedCalls(c), r.impliedCalls(), reads), c, false, nil
+	}
 	if err := r.read(command); err != nil {
 		return nil, nil, false, err
 	}
 	for _, p := range r.cmds {
 		calls = append(calls, mkCall("", "command", p, p))
 	}
+	calls = append(calls, r.impliedCalls()...)
 	calls = append(calls, redirectCalls(an.Files.view(), r.cds, r.targets)...)
 	calls = append(calls, mkCall("", "command", sentinel+cmd, cmd))
 	return calls, c, len(r.targets) > 0, nil
@@ -285,18 +303,20 @@ func subjectsOf(calls []agenttool.FactCall) []agentpolicy.Subject {
 	}
 	out := make([]agentpolicy.Subject, 0, len(calls))
 	for _, c := range calls {
-		out = append(out, agentpolicy.Subject{Args: c.Args, Tool: c.Tool, Text: c.Text})
+		out = append(out, agentpolicy.Subject{Args: c.Args, Tool: c.Tool, Text: c.Text, Constrain: c.Implied})
 	}
 	return out
 }
 
 // reading is what a line outside the safe subset holds, read with a
 // parser of bash's grammar: the simple commands anywhere in it, each
-// text once, the directories its plain cds name and the files its
-// redirects write, in the line's order.
+// text once, what they imply (imply), the directories its plain cds name
+// and the files its redirects write, in the line's order.
 type reading struct {
 	cmds    []string
 	seen    map[string]bool
+	implied []string
+	told    map[string]bool
 	cds     []string
 	targets []target
 	size    int // what the reading cost so far, see spend
@@ -315,10 +335,12 @@ type target struct {
 // for a very long analysis.
 func (r *reading) spend(n int) error {
 	if r.size += n; r.size > 4<<20 {
-		return errors.New("the command holds too much to be checked, so it was not run; split it into several calls")
+		return errTooMuch
 	}
 	return nil
 }
+
+var errTooMuch = errors.New("the command holds too much to be checked, so it was not run; split it into several calls")
 
 // place is what matters of where a node stands.
 type place struct {
@@ -499,7 +521,7 @@ func (r *reading) stmt(st *syntax.Stmt, at func(from, to syntax.Pos) string, sub
 		written[n.Pos().Offset()] = text
 		return text
 	}
-	var words []string
+	var words, bare []string // bare without the quotes of a word that expands, as imply takes them
 	var also error
 	gone := 0 // how many first words may expand to nothing
 	switch c := st.Cmd.(type) {
@@ -515,10 +537,13 @@ func (r *reading) stmt(st *syntax.Stmt, at func(from, to syntax.Pos) string, sub
 			} else if gone == len(words) && strings.Contains(word, "$'") {
 				return unread("the escapes of " + word + " are not read; write the command's name plainly")
 			}
-			if gone == len(words) && mayVanish(w, at) {
-				gone++
+			if mayVanish(w, at) {
+				if gone == len(words) {
+					gone++
+				}
+				text = vanishing + text
 			}
-			words = append(words, word)
+			words, bare = append(words, word), append(bare, text)
 		}
 		if len(c.Args) > 0 {
 			if g, ok := c.Args[0].Parts[0].(*syntax.ExtGlob); ok && g.Op == syntax.GlobExcept {
@@ -567,12 +592,19 @@ func (r *reading) stmt(st *syntax.Stmt, at func(from, to syntax.Pos) string, sub
 		texts = append(texts, written[pos])
 	}
 	err := errors.Join(r.add(strings.Join(words, " ")), r.add(strings.Join(texts, " ")), r.add(strings.Join(words[gone:], " ")), also)
+	if err == nil && gone < len(bare) {
+		err = r.imply(bare[gone:])
+	}
 	for _, rd := range st.Redirs {
 		if err == nil {
 			// $(cat <<EOF) is a way to write text, a commit's message.
 			text := subst && (len(words) == 1 || len(words) == 2 && words[1] == "-") && words[0] == "cat"
-			if rd.Hdoc != nil && !text {
+			switch {
+			case rd.Hdoc != nil && !text:
 				err = r.lines(rd, at)
+			case rd.Op == syntax.WordHdoc: // bash <<< 'rm x'
+				line, _ := wordText(rd.Word.Parts, false, at)
+				err = r.script(line)
 			}
 		}
 	}

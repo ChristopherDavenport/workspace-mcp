@@ -51,6 +51,8 @@ type StageCheck struct {
 	// Why says what was wrong, or, for a git stage, the key of the
 	// repository's configuration that names a program.
 	Why string
+	// cwd is the directory the stage runs in.
+	cwd string
 }
 
 // Check is the verdict on a command line.
@@ -833,7 +835,7 @@ func (a *Analyzer) Check(ctx context.Context, cmd string) *Check {
 	for _, pl := range p.pipelines {
 		for si, st := range pl {
 			w := st.texts()
-			sc := StageCheck{Words: w, Text: strings.Join(w, " "), Match: strings.Join(w, " "), OK: true}
+			sc := StageCheck{Words: w, Text: strings.Join(w, " "), Match: strings.Join(w, " "), OK: true, cwd: cwd}
 			switch {
 			case len(pl) == 1 && w[0] == "cd":
 				next, ok, why := a.checkCd(st, cwd)

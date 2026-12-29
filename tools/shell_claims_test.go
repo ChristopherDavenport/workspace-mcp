@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,16 +38,28 @@ func claimer(t *testing.T) *Analyzer {
 
 func claim(t *testing.T, an *Analyzer, line string) (calls [][2]string, stamp string, err error) {
 	t.Helper()
+	calls, _, stamp, err = claims(t, an, line)
+	return calls, stamp, err
+}
+
+// claims is claim, with the commands the claim marks as implied by others
+// of it, which claim leaves out.
+func claims(t *testing.T, an *Analyzer, line string) (calls [][2]string, implied []string, stamp string, err error) {
+	t.Helper()
 	args, _ := json.Marshal(map[string]string{"command": line})
 	facts, rewrite, err := bashFacts(t.Context(), an, args, true)
 	for _, c := range facts {
 		var m map[string]string
 		json.Unmarshal(c.Args, &m)
+		if c.Implied {
+			implied = append(implied, c.Tool+m["command"])
+			continue
+		}
 		calls = append(calls, [2]string{c.Tool, m["command"] + m["path"]})
 	}
 	var m map[string]string
 	json.Unmarshal(rewrite, &m)
-	return calls, m["stamp"], err
+	return calls, implied, m["stamp"], err
 }
 
 // ordinary is the command subjects of calls: no file and no sentinel.
@@ -219,39 +233,222 @@ func TestADenyReachesACommandAnywhereInALine(t *testing.T) {
 	}
 }
 
-// A known limit: what a line's command starts in its turn is not claimed,
-// nor a command named by its path or by an expansion. These subjects are
-// what they were before the parser; naming rm here would make lines ask
-// that run today.
-func TestWhatACommandStartsIsNotClaimed(t *testing.T) {
+// A deny or ask rule reaches a command that another one starts, where it
+// stands in the line, and one named by its path. The claim marks each as
+// implied, so it needs no allow of its own.
+func TestWhatACommandStartsIsImplied(t *testing.T) {
 	an := claimer(t)
-	for line, want := range map[string][]string{
-		"env rm x; true":               {"env rm x", "true"},
-		"time rm x":                    {"time rm x"}, // alone it is in the safe subset, whose claims are fixed
-		"timeout 5 rm x; true":         {"timeout 5 rm x", "true"},
-		"command rm x; true":           {"command rm x", "true"},
-		"/bin/rm x; true":              {"/bin/rm x", "true"},
-		"bash -c 'rm x'; true":         {"bash -c rm x", "bash -c 'rm x'", "true"},
-		"xargs rm; true":               {"xargs rm", "true"},
-		"find . -exec rm {} \\;; true": {"find . -exec rm {} ;", "find . -exec rm {} \\;", "true"},
-		"eval 'rm x'; true":            {"eval rm x", "eval 'rm x'", "true"},
-		"trap 'rm x' EXIT; true":       {"trap rm x EXIT", "trap 'rm x' EXIT", "true"},
-		"$X x; true":                   {"$X x", "x", "true"},
-		"{rm,x}; true":                 {"{rm,x}", "true"},
-		"time rm x && ls":              {"time rm x", "ls"},
-		"exec rm x; true":              {"exec rm x", "true"},
-		"builtin rm x; true":           {"builtin rm x", "true"},
-		"unset 'a[$(rm x)]'; true":     {"unset a[$(rm x)]", "unset 'a[$(rm x)]'", "true"},
-		"echo 'a; rm x'; true":         {"echo a; rm x", "echo 'a; rm x'", "true"},
+	subjects := BashSubjects(an.Files, 0)
+	for _, tc := range []struct {
+		line string
+		want []string
+	}{
+		// Alone, in the safe subset, and in a line outside it.
+		{"env rm x", []string{"rm x"}},
+		{"env rm x; true", []string{"rm x"}},
+		{"command rm x", []string{"rm x"}},
+		{"xargs rm", []string{"rm"}},
+		{"ls | xargs rm -f", []string{"rm -f"}},
+		{"sudo rm x", []string{"rm x"}},
+		{"nohup rm x", []string{"rm x"}},
+		{"time rm x", []string{"rm x"}},
+		{"time rm x && ls", []string{"rm x"}},
+		{"exec rm x; true", []string{"rm x"}},
+		{"timeout 5 rm x", []string{"rm x"}},
+		{"bash -c 'rm x'", []string{"rm x"}},
+		{"/bin/rm x", []string{"rm x"}},
+		{"./../bin/rm x", []string{"rm x"}},
+		{"echo $(/bin/rm x)", []string{"rm x"}},
+		// Options, with a value and without, and what stands before the command.
+		{"env -i -u HOME A=1 B=2 rm x; true", []string{"rm x"}},
+		{"env -iu HOME --chdir /tmp --unset=A -- A=1 rm x; true", []string{"rm x"}},
+		{"env -S 'A=1 rm x' y; true", []string{"rm x y", "A=1 rm x y"}},
+		{"env '-Srm x'; true", []string{"rm x"}},
+		{"env --split-string='rm x'; true", []string{"rm x"}},
+		{"sudo -nu root -E A=1 rm x; true", []string{"rm x"}},
+		{"sudo --user root -- rm x", []string{"rm x"}},
+		{"doas -u root rm x", []string{"rm x"}},
+		{"timeout -k 5 -s KILL 10 rm x", []string{"rm x"}},
+		{"timeout --signal=KILL --kill-after 5 10 rm x; true", []string{"rm x"}},
+		{"nice -n 5 rm x", []string{"rm x"}},
+		{"nice -5 rm x", []string{"rm x"}},
+		{"ionice -c 3 rm x", []string{"rm x"}},
+		{"stdbuf -oL -e 0 rm x", []string{"rm x"}},
+		{"setsid -w rm x", []string{"rm x"}},
+		{"xargs -0 -I {} -n1 -P 4 rm {}; true", []string{"rm {}"}},
+		{"exec -a y rm x; true", []string{"rm x"}},
+		{"command -p rm x; true", []string{"rm x"}},
+		{"/usr/bin/time -v -o log rm x", []string{"time -v -o log rm x", "rm x"}},
+		{"find . -name a -exec rm {} \\; -execdir rm -f {} + ; true", []string{"rm {}", "rm -f {}"}},
+		// A shell's script is read as a line is.
+		{`bash -c "rm $x"; true`, []string{"rm $x"}},
+		{"bash -euo pipefail -c 'cd a && if true; then \\rm x; fi' y; true", []string{"cd a", "rm x", `\rm x`}},
+		{"sh -lc 'echo $(rm x)'; true", []string{"echo $(rm x)", "rm x"}},
+		{"/bin/sh -c 'rm x'", []string{"sh -c rm x", "rm x"}},
+		{"eval 'rm x'; true", []string{"rm x"}},
+		{"eval rm x", []string{"rm x"}},
+		{"zsh -c 'print -l *(.)\nrm x'; true", []string{"print -l *(.)", "rm x"}}, // no bash, so its lines as they stand
+		// One in another.
+		{"sudo env A=1 nohup rm x; true", []string{"env A=1 nohup rm x", "nohup rm x", "rm x"}},
+		{"sudo bash -c 'xargs /bin/rm'; true", []string{"bash -c xargs /bin/rm", "xargs /bin/rm", "/bin/rm", "rm"}},
+		{"$SUDO env rm x", []string{"rm x"}},
+		{"(cd a; nohup rm x &)", []string{"rm x"}},
+		// Every shell, and a line it reads from a here-string.
+		{"busybox ash -c 'rm x'", []string{"ash -c rm x", "rm x"}},
+		{"rbash -c 'rm x'", []string{"rm x"}},
+		{"mksh -c 'rm x'", []string{"rm x"}},
+		{"csh -c 'rm x'", []string{"rm x"}},
+		{"tcsh -fc 'rm x'", []string{"rm x"}},
+		{"fish -c 'rm x'", []string{"rm x"}},
+		{"fish --command 'rm x'", []string{"rm x"}},
+		{"fish --command='rm x'", []string{"rm x"}},
+		{"bash <<< 'rm x'", []string{"rm x"}},
+		{"sudo bash <<< 'echo a; if true; then rm x; fi'", []string{"bash", "echo a", "true", "rm x"}},
+		{`zsh <<< "rm $x"`, []string{"rm $x"}},
+		{"while read l; do $l; done <<< '\\rm x'", []string{"rm x", `\rm x`}},
+		// A word that may expand to nothing, or to options.
+		{"env $E rm x", []string{"$E rm x", "rm x"}},
+		{`env "$@" rm x`, []string{`$@ rm x`, "rm x"}},
+		{"sudo $OPTS rm x", []string{"$OPTS rm x", "rm x"}},
+		{"sudo $OPTS -- rm x; true", []string{"$OPTS -- rm x", "-- rm x", "rm x"}},
+		{"sudo $A -u root $B rm x", []string{"$A -u root $B rm x", "-u root $B rm x", "$B rm x", "rm x"}},
+		{"timeout $T 5 rm x", []string{"5 rm x", "rm x"}},
+		{"timeout 5 $E rm x", []string{"$E rm x", "rm x"}},
+		{"bash $OPTS -c 'rm x'", []string{"rm x"}},
+		{"su $OPTS -c 'rm x'", []string{"rm x"}},
+		{"find . -exec $SUDO rm {} \\;", []string{"$SUDO rm {}", "rm {}"}},
+		// The other starters, their options with a value among them.
+		{"env -a y rm x", []string{"rm x"}},
+		{"env --argv0 y rm x", []string{"rm x"}},
+		{"env -P /bin rm x", []string{"rm x"}},
+		{"xargs -S 10 -I {} rm {}", []string{"rm {}"}},
+		{"chroot --userspec me:me /r rm x", []string{"rm x"}},
+		{"pkexec --user root rm x", []string{"rm x"}},
+		{"su -c 'rm x'", []string{"rm x"}},
+		{"su - me -s /bin/sh -c 'rm x'", []string{"rm x"}},
+		{"su me -- -c 'rm x'", []string{"rm x"}},
+		{"runuser me -c 'rm x'", []string{"rm x"}},
+		{"runuser -u me -- rm x", []string{"rm x"}},
+		{"taskset -c 0,1 rm x", []string{"rm x"}},
+		{"unshare -rm --map-user 0 -w /tmp rm x", []string{"rm x"}},
+		{"setpriv --reuid 1 --clear-groups rm x", []string{"rm x"}},
+		{"chrt -r 5 rm x", []string{"rm x"}},
+		{"chrt -i rm x", []string{"rm x"}},
+		{"flock f rm x", []string{"rm x"}},
+		{"flock -w 5 -n f -c 'rm x'", []string{"rm x"}},
+		{"strace -fe trace=file -o log rm x", []string{"rm x"}},
+		{"watch -n 5 -d 'ls; rm x'", []string{"ls", "rm x"}},
+		{"watch rm x", []string{"rm x"}},
 	} {
-		calls, _, err := claim(t, an, line)
+		t.Run(tc.line, func(t *testing.T) {
+			calls, got, _, err := claims(t, an, tc.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("implies\n%q\nwant\n%q", got, tc.want)
+			}
+			const deny, ask = "deny bash(rm:*)", "ask bash(rm:*)"
+			for name, got := range map[string]agentturn.ToolAction{
+				"bare allow":     would(t, subjects, agentpolicy.Ask(), tc.line, "allow bash", deny),
+				"fallback allow": would(t, subjects, agentpolicy.Allow(), tc.line, deny),
+				"default":        would(t, subjects, agentpolicy.Ask(), tc.line, deny),
+			} {
+				if got != agentturn.Block {
+					t.Errorf("%s: %v, want Block (%q)", name, got, calls)
+				}
+			}
+			if got := would(t, subjects, agentpolicy.Allow(), tc.line, ask); got != agentturn.Defer {
+				t.Errorf("an ask rule for rm: %v, want Defer", got)
+			}
+			if got := would(t, subjects, agentpolicy.Allow(), tc.line); got != agentturn.Allow {
+				t.Errorf("without a rule for rm: %v, want Allow", got)
+			}
+		})
+	}
+}
+
+// What a command starts asks for no allow of its own, so a rule for the
+// line as it stands, which "always" saves, still runs it unasked; and an
+// allow for what is started allows no line that starts it.
+func TestAnAllowIsOfTheLineAsItStands(t *testing.T) {
+	subjects := BashSubjects(claimer(t).Files, 0)
+	for _, tc := range []struct {
+		line, rule string
+		want       agentturn.ToolAction
+	}{
+		{"timeout 5 go test", "allow bash(timeout 5 go test)", agentturn.Allow},
+		{"timeout 5 go test ./...", "allow bash(timeout 5 go test:*)", agentturn.Allow},
+		{"nice make && time make test", "allow bash(nice make) bash(time make test)", agentturn.Allow},
+		{"/usr/local/bin/tool run", "allow bash(/usr/local/bin/tool:*)", agentturn.Allow},
+		{"timeout 5 go test", "allow bash(go test:*)", agentturn.Defer},
+		{"env git status", "allow bash(git status:*)", agentturn.Defer},
+		{"bash -c 'git status'", "allow bash(git status:*)", agentturn.Defer},
+		{"/tmp/git status", "allow bash(git status:*)", agentturn.Defer},
+	} {
+		var rules []string
+		for _, r := range strings.Split(strings.TrimPrefix(tc.rule, "allow "), ") ") {
+			rules = append(rules, "allow "+strings.TrimSuffix(r, ")")+")")
+		}
+		if got := would(t, subjects, agentpolicy.Ask(), tc.line, rules...); got != tc.want {
+			t.Errorf("%q under %q = %v, want %v", tc.line, tc.rule, got, tc.want)
+		}
+	}
+}
+
+// What an implied command reads is a read, as the plain command's is.
+func TestWhatAnImpliedCommandReads(t *testing.T) {
+	subjects := BashSubjects(claimer(t).Files, 0)
+	for _, line := range []string{"cat .env", "/bin/cat .env", "env cat .env", "env cat notes", "bash -c 'cat .env'", "cd sub && nohup cat ../.env", "env cat .env && cd sub && env cat ../.env"} {
+		rules := []string{"allow bash(cat:*)", "allow bash(/bin/cat:*)", "allow bash(env cat:*)", "allow bash(bash:*)", "allow bash(nohup:*)", "allow bash(cd:*)"}
+		if got := would(t, subjects, agentpolicy.Ask(), line, append(rules, "deny read(.env)")...); got != agentturn.Block {
+			t.Errorf("%q = %v under a deny for reading .env, want Block", line, got)
+		}
+	}
+	if got := would(t, subjects, agentpolicy.Ask(), "env cat main.go", "allow bash(env cat:*)", "deny read(.env)"); got != agentturn.Allow {
+		t.Errorf("another file: %v, want Allow", got)
+	}
+}
+
+// A line that implies more commands than rules are to be read for is refused.
+func TestALineImpliesOnlySoMany(t *testing.T) {
+	var b strings.Builder
+	for i := range maxImplied + 1 {
+		fmt.Fprintf(&b, "env a%d; ", i)
+	}
+	if _, _, err := claim(t, claimer(t), b.String()+"true"); !errors.Is(err, errTooMuch) {
+		t.Errorf("err = %v, want %v", err, errTooMuch)
+	}
+}
+
+// Naming a command is not starting it.
+func TestAWordThatStartsNothingImpliesNothing(t *testing.T) {
+	an := claimer(t)
+	for _, line := range []string{
+		"command -v rm", "command -V rm", "sudo -l rm x", "sudo -v", "env", "env A=1; true", "env -u rm; true", "xargs", "timeout 5", "timeout --help", "time",
+		"nohup", "su", "su rm", "su - rm; true", "taskset -p 1 rm", "chrt -p rm 1", "setpriv -d rm x", "flock rm", "flock 9; true", "watch", "strace -p rm", "chroot rm", `timeout "$T" "$X" rm x`, "sudo -u $U ls rm; true", "bash run.sh rm", "bash -s rm x", "bash --rcfile rm -i; true", "echo env rm x", "man /bin/rm", "find . -name rm", "grep -c 'rm x' a.go; true", "git commit -m 'env rm x'", "sh; true", "eval; true",
+	} {
+		_, implied, _, err := claims(t, an, line)
+		if err != nil || slices.ContainsFunc(implied, func(s string) bool { return s == "rm" || strings.HasPrefix(s, "rm ") }) {
+			t.Errorf("%q implies %q, %v", line, implied, err)
+		}
+	}
+}
+
+// A known limit: a command whose name does not stand in the line as a
+// command, or that a program not known to start one starts, is not claimed.
+func TestWhatDoesNotStandInTheLineIsNotClaimed(t *testing.T) {
+	an := claimer(t)
+	for _, line := range []string{
+		"trap 'rm x' EXIT; true", "$X x; true", "{rm,x}; true", "unset 'a[$(rm x)]'; true", "echo 'a; rm x'; true", "find . -delete",
+		"bash run.sh", ". ./run.sh", "parallel rm ::: x", "script -qc 'rm x'", "git -c alias.x='!rm x' x; true", "python3 -c 'import os; os.remove(\"x\")'; true", "ssh h rm x",
+		"bash -c \"$X\"; true", "bash -c 'echo x > .env'",
+	} {
+		_, _, err := claim(t, an, line)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := ordinary(calls); !reflect.DeepEqual(got, want) {
-			t.Errorf("%q claims %q, want %q", line, got, want)
-		}
-		if got := would(t, BashSubjects(an.Files, 0), agentpolicy.Allow(), line, "deny bash(rm:*)"); got != agentturn.Allow {
+		if got := would(t, BashSubjects(an.Files, 0), agentpolicy.Allow(), line, "deny bash(rm:*)", "deny write(.env)"); got != agentturn.Allow {
 			t.Errorf("%q = %v under a deny for rm; it is no longer a limit, so say so in the documents", line, got)
 		}
 	}
@@ -266,7 +463,7 @@ func TestALineMadeToBeReadOtherwiseIsNotClaimed(t *testing.T) {
 		// What a shell reads, beyond a line that is the command.
 		"bash -s a <<'E'\nif true; then \\rm x; fi\nE", "sh <<E\necho \\$(rm x)\nE", "sh <<-E\n\t(rm x)\n\tE", "sh <<A\nsh <<B\n(rm x)\nB\nA",
 		"{ bash; } <<E\n(rm x)\nE", "cat <<E | bash\nif rm x; then :; fi\nE",
-		"bash <<< 'echo $(rm x)'", `zsh <<< "rm $x"`, "bash <<< 'rm x'", "while read l; do $l; done <<< '\\rm x'", "bash -c \"$(cat <<'E'\nrm x\nE\n)\"",
+		"bash -c \"$(cat <<'E'\nrm x\nE\n)\"",
 		// Single quotes in arithmetic, an index and a slice.
 		"echo $(( '$(rm x)' ))", "(( '$(rm x)' ))", "for ((i='$(rm x)';;)); do :; done", "a['$(rm x)']=1", "a=(['$(rm x)']=1)", "echo ${a['$(rm x)']}", "echo ${a:'$(rm x)'}", "a[0<(rm)]=1",
 		// A comment that is none.
@@ -669,6 +866,11 @@ func TestAHostileLineIsReadOrRefusedSoon(t *testing.T) {
 		"backquotes in quotes":  strings.Repeat("\"`a \\\"b\\\"`\" ", 9_000),
 		"here-documents":        strings.Repeat("a <<E\nb\nE\n", 20_000),
 		"names that vanish":     strings.Repeat("$a ", 40_000) + "b",
+		"starters":              strings.Repeat("env ", 100_000) + "rm x",
+		"starters outside":      strings.Repeat("env ", 100_000) + "rm x; true",
+		"evals":                 strings.Repeat("eval ", 100_000) + "rm x; true",
+		"scripts":               strings.Repeat("bash -c 'a b c'; ", 20_000),
+		"finds":                 strings.Repeat("find -exec ", 50_000) + ";",
 		"extglobs":              "[[ a == " + strings.Repeat("@(", 9_000) + strings.Repeat(")", 9_000) + " ]]",
 	} {
 		t.Run(name, func(t *testing.T) {
