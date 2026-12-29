@@ -21,7 +21,7 @@ import (
 // every server's standard error (clean.Text).
 //
 // The redaction is a backstop, not a guarantee: each value, and each line of
-// one that has several, is replaced by "[REDACTED NAME]" in every spelling a
+// one that has several (parts), is replaced by "[REDACTED NAME]" in every spelling a
 // JSON encoder writes it in, and a value the server encodes otherwise passes.
 type Offering struct {
 	*workspace.Offering

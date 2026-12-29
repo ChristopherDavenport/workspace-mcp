@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -17,13 +18,31 @@ import (
 // shorter one would be found inside the server's own messages.
 const MinSecretBytes = 8
 
+// armourLine is a PEM block's first or last line. It takes no dash in the label, so
+// that a block written into one line, its newlines escaped, is not one.
+var armourLine = regexp.MustCompile(`^-----(BEGIN|END) [^-]*-----$`)
+
+// lines are the lines of value that may be replaced by themselves: all but a PEM
+// block's first and last, which are no secret and which every server that reads a
+// key prints.
+func lines(value string) []string {
+	return slices.DeleteFunc(strings.Split(value, "\n"), func(l string) bool {
+		return armourLine.MatchString(strings.TrimSpace(clean.Text(l)))
+	})
+}
+
 // parts are what is replaced of a secret's value: the value, and, for what is
-// read a line at a time, each of its lines that is long enough; each also as it
-// is once cleaned, and without the white space around it, which a program that
-// quotes it (docker, in an error) leaves out.
+// read a line at a time, each of its lines (lines) that is long enough; each also
+// as it is once cleaned, and without the white space around it, which a program
+// that quotes it (docker, in an error) leaves out. A line is a line as the value
+// has it: of a JSON file, such as a service account's, that is its whole lines,
+// not the strings written in them, so a key that stands there in one line, its
+// newlines escaped, is not found as the lines a server that decoded it would
+// print. Nor could every short string of it be: a value with a line "required"
+// would have that word rewritten wherever the server writes it.
 func parts(value string) []string {
 	out := []string{value}
-	for _, line := range append([]string{value}, strings.Split(value, "\n")...) {
+	for _, line := range append([]string{value}, lines(value)...) {
 		line = strings.TrimSuffix(line, "\r")
 		cleaned := clean.Text(line)
 		for _, p := range []string{line, cleaned, strings.TrimSpace(line), strings.TrimSpace(cleaned)} {
@@ -35,11 +54,11 @@ func parts(value string) []string {
 	return out
 }
 
-// Check is why value cannot be a secret: it has no line long enough to be
+// Check is why value cannot be a secret: it has no line (lines) long enough to be
 // replaced, the white space around one not counted. The error follows the
 // secret's name.
 func Check(value string) error {
-	if slices.ContainsFunc(strings.Split(value, "\n"), func(l string) bool {
+	if slices.ContainsFunc(lines(value), func(l string) bool {
 		return len(strings.TrimSpace(clean.Text(l))) >= MinSecretBytes
 	}) {
 		return nil

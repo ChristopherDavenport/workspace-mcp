@@ -242,7 +242,8 @@ func TestOfferRedactsWhatAServerWrites(t *testing.T) {
 }
 
 // A value of several lines, such as a key file, is redacted whatever part of it a
-// line of output holds, on both outputs.
+// line of output holds, on both outputs, but for a PEM block's BEGIN and END lines
+// by themselves.
 func TestAValueOfSeveralLinesIsRedacted(t *testing.T) {
 	const key = "-----BEGIN KEY-----\nMIIEvQIBADANBgkqhkiG\n9w0BAQEFAASCBKcwggSj\n-----END KEY-----\n"
 	o, err := servers.Offer(local(t), []servers.Server{{
@@ -253,7 +254,7 @@ func TestAValueOfSeveralLinesIsRedacted(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, errOut := start(t, o, "held")
-	if want := strings.Repeat("[REDACTED S]\n", 4); out != want {
+	if want := "-----BEGIN KEY-----\n[REDACTED S]\n[REDACTED S]\n-----END KEY-----\n"; out != want {
 		t.Errorf("standard output %q, want %q", out, want)
 	}
 	if want := "[REDACTED S][REDACTED S]\n"; errOut != want {

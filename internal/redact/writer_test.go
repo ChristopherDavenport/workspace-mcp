@@ -34,6 +34,41 @@ func passed(w *writer) {
 
 const pem = "-----BEGIN KEY-----\nMIIEvQIBADANBgkqhkiG\r\n9w0BAQEFAASCBKcwggSj\nab==\n-----END KEY-----\n"
 
+// account is a service account's file as a cloud writes it: the key is one line, with its
+// newlines escaped.
+const account = `{
+  "type": "service_account",
+  "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG\n-----END PRIVATE KEY-----\n",
+  "client_email": "robot@example.iam.gserviceaccount.com"
+}
+`
+
+// A PEM block's BEGIN and END lines are no secret, and every server that reads a key
+// prints them; its other lines are redacted, and of a JSON file the lines as it has them.
+func TestPEMArmourIsNoPart(t *testing.T) {
+	const body = "MIIEvQIBADANBgkqhkiG"
+	const oneLine = `-----BEGIN KEY-----\n` + body + `\n-----END KEY-----`
+	for _, tc := range []struct{ name, value, in, want string }{
+		{"a key's armour", pem, "-----BEGIN KEY-----\n-----END KEY-----\n", "-----BEGIN KEY-----\n-----END KEY-----\n"},
+		{"a key's lines", pem, "> " + body + "\n", "> [REDACTED S]\n"},
+		{"armour with space around it", " -----BEGIN KEY-----\r\n" + body, "-----BEGIN KEY-----\n", "-----BEGIN KEY-----\n"},
+		{"a key escaped into one line", oneLine, "is " + oneLine + ".", "is [REDACTED S]."},
+		{"an account's line", account, `"type": "service_account",`, "[REDACTED S]"},
+		{"a word of a line", account, "no service_account here", "no service_account here"},
+		{"an account's key line", account, strings.Split(account, "\n")[2], "[REDACTED S]"},
+		{"the armour of the key in it", account, "-----BEGIN PRIVATE KEY-----\n", "-----BEGIN PRIVATE KEY-----\n"},
+		{"the whole of it", account, account + ".", "[REDACTED S]."},
+	} {
+		var out sink
+		w := newWriter(map[string]string{"S": tc.value}, &out)
+		io.WriteString(w, tc.in)
+		w.flush()
+		if got := out.String(); got != tc.want {
+			t.Errorf("%s: passed on %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // Without secrets nothing waits for a newline: a prompt is passed on as it is
 // written. Only a character cut in two waits, for its other half.
 func TestAWriterWithoutSecretsHoldsNothing(t *testing.T) {
@@ -120,17 +155,17 @@ func TestAWriterIsTheSameHoweverItIsCut(t *testing.T) {
 
 // What is held is never longer than a value, though a value's end begins it anew.
 func TestAWriterHoldsNoMoreThanAValue(t *testing.T) {
-	values := map[string]string{"S": "-----BEGIN KEY-----\nMIIEvQIBADANBgkqhkiG\n-----END KEY-----"}
+	values := map[string]string{"S": "-----KEY-----\nMIIEvQIBADANBgkqhkiG\n-----KEY-----"}
 	var out sink
 	w := newWriter(values, &out)
 	for range 1000 {
-		io.WriteString(w, "-----BEGIN KEY")
+		io.WriteString(w, "-----KEY")
 		if len(w.held) > len(values["S"]) {
 			t.Fatalf("%d bytes held", len(w.held))
 		}
 	}
 	w.flush()
-	if strings.Contains(out.String(), "-----BEGIN KEY-----") {
+	if strings.Contains(out.String(), "-----KEY-----") {
 		t.Error("a line of the value passed")
 	}
 }
@@ -200,6 +235,9 @@ func TestCheck(t *testing.T) {
 		"12345678": true, "1234567": false, "": false, pem: true,
 		"1234\n5678\n9": false, "1234567\x1b": false,
 		" 12345678 ": true, "   1234567   ": false,
+		// Nothing but armour, and lines too short to be replaced.
+		"-----BEGIN KEY-----\n-----END KEY-----\n": false, "-----BEGIN KEY-----\nab==\n-----END KEY-----": false,
+		"-----BEGIN PGP PRIVATE KEY BLOCK-----": false, `-----BEGIN KEY-----\nMIIE\n-----END KEY-----`: true,
 	} {
 		if err := Check(v); (err == nil) != want {
 			t.Errorf("%q: %v", v, err)

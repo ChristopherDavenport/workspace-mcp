@@ -62,9 +62,10 @@ type Server struct {
 // What a server that holds secrets writes is redacted of them: each value, and
 // each line of a value that has several, becomes "[REDACTED NAME]" in every
 // spelling a JSON encoder writes it in. It is a backstop, not a guarantee: a
-// line under MinSecretBytes passes, as does a value the server encodes otherwise
-// (base64, split across messages). It
-// covers the servers alone; what else is started in the workspace runs beside
+// line under MinSecretBytes passes, as do a PEM block's BEGIN and END lines, which
+// are no secret, and a value the server encodes otherwise (base64, split across
+// messages). Of a JSON file the lines replaced are its own, not those of the
+// strings written in them. It covers the servers alone; what else is started in the workspace runs beside
 // them as their user (workspace.Offer).
 type Offering struct {
 	workspace.Starter

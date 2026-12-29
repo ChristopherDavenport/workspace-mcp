@@ -105,7 +105,8 @@ type Unit struct {
 //
 // A value has a line of 8 bytes, the white space around it not counted, or the start
 // fails: a shorter one is found, and replaced, inside the unit's own messages. A
-// shorter line of a value that has a longer one too is not redacted.
+// shorter line of a value that has a longer one too is not redacted, nor is a PEM
+// block's BEGIN or END line, which counts for nothing above.
 type Secret func(ctx context.Context) (string, error)
 
 // Value is the Secret of a value the caller has read.
