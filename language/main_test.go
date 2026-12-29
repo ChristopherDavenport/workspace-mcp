@@ -110,6 +110,15 @@ func fakeServer(in io.Reader, out io.Writer) {
 		}
 		_ = json.Unmarshal(msg.Params, &p)
 		uri := p.TextDocument.URI
+		// As gopls, it reports diagnosing what it is told.
+		end := func() {}
+		if strings.HasPrefix(msg.Method, "textDocument/did") || msg.Method == "workspace/didChangeWatchedFiles" {
+			progress := func(kind string) {
+				write(map[string]any{"jsonrpc": "2.0", "method": "$/progress", "params": map[string]any{"token": 1, "value": map[string]any{"kind": kind, "title": "diagnosing changes"}}})
+			}
+			progress("begin")
+			end = func() { progress("end") }
+		}
 		switch msg.Method {
 		case "initialize":
 			root = p.RootURI
@@ -117,11 +126,15 @@ func fakeServer(in io.Reader, out io.Writer) {
 		case "textDocument/didOpen":
 			texts[uri] = p.TextDocument.Text
 			publish(uri, p.TextDocument.Version)
+			end()
 		case "textDocument/didChange":
 			if len(p.ContentChanges) > 0 {
 				texts[uri] = p.ContentChanges[len(p.ContentChanges)-1].Text
 			}
 			publish(uri, p.TextDocument.Version)
+			end()
+		case "textDocument/didClose", "workspace/didChangeWatchedFiles":
+			end()
 		case "textDocument/definition":
 			if strings.Contains(texts[uri], "DIE") {
 				write(map[string]any{"jsonrpc": "2.0", "method": "window/logMessage", "params": map[string]any{"type": 3, "message": "not answered: x\ntruncated: 5 more"}})
@@ -175,6 +188,10 @@ var fakeFunc = regexp.MustCompile(`^func (?:\(\w+ \*?(\w+)\) )?(\w+)`)
 // the last part of query, named and held as gopls does: a method T.M, in the
 // import path of its package.
 func fakeFuncs(dir, query string) []map[string]any {
+	// Every other server than gopls finds nothing by T.M.
+	if _, err := os.Stat(filepath.Join(dir, "plain-search")); err == nil && strings.Contains(query, ".") {
+		return nil
+	}
 	query = query[strings.LastIndexByte(query, '.')+1:]
 	var out []map[string]any
 	_ = filepath.WalkDir(dir, func(name string, _ os.DirEntry, _ error) error {

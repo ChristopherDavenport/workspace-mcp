@@ -24,9 +24,10 @@ import (
 
 // editWithin bounds what an edit waits for the errors after it, and firstWithin
 // what one waits before it runs for the errors that stand, when they are not
-// known yet. Vars for the tests.
+// known yet. gopls takes some 1.5 s over a central file of a large module, and an
+// answer that is late tells nothing. Vars for the tests.
 var (
-	editWithin  = 1500 * time.Millisecond
+	editWithin  = 3 * time.Second
 	firstWithin = 250 * time.Millisecond
 )
 

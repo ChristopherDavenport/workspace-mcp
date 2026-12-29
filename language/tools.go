@@ -494,7 +494,7 @@ func (t *toolkit) symbols() agenttool.Tool {
 			if err != nil {
 				return answer{}, err
 			}
-			res, err := m.WorkspaceSymbols(ctx, in.Query)
+			res, err := search(ctx, m, in.Query, nameParts(in.Query))
 			if err != nil {
 				return answer{}, err
 			}
@@ -539,7 +539,11 @@ func (t *toolkit) diagnostics() agenttool.Tool {
 			if err != nil {
 				return answer{}, err
 			}
-			return answer{res.Meta, diagnosticLines(res)}, nil
+			lines := diagnosticLines(res)
+			if rel == "" && res.Answered && len(errorsOf(res)) == 0 {
+				lines = append(partLines(m), lines...)
+			}
+			return answer{res.Meta, lines}, nil
 		})
 }
 

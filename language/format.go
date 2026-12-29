@@ -343,6 +343,21 @@ func renameLines(r lsp.RenameResult) []string {
 	return lines
 }
 
+// partLines says, for an answer about the whole place that holds no error, which
+// servers looked at a part of it alone.
+func partLines(m *lsp.Manager) []string {
+	var part []string
+	for _, s := range m.Status() {
+		if s.State == lsp.StateReady && !judgesAll(s) && !slices.Contains(part, one(s.Ecosystem)) {
+			part = append(part, one(s.Ecosystem))
+		}
+	}
+	if len(part) == 0 {
+		return nil
+	}
+	return []string{"note: for " + strings.Join(part, ", ") + " only the files that changed or that a call named were looked at: a file that uses what changed may have errors, so ask about it by name"}
+}
+
 func diagnosticLines(r lsp.DiagnosticsResult) []string {
 	lines, ok := header(r.Meta)
 	if !ok {

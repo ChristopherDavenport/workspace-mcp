@@ -255,6 +255,15 @@ func TestServeRealGopls(t *testing.T) {
 	if text := call("diagnostics", `{"file":"m.go"}`); strings.Contains(text, "error") {
 		t.Errorf("diagnostics after the fix: %q", text)
 	}
+	// An error a command made in a file no call named: listed at once, or unsettled.
+	if err := os.WriteFile(filepath.Join(dir, "sub/new.go"), []byte("package sub\n\nvar N int = \"text\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for text = call("diagnostics", `{}`); strings.Contains(text, "unsettled: "); text = call("diagnostics", `{}`) {
+	}
+	if !strings.Contains(text, "sub/new.go:3:") {
+		t.Errorf("diagnostics after a command made a file with an error: %q", text)
+	}
 }
 
 func quote(s string) string {

@@ -1045,18 +1045,27 @@ servers at most.
 - `rename {symbol, new_name}`, with `file`, `line` and `column` as above: returns the
   edits and applies nothing; the model applies each with `edit`.
 - `diagnostics {file?}`: a file's, or with none those of every running server. A file
-  the server has not answered for since its last change is listed as `unsettled`.
+  the server has not answered for since its last change is listed as `unsettled`. With no
+  file it waits until the servers have looked at what changed, a command's changes among
+  them, for 5 seconds at most (the manager's `SettleTimeout`), and says then what is
+  unsettled. gopls judges its whole project; the Python, TypeScript and Rust servers judge
+  the files that changed or that a call named. Of an unchanged file that a change broke
+  they say nothing, here or after an edit, until a call names it, and an answer with no error
+  says so. While the project's `go.mod` or `go.work` has errors, or gopls cannot load the
+  workspace, the answer says why and is not final, and an edit's result lists no errors.
 
 Beside the set, the result of an `edit` or a `write` ends with the errors the servers
 did not have when they were last looked at: ten lines or 1 KiB at most, the edited
 file's first. That is information, and another agent's edit or a command may have made
 them. It is absent when there are none, when no running server covers the file, and when
-the server has not settled within 1.5 seconds; after that no edit waits until the server
+the server has not settled within 3 seconds; after that no edit waits until the server
 answers again. Before an edit at most a quarter of a second is waited for the errors that
 stand, so the first edit after a server starts may be told nothing: until it has loaded
 nobody knows what stood. `language_server status` says when a file that is not answered
 for keeps edits from being told. Each of several
-edits in one response waits for its own errors, with gopls some 0.2 to 0.6 seconds each.
+edits in one response waits for its own errors, some 0.1 to 0.6 seconds each. Ten take
+about 30 seconds at worst, when the server answers for each just within its 3; once one
+is not answered for in time, the next do not wait.
 When the manager's bound cut a list (50 of a file, 500 in all) an old error could
 pass for a new one: a file whose own was cut is not told of, and when the workspace's was,
 only the edited file is. It starts no server and fails no edit. No event is pushed, and

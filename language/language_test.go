@@ -443,6 +443,22 @@ func TestPlaceDiagnosticsStartNoServer(t *testing.T) {
 	}
 }
 
+func TestNothingFoundSaysWhichServersLookedAtAPart(t *testing.T) {
+	k := newKit(t, func(o *Options) { o.Enabled = []string{"go", "rust"} })
+	k.must("diagnostics", `{"file":"a.go"}`)
+	if text := k.must("diagnostics", `{}`); text != "no diagnostics" {
+		t.Errorf("gopls alone, which judges every file: %q", text)
+	}
+	k.write("lib.rs", "fn main() {}\n")
+	k.must("diagnostics", `{"file":"lib.rs"}`)
+	if text := k.must("diagnostics", `{}`); !strings.HasPrefix(text, "note: for rust only the files that changed") || !strings.HasSuffix(text, "\nno diagnostics") {
+		t.Errorf("with a server that judges what it is shown: %q", text)
+	}
+	if text := k.must("diagnostics", `{"file":"lib.rs"}`); text != "no diagnostics" {
+		t.Errorf("a file named: %q", text)
+	}
+}
+
 func TestArgumentsAreChecked(t *testing.T) {
 	k := newKit(t, nil)
 	for _, tc := range []struct{ tool, args, want string }{

@@ -68,6 +68,16 @@ func TestASymbolIsFoundByItsName(t *testing.T) {
 	}
 }
 
+func TestAMethodIsFoundByAServerThatLooksForBareNames(t *testing.T) {
+	k := newKitFiles(t, map[string]string{"files/files.go": openFiles["files/files.go"], "plain-search": ""}, nil)
+	if text := k.must("definition", `{"symbol":"Files.Open"}`); !strings.HasSuffix(text, "files/files.go:12:17: func (f *Files) Open() {}") {
+		t.Errorf("by name: %q", text)
+	}
+	if text := k.must("symbols", `{"query":"Files.Open"}`); !strings.HasPrefix(text, "files/files.go:12:17: function Files.Open") {
+		t.Errorf("a query: %q", text)
+	}
+}
+
 // A model asks several things in one response: the call that does not start the
 // server waits for the one that does.
 func TestCallsByNameAtOnceAreAllAnswered(t *testing.T) {
@@ -148,16 +158,6 @@ func TestAnAnswerAboutANameIsBounded(t *testing.T) {
 	got := (&toolkit{p: k.prov, files: tools.NewFiles(ws)}).holders(k.bounded(), m, locs)
 	if named := slices.DeleteFunc(slices.Clone(got), func(s string) bool { return s == "" }); len(named) != maxHolderFiles || got[maxHolderFiles] != "" {
 		t.Errorf("holders asked for: %q", got)
-	}
-}
-
-func TestOptionsAPairHasAreKeptAndSaid(t *testing.T) {
-	if pr, note := prompt(lsp.Pair{Ecosystem: "go"}); string(pr.InitializationOptions) != `{"diagnosticsDelay":"0s"}` || note != "" {
-		t.Errorf("a pair with none: %s, %q", pr.InitializationOptions, note)
-	}
-	own := lsp.Pair{Ecosystem: "go", Dir: "a", InitializationOptions: json.RawMessage(`{"x":1}`)}
-	if pr, note := prompt(own); string(pr.InitializationOptions) != `{"x":1}` || !strings.HasPrefix(note, "go a: diagnosticsDelay is not set to 0") {
-		t.Errorf("a pair with its own: %s, %q", pr.InitializationOptions, note)
 	}
 }
 

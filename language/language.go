@@ -21,7 +21,6 @@ package language
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -155,7 +154,6 @@ func (t *toolkit) locate(ctx context.Context, m *lsp.Manager, rel string) {
 	switch _, err := tools.GitTop(ctx, t.files, dirName(pr.Dir)); {
 	case ctx.Err() != nil:
 	case err == nil:
-		pr, _ = prompt(pr)
 		_ = m.Add(pr) // at the manager's bound none is added
 	case errors.Is(err, tools.ErrTreeIgnored), errors.Is(err, tools.ErrTreeWithheld), errors.Is(err, tools.ErrNotRepo):
 		e.st.keepNotAdded(pr.Dir, err)
@@ -405,12 +403,6 @@ func (p *Provider) build(ctx context.Context, ws workspace.Starter, st *entrySta
 	if err != nil {
 		return nil, rep, fmt.Errorf("language server discovery: %w", err)
 	}
-	for i := range pairs {
-		var note string
-		if pairs[i], note = prompt(pairs[i]); note != "" {
-			rep.Notes = append(rep.Notes, note)
-		}
-	}
 	var m *lsp.Manager
 	o := p.o.LSP
 	o.Allow = func(ctx context.Context, pr lsp.Pair) error {
@@ -425,21 +417,6 @@ func (p *Provider) build(ctx context.Context, ws workspace.Starter, st *entrySta
 	}
 	m, err = lsp.NewManager(ws, pairs, o)
 	return m, rep, err
-}
-
-// prompt is pr, whose server says at once what a change broke elsewhere: gopls
-// waits a second after a change before it looks past the changed package, for a
-// person who types, and an edit's result would miss it. Options the pair has are
-// left as they are, and the note says so.
-func prompt(pr lsp.Pair) (lsp.Pair, string) {
-	if pr.Ecosystem != "go" {
-		return pr, ""
-	}
-	if len(pr.InitializationOptions) > 0 {
-		return pr, "go " + dirName(pr.Dir) + ": diagnosticsDelay is not set to 0, since the server has options of its own: an edit's result may miss errors in other packages"
-	}
-	pr.InitializationOptions = json.RawMessage(`{"diagnosticsDelay":"0s"}`)
-	return pr, ""
 }
 
 // OwnedBuilder is Builder for a harness that builds the language set in process

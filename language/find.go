@@ -125,7 +125,7 @@ func (t *toolkit) findInWorkspace(ctx context.Context, m *lsp.Manager, rel strin
 			return nil, nil, err
 		}
 	}
-	res, err := m.WorkspaceSymbols(ctx, strings.Join(name, "."))
+	res, err := search(ctx, m, strings.Join(name, "."), name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -153,6 +153,20 @@ func (t *toolkit) findInWorkspace(ctx context.Context, m *lsp.Manager, rel strin
 		return []lsp.Position{t.at(found[0], name[len(name)-1])}, nil, nil
 	}
 	return nil, append(lines, t.severalLines(found, asked)...), nil
+}
+
+// search asks the servers for query, whose names are name, and for the last of them
+// alone when none is found so: gopls alone looks for a Type.Method as it stands.
+func search(ctx context.Context, m *lsp.Manager, query string, name []string) (lsp.SymbolsResult, error) {
+	res, err := m.WorkspaceSymbols(ctx, query)
+	if err != nil || !res.Answered || len(name) < 2 || len(named(res.Symbols, name)) > 0 {
+		return res, err
+	}
+	last, err := m.WorkspaceSymbols(ctx, name[len(name)-1])
+	if err == nil && last.Answered && (len(res.Symbols) == 0 || len(named(last.Symbols, name)) > 0) {
+		return last, nil
+	}
+	return res, err
 }
 
 // under are the symbols of the directory rel, and those outside the workspace.
