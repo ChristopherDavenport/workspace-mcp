@@ -568,6 +568,7 @@ func (s *Server) session() (*sdk.Server, error) {
 // the server is one session's (session, ensure), so it has one caller, and a
 // task keeps the id it came with. That ids are unique is the relayed program's
 // word, and need not be true: a task whose id is served already gets a fresh one.
+// What an id may hold is the relay's to check, as package box does.
 func findNoTask(context.Context, string) (agenttool.Task, error) { return nil, nil }
 
 // builder builds one session's tools, on its server, when the session

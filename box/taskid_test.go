@@ -173,7 +173,8 @@ func TestARelayedTasksIDIsKeptOnlyWhenPlain(t *testing.T) {
 		name, id string
 		kept     bool
 	}{
-		{"plain", "task_1.a-B", true},
+		{"plain", "task_1a-B", true},
+		{"a step up in a URI", "..", false},
 		{"the longest", strings.Repeat("a", maxTaskID), true},
 		{"too long", strings.Repeat("a", maxTaskID+1), false},
 		{"a URI's marks", "a/b?c", false},

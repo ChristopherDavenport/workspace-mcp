@@ -7,7 +7,7 @@ versions may break the API.
 
 ## Unreleased
 
-- Fixed: through a box, the task of a command `background` leaves running is served under the id that the call's text names. It was served under another one, so a client that used the id in the text was told that there is no such task. A task whose id is not a plain one (letters, digits, `-`, `_` and `.`, at most 128 bytes), or is that of a task still served, gets a fresh id as before.
+- Fixed: through a box, the task of a command `background` leaves running is served under the id that the call's text names. It was served under another one, so a client that used the id in the text was told that there is no such task. A task whose id is not a plain one (letters, digits, `-` and `_`, at most 128 bytes), or is that of a task still served, gets a fresh id as before.
 - Fixed: a client that takes no MCP Tasks can list, read, wait for and stop what `background` started: the tool offers it `list`, `output`, `wait` and `stop` beside `start`, also through a box. It was offered `start` alone, and after eight processes no more could be started. A client that takes tasks is offered what it was. One that declares tasks at the `initialize` of a protocol before 2026-07-28, where no call is a task, is now served as one that takes none, and so is one that declares them only on a later request than its first. A Go host connects as one with the new `connect.ConnectOptions.NoTasks`.
 
 ## v0.0.31 - 2026-12-28
