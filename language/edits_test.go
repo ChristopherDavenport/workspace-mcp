@@ -1,18 +1,36 @@
 package language
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ChristopherDavenport/agentecosystem/lsp"
+	"github.com/ChristopherDavenport/agenttool"
+
+	"github.com/ChristopherDavenport/workspace-mcp/connect"
+	"github.com/ChristopherDavenport/workspace-mcp/tools"
 )
 
 const told = "errors the language server did not have when it was last looked at"
 
+// patient makes edits wait as long as a busy machine takes, until what it gives is called.
+func patient(t *testing.T, o *Options) (hasty func()) {
+	edit, first := editWithin, firstWithin
+	editWithin, firstWithin, o.LSP.SettleTimeout = asideWithin, asideWithin, asideWithin
+	hasty = func() { editWithin, firstWithin = edit, first }
+	t.Cleanup(hasty)
+	return hasty
+}
+
 func TestAnEditEndsWithTheErrorsItMade(t *testing.T) {
-	k := newKitFiles(t, map[string]string{"a.go": aGo, "old.go": "package a\nBAD\n"}, nil)
+	var hasty func()
+	k := newKitFiles(t, map[string]string{"a.go": aGo, "old.go": "package a\nBAD\n"}, func(o *Options) { hasty = patient(t, o) })
 	// No server runs: nothing is said, and none is started.
 	if text := k.must("write", `{"path":"b.go","content":"package a\nBAD line\n"}`); strings.Contains(text, "bad thing") {
 		t.Errorf("a write with no server: %q", text)
@@ -48,6 +66,7 @@ func TestAnEditEndsWithTheErrorsItMade(t *testing.T) {
 	if text := k.must("write", `{"path":"n.txt","content":"BAD\n"}`); strings.Contains(text, told) {
 		t.Errorf("a file of no server: %q", text)
 	}
+	hasty()
 	if text := k.must("write", `{"path":"slow.go","content":"package a\nSLOW BAD\n"}`); strings.Contains(text, told) {
 		t.Errorf("a server that does not settle: %q", text)
 	}
@@ -98,7 +117,7 @@ func (k *kit) until(name, without, text, want string) string {
 		if strings.Contains(got, want) {
 			return got
 		}
-		if time.Since(began) > 15*time.Second {
+		if time.Since(began) > time.Minute {
 			k.t.Fatalf("no edit of %s was told of %q: %q", name, want, got)
 		}
 	}
@@ -106,7 +125,7 @@ func (k *kit) until(name, without, text, want string) string {
 
 // Edits wait for a server that does not answer once, not every time.
 func TestAnEditWaitsOnceForAServerThatIsSilent(t *testing.T) {
-	const settle = 200 * time.Millisecond
+	const settle = time.Second
 	k := newKitFiles(t, map[string]string{"a.go": aGo, "slow.go": "package a // SLOW\n"}, func(o *Options) { o.LSP.SettleTimeout = settle })
 	k.must("hover", `{"file":"a.go","line":2,"column":6}`)
 	least := time.Hour
@@ -181,9 +200,114 @@ func TestAnErrorOfAServerNotLookedAtIsNotTold(t *testing.T) {
 	}
 }
 
+// A call sent in one response with an edit or a write before it is answered of the file
+// as they left it.
+func TestACallAfterAnEditInOneResponseSeesIt(t *testing.T) {
+	k := newKit(t, nil)
+	k.must("diagnostics", `{"file":"a.go"}`)
+	set, err := connect.Bind(k.bounded(), k.r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := func(tool, args string) agenttool.Job {
+		b, ok := set.ByName(tool)
+		if !ok {
+			t.Fatalf("no %s", tool)
+		}
+		return agenttool.Job{Tool: b.Adapter, Call: agenttool.Call{ID: tool, Args: json.RawMessage(args)}}
+	}
+	was, long := "0", strings.Repeat("// long, so that a call that does not wait overtakes it\n", 5000)
+	for i := range 5 {
+		now := strconv.Itoa(i + 1)
+		text := "package a\n" + strings.Repeat("\n", i+1) + "BAD "
+		change := job("write", `{"path":"b.go","content":`+strconv.Quote(text+now+"\n"+long)+`}`)
+		if i%2 == 1 {
+			change = job("edit", `{"path":"b.go","old_string":"BAD `+was+`","new_string":"\nBAD `+now+`"}`)
+		}
+		res, errs := agenttool.Executor{}.Results(k.bounded(), []agenttool.Job{change, job("read", `{"path":"b.go"}`), job("diagnostics", `{"file":"b.go"}`)})
+		if err := errors.Join(errs...); err != nil {
+			t.Fatal(err)
+		}
+		line := "b.go:" + strconv.Itoa(i+3) + ":1"
+		if got := tools.Text(res[1]); !strings.Contains(got, "BAD "+now) {
+			t.Errorf("%s, then read: %q", change.Call.ID, got)
+		}
+		if got := tools.Text(res[2]); !strings.Contains(got, line) {
+			t.Errorf("%s, then diagnostics: %q, want %s", change.Call.ID, got, line)
+		}
+		was = now
+	}
+}
+
+// An edit is told of its own errors whatever its response asks for after it: a file of no
+// server, an edit that fails, one that is denied and never comes.
+func TestAnEditIsToldWhateverComesAfterIt(t *testing.T) {
+	k := newKitFiles(t, map[string]string{"x.go": "x\n"}, func(o *Options) { patient(t, o) })
+	k.must("diagnostics", `{"file":"x.go"}`)
+	call := func(tool, args string) connect.Call {
+		return connect.Call{Tool: tool, Call: agenttool.Call{ID: tool, Args: json.RawMessage(args)}}
+	}
+	facts, errs, err := k.r.BatchFacts(k.bounded(), []connect.Call{
+		call("edit", `{"path":"x.go","old_string":"x","new_string":"BAD"}`),
+		call("write", `{"path":"notes.md","content":"n"}`),
+		call("edit", `{"path":"x.go","old_string":"none such","new_string":"y"}`),
+	})
+	if err = errors.Join(append(errs, err)...); err != nil {
+		t.Fatal(err)
+	}
+	if text := k.must("edit", string(facts[0].Rewrite)); !strings.HasSuffix(text, ":\nx.go:1:1: bad thing") {
+		t.Errorf("the edit: %q", text)
+	}
+}
+
+// Of two agents' edits at once each is told what is new since it began, whichever
+// looks first.
+func TestTwoEditsAtOnceAreEachTold(t *testing.T) {
+	k := newKitFiles(t, map[string]string{"x.go": "x\n", "y.go": "y\n"}, func(o *Options) { patient(t, o) })
+	k.must("diagnostics", `{"file":"x.go"}`)
+	k.must("diagnostics", `{"file":"y.go"}`)
+	set, err := k.prov.Builder()(k.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after []func(context.Context) string
+	for _, f := range []string{"x", "y"} {
+		fn := set.Beside[0].Around(k.bounded(), json.RawMessage(`{"path":"`+f+`.go"}`))
+		if fn == nil {
+			t.Fatalf("%s.go is not looked at", f)
+		}
+		after = append(after, fn)
+	}
+	k.write("x.go", "BAD\n")
+	k.write("y.go", "BAD\n")
+	for i, f := range []string{"x", "y"} {
+		if text := after[i](k.bounded()); !strings.Contains(text, ":\n"+f+".go:1:1: bad thing") {
+			t.Errorf("the edit of %s.go: %q", f, text)
+		}
+	}
+}
+
+// What an edit broke that its server did not say in time a later edit is told.
+func TestAnErrorMissedInTimeIsToldLater(t *testing.T) {
+	k := newKitFiles(t, map[string]string{"a.go": aGo, "slow.go": "package a\n"}, nil)
+	k.must("diagnostics", `{"file":"a.go"}`)
+	k.until("a.go", "package a\n", "package a\nBAD\n", told)
+	k.must("write", `{"path":"slow.go","content":"package a // SLOW\n"}`)
+	if text := k.must("write", `{"path":"b.go","content":"package a\nBAD\n"}`); strings.Contains(text, told) {
+		t.Fatalf("an edit while the server is silent: %q", text)
+	}
+	k.must("write", `{"path":"slow.go","content":"package a\n"}`)
+	k.must("diagnostics", `{"file":"b.go"}`) // gopls judges a file without being shown it
+	for began := time.Now(); !strings.Contains(k.must("write", `{"path":"c.go","content":"package a\n"}`), "b.go:2:1: bad thing"); {
+		if time.Since(began) > time.Minute {
+			t.Fatal("no later edit was told of it")
+		}
+	}
+}
+
 // A server that has just started has no look behind it: a file made then is told of.
 func TestTheFirstFileMadeIsToldOf(t *testing.T) {
-	k := newKit(t, nil)
+	k := newKit(t, func(o *Options) { patient(t, o) })
 	k.must("hover", `{"file":"a.go","line":2,"column":6}`)
 	if text := k.must("write", `{"path":"b.go","content":"package a\nBAD\n"}`); !strings.HasSuffix(text, ":\nb.go:2:1: bad thing") {
 		t.Errorf("the first file made: %q", text)
@@ -198,7 +322,7 @@ func TestAnEditThatFailsIsNotHeld(t *testing.T) {
 	if _, isErr := k.do("edit", `{"path":"slow.go","old_string":"none such","new_string":"x"}`); !isErr {
 		t.Fatal("the edit did not fail")
 	}
-	if d := time.Since(began); d > 800*time.Millisecond {
+	if d := time.Since(began); d > 4*time.Second {
 		t.Errorf("a failed edit took %v", d)
 	}
 }

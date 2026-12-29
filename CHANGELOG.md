@@ -41,6 +41,9 @@ versions may break the API.
 - What such a command starts is claimed as `Implied` (agenttool), which a policy holds to its deny and ask rules alone: no line asks or runs because of it unless a rule names it. An allow of the line as it stands, `bash(timeout 5 go test)`, still runs it, and `bash(go test:*)` still does not. A reader of the claim that does not know `Implied` takes the command as one that needs an allow of its own, so it asks more often.
 - Not covered: a command named by an expansion (`$X x`), in a script or a `trap`, or started by any other program (`parallel`, `ssh h rm x`, `git -c alias.x='!rm x' x`, `python3 -c`); one in other letters on a file system that takes them for the same (`/bin/RM x` on macOS); the files that a shell's `-c` writes, for a rule on `write`, and those that such a command reads in a line outside the safe subset; what a shell reads on its input beyond a line of a here-document that begins with the command; and a line made to mislead the parser. A deny rule is no wall: use a box where it must hold.
 - Dependencies: agenttool, `mcpclient` and `mcpserver` with `FactCall.Implied`.
+- Fixed: `write` and `edit` are barriers, as `bash` is: a `read`, `grep`, `diagnostics` or `check` that a model sends in one response with an edit runs after it, and no longer answers of the file as it was. Several edits in one response run one after another, each waiting for its own errors while a language server runs.
+- Fixed: an error that the language server did not report in time after an `edit` or a `write` is told with a later one. It was never told once the server had answered again, and of two agents' edits at once only one was told.
+- Fixed: outside a git repository every answer of a language tool said that the server may be behind. The first says what is not seen there, then those that found nothing, and `language_server status`.
 
 ## v0.0.35 - 2026-12-29
 

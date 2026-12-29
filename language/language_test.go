@@ -41,6 +41,7 @@ type kit struct {
 	t    *testing.T
 	dir  string
 	prov *Provider
+	env  toolset.Env
 	r    *connect.Remote
 }
 
@@ -126,7 +127,7 @@ func newKitAt(t *testing.T, dir string, edit func(*Options)) *kit {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { r.Close() })
-	return &kit{t: t, dir: dir, prov: prov, r: r}
+	return &kit{t: t, dir: dir, prov: prov, r: r, env: toolset.Env{Workspace: ws, Files: files}}
 }
 
 func (k *kit) bounded() context.Context {
@@ -891,6 +892,35 @@ func TestAGoWorkAtTheRootIsOnePair(t *testing.T) {
 	}
 	if text := k.must("hover", `{"file":"b/b.go","line":2,"symbol":"B"}`); !strings.HasPrefix(text, "started during this call: go . (start 1)\n") {
 		t.Errorf("a query: %q", text)
+	}
+}
+
+// Where git lists no changes it is said with the first answer, with one that found
+// nothing, and in the status, and no longer once it does.
+func TestThatGitListsNoChangesIsSaid(t *testing.T) {
+	dir := t.TempDir()
+	writeIn(t, dir, "a.go", aGo)
+	k := newKitAt(t, dir, nil)
+	if st := k.must("language_server", status); strings.Contains(st, unlistedNote) {
+		t.Errorf("status before an answer: %s", st)
+	}
+	const hover = `{"file":"a.go","line":2,"column":6}`
+	if text := k.must("hover", hover); !hasLine(text, unlistedNote) || strings.Contains(text, "behind") {
+		t.Errorf("the first answer: %q", text)
+	}
+	if text := k.must("hover", hover); strings.Contains(text, "note:") || strings.Contains(text, "behind") {
+		t.Errorf("a later answer: %q", text)
+	}
+	if text := k.must("diagnostics", `{}`); text != unlistedNote+"\nno diagnostics" {
+		t.Errorf("an answer that found nothing: %q", text)
+	}
+	if st := k.must("language_server", status); !hasLine(st, unlistedNote) {
+		t.Errorf("status: %s", st)
+	}
+	initRepo(t, dir)
+	k.must("hover", hover)
+	if st := k.must("language_server", status) + k.must("diagnostics", `{}`); strings.Contains(st, unlistedNote) {
+		t.Errorf("in a repository: %s", st)
 	}
 }
 

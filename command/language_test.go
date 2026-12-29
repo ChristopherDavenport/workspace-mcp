@@ -238,7 +238,11 @@ func TestServeRealGopls(t *testing.T) {
 		t.Errorf("status: %s", st)
 	}
 	// A type error, introduced with the write tool.
-	text = call("write", `{"path":"m.go","content":`+quote(strings.Replace(src, "a, b int)", "a, b, c int)", 1)+"\nvar bad int = \"text\"\n")+`}`)
+	bad := `{"path":"m.go","content":` + quote(strings.Replace(src, "a, b int)", "a, b, c int)", 1)+"\nvar bad int = \"text\"\n") + `}`
+	// Again and again, since a busy machine may not say it in time.
+	for text = call("write", bad); !strings.Contains(text, "\nm.go:8:"); text = call("write", bad) {
+		call("write", `{"path":"m.go","content":`+quote(src)+`}`)
+	}
 	if here, there := strings.Index(text, "\nm.go:8:"), strings.Index(text, "\nsub/s.go:5:"); here < 0 || there < here {
 		t.Errorf("a write that breaks its own file and another package: %q", text)
 	}

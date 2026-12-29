@@ -101,10 +101,12 @@ func header(m lsp.Meta) (lines []string, answered bool) {
 		}
 		return lines, false
 	}
-	if _, rest := splitStopped(m); rest != "" {
+	_, rest := splitStopped(m)
+	rest, cut := withoutUnlisted(rest)
+	if rest != "" {
 		lines = append(lines, "note: "+words(rest))
 	}
-	if m.Behind && !strings.Contains(m.Message, "behind") {
+	if m.Behind && !cut && !strings.Contains(m.Message, "behind") {
 		lines = append(lines, "the server may be behind: it may not have seen the latest changes in the place")
 	}
 	if m.More > 0 {
@@ -114,6 +116,34 @@ func header(m lsp.Meta) (lines []string, answered bool) {
 	}
 	return lines, true
 }
+
+// unlisted is what the manager says of each answer when git could not tell it what
+// changed: where there is no repository, of every one, right or not.
+const unlisted = "git could not list what changed here, so the language server may not have seen the latest changes"
+
+// withoutUnlisted is msg without that sentence, which unlistedLine says instead.
+func withoutUnlisted(msg string) (string, bool) {
+	before, after, found := strings.Cut(msg, unlisted)
+	return strings.Trim(before+after, ". "), found
+}
+
+// unlistedLine says so once a session, and with each answer that found nothing, which
+// is where it misleads; language_server status says it while it is so.
+func (t *toolkit) unlistedLine(a answer) []string {
+	was := t.unlisted.Load()
+	cut := was
+	if a.meta.Answered {
+		cut = strings.Contains(a.meta.Message, unlisted)
+		t.unlisted.Store(cut)
+	}
+	none := slices.ContainsFunc(a.lines, func(l string) bool { return strings.HasPrefix(l, "no ") })
+	if !cut || was && !none {
+		return nil
+	}
+	return []string{unlistedNote}
+}
+
+const unlistedNote = "note: git lists no changes here (no repository, or it failed), so a language server may not know of a change that a command made"
 
 // startedLines are the header lines for what a query did to the servers: the
 // start it made, and the servers the manager stopped.

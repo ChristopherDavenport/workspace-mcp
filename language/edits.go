@@ -22,12 +22,15 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
-const (
-	// editWithin bounds what an edit waits for the errors after it, and firstWithin
-	// what one waits before it runs for the errors that stand, when they are not
-	// known yet. Edits at once look one after another, each within its own bound.
+// editWithin bounds what an edit waits for the errors after it, and firstWithin
+// what one waits before it runs for the errors that stand, when they are not
+// known yet. Vars for the tests.
+var (
 	editWithin  = 1500 * time.Millisecond
 	firstWithin = 250 * time.Millisecond
+)
+
+const (
 	// asideWithin bounds a look no edit waits for.
 	asideWithin = 10 * time.Second
 	// sameFor is how long the servers' errors stay as they are before they are
@@ -113,6 +116,22 @@ func (l *looks) answered(now *standing) {
 	l.stood, l.silent = now, ""
 }
 
+// asked keeps of a look no edit waited for what an edit must know before it runs: the
+// errors of a file nobody had asked about. That there are others now is for the next
+// edit to tell: what an edit was not told of in time is new still.
+func (l *looks) asked(rel string, now *standing) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.silent = ""
+	if _, ok := l.stood.files[rel]; ok || rel == "" {
+		return
+	}
+	s := *l.stood
+	s.files = maps.Clone(s.files)
+	s.files[rel] = now.files[rel]
+	l.stood = &s
+}
+
 func (l *looks) missed(rel string) {
 	l.mu.Lock()
 	l.silent = rel
@@ -159,10 +178,12 @@ func (t *toolkit) newErrors(ctx context.Context, args json.RawMessage) func(cont
 			return nil
 		}
 	}
+	// Of two agents' edits at once each is told what is new since it began, so the
+	// first to look takes nothing from the other.
+	before := cmp.Or(stood, &standing{})
 	return func(ctx context.Context) string {
 		ctx, cancel := context.WithTimeout(ctx, editWithin)
 		defer cancel()
-		// One look at a time: of two edits at once each new error is told once.
 		began := time.Now()
 		select {
 		case t.looks.one <- struct{}{}:
@@ -175,10 +196,6 @@ func (t *toolkit) newErrors(ctx context.Context, args json.RawMessage) func(cont
 		t.locate(ctx, m, rel)
 		if _, ready := runs(m, rel); !ready {
 			return ""
-		}
-		before, _ := t.looks.get()
-		if before == nil {
-			before = &standing{}
 		}
 		now, ok := t.look(ctx, m, rel)
 		if !ok {
@@ -211,8 +228,14 @@ func (t *toolkit) lookAside(m *lsp.Manager, rel string) <-chan struct{} {
 		defer cancel()
 		defer close(done)
 		defer func() { <-t.looks.one }()
-		if now, ok := t.look(ctx, m, rel); ok {
+		now, ok := t.look(ctx, m, rel)
+		if !ok {
+			return
+		}
+		if stood, _ := t.looks.get(); stood == nil || stood.servers != now.servers {
 			t.looks.answered(now)
+		} else {
+			t.looks.asked(rel, now)
 		}
 	}()
 	return done
@@ -240,9 +263,8 @@ func serversOf(m *lsp.Manager) string {
 }
 
 // look reads the errors the running servers report once the one that covers rel,
-// or each for "",
-// has answered for it as it is, and what they report has stopped changing. It
-// starts no server, whatever happens to the one that ran.
+// or each for "", has answered for it as it is, and what they report has stopped
+// changing. It starts no server, whatever happens to the one that ran.
 func (t *toolkit) look(ctx context.Context, m *lsp.Manager, rel string) (*standing, bool) {
 	servers := serversOf(m)
 	ctx = context.WithValue(ctx, startsKey{}, starts{stamped: true})

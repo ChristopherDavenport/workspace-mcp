@@ -131,7 +131,7 @@ func TestTheToolsComeInTheSetsOrder(t *testing.T) {
 			t.Errorf("%s: definition %+v, want %+v", g.Name(), g.Definition, agenttool.Definition(want))
 		}
 		_, replayable := want.(agenttool.Replayable)
-		if g.ReadOnly != slices.Contains(readOnly, g.Name()) || g.Sequential || g.Barrier != (g.Name() == "bash" || g.Name() == "background") ||
+		if g.ReadOnly != slices.Contains(readOnly, g.Name()) || g.Sequential || g.Barrier != slices.Contains([]string{"write", "edit", "bash", "background"}, g.Name()) ||
 			g.Factual != (i < 8) || g.Replayable != replayable || g.Resource != agenttool.ResourceOf(want) ||
 			g.Annotations != agenttool.AnnotationsOf(want) {
 			t.Errorf("%s: %+v", g.Name(), g)

@@ -259,6 +259,11 @@ func TestSchemas(t *testing.T) {
 			}
 		}
 	}
+	for _, w := range []agenttool.Tool{Write(newWS(t, t.TempDir())), Edit(newWS(t, t.TempDir()))} {
+		if !agenttool.IsBarrier(w) || agenttool.IsSequential(w) {
+			t.Errorf("%s is no barrier, or sequential", w.Name())
+		}
+	}
 	if b := Bash(newWS(t, t.TempDir())); !agenttool.IsBarrier(b) || agenttool.IsSequential(b) {
 		t.Error("bash should be a barrier, not sequential")
 	}

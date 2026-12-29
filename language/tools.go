@@ -85,7 +85,8 @@ type toolkit struct {
 	// with no stamp starts nothing.
 	claimed atomic.Bool
 
-	looks looks // edits.go
+	looks    looks       // edits.go
+	unlisted atomic.Bool // at the last answer (unlistedLine)
 }
 
 func (t *toolkit) tools() []agenttool.Tool {
@@ -208,6 +209,9 @@ func (t *toolkit) serverAction(ctx context.Context, m *lsp.Manager, in serverArg
 		if e, err := t.p.entry(ctx, t.ws); err == nil {
 			lines = append(lines, reportLines(e.st.report())...)
 		}
+		if t.unlisted.Load() {
+			lines = append(lines, unlistedNote)
+		}
 		if _, silent := t.looks.get(); silent != "" {
 			lines = append(lines, fmt.Sprintf("edits are not told of new errors now: a language server did not answer for %s in time; they are again once it has", one(silent)))
 		}
@@ -320,7 +324,8 @@ func fileTool[A any](t *toolkit, name, desc string, run func(ctx context.Context
 			if rel != "" {
 				a.lines = append(a.lines, t.withheld(ctx, m, rel)...)
 			}
-			return t.result(append(startedLines(a.meta, before), a.lines...)), nil
+			lines := append(startedLines(a.meta, before), t.unlistedLine(a)...)
+			return t.result(append(lines, a.lines...)), nil
 		}, t.claim(name)))
 }
 
