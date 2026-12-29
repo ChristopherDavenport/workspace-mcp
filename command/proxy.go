@@ -3,13 +3,16 @@ package command
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/ChristopherDavenport/agenttool"
 	"github.com/ChristopherDavenport/agenttool/mcpclient"
@@ -109,7 +112,8 @@ func startProxied(ctx context.Context, sp workspace.ServerProvider, wait time.Du
 					all[i].left = append(all[i].left, slices.Repeat([]error{err}, len(r.Tools())-len(all[i].tools)-len(all[i].left))...)
 					break
 				}
-				pt := proxiedTool{Tool: t, of: r}
+				pt := proxiedTool{Tool: t, of: r, description: clean.Text(t.Description())}
+				pt.parameters, pt.badName = cleanSchema(t.Parameters())
 				if err := servable(pt, s.Name, seen); err != nil {
 					all[i].left = append(all[i].left, err)
 					continue
@@ -139,6 +143,83 @@ func startProxied(ctx context.Context, sp workspace.ServerProvider, wait time.Du
 	return p, nil
 }
 
+// cleanSchema is schema with what of it is there to be read cleaned, its annotations,
+// and a property's name in it that holds a control or direction character, "" when none
+// does. Names and values stay as they are: the server is sent them back.
+func cleanSchema(schema json.RawMessage) (cleaned json.RawMessage, bad string) {
+	dec := json.NewDecoder(bytes.NewReader(schema))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return schema, ""
+	}
+	changed := false
+	text := func(v any) any {
+		if s, ok := v.(string); ok && clean.Text(s) != s {
+			changed = true
+			return clean.Text(s)
+		}
+		return v
+	}
+	name := func(v any) {
+		if s, ok := v.(string); ok && strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || clean.Unwanted(r) }) {
+			bad = s
+		}
+	}
+	names := func(v any) {
+		list, _ := v.([]any)
+		for _, n := range list {
+			name(n)
+		}
+	}
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			for _, in := range v {
+				walk(in)
+			}
+		case map[string]any:
+			for k, in := range v {
+				switch k {
+				case "const", "default", "enum", "examples": // values, which stay exact
+				case "description", "title", "$comment":
+					v[k] = text(in)
+				case "enumNames", "enumDescriptions":
+					list, _ := in.([]any)
+					for i := range list {
+						list[i] = text(list[i])
+					}
+				case "required":
+					names(in)
+				case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies", "dependentRequired":
+					// The keys here are names, so each value is a schema whatever its key
+					// spells, or a list of the properties its key's property needs.
+					named, _ := in.(map[string]any)
+					for n, sub := range named {
+						if k != "$defs" && k != "definitions" {
+							name(n)
+						}
+						names(sub)
+						walk(sub)
+					}
+				default:
+					walk(in)
+				}
+			}
+		}
+	}
+	walk(v)
+	if !changed {
+		return schema, bad
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return schema, bad
+	}
+	return b, bad
+}
+
 // proxiedTool is a tool of a server's: what the model reads of it, its name,
 // description and parameters, and the call. What the server says of it besides (its
 // hints, its title, its claims) is left behind, since the client would take it as
@@ -147,7 +228,16 @@ func startProxied(ctx context.Context, sp workspace.ServerProvider, wait time.Du
 type proxiedTool struct {
 	agenttool.Tool
 	of *mcpclient.Remote
+	// What is served, where the Tool's own are the server's words.
+	description string
+	parameters  json.RawMessage
+	// badName is a property's name of the schema that no model may be shown, or "".
+	badName string
 }
+
+func (t proxiedTool) Description() string { return t.description }
+
+func (t proxiedTool) Parameters() json.RawMessage { return t.parameters }
 
 func (t proxiedTool) Annotations() agenttool.Annotations {
 	return agenttool.Annotations{Destructive: true, OpenWorld: true}
@@ -163,7 +253,7 @@ func (t proxiedTool) Execute(ctx context.Context, call agenttool.Call) (agenttoo
 	// A listing that fails leaves the last one, which is what there is to compare.
 	_ = t.of.Await(ctx)
 	if !slices.ContainsFunc(t.of.Tools(), func(now agenttool.Tool) bool {
-		return now.Name() == t.Name() && now.Description() == t.Description() && bytes.Equal(now.Parameters(), t.Parameters())
+		return now.Name() == t.Name() && now.Description() == t.Tool.Description() && bytes.Equal(now.Parameters(), t.Tool.Parameters())
 	}) {
 		return agenttool.Result{}, fmt.Errorf("%s is no longer the tool that was listed: its server changed it, so it is not called until workspace-mcp starts again", t.Name())
 	}
@@ -173,13 +263,15 @@ func (t proxiedTool) Execute(ctx context.Context, call agenttool.Call) (agenttoo
 // servable is why t, a tool of server, cannot be served beside those seen: one such
 // tool would refuse every session, or, as the SDK panics on a schema it does not
 // take, end serve.
-func servable(t agenttool.Tool, server string, seen map[string]bool) (err error) {
+func servable(t proxiedTool, server string, seen map[string]bool) (err error) {
 	name := t.Name()
 	switch n := len(t.Description()) + len(t.Parameters()); {
 	case name == server+"__" || !proxyName.MatchString(name):
 		return fmt.Errorf("tool %.80q: a name is of A-Z, a-z, 0-9, _ and -, and at most 64 bytes with its server's", name)
 	case seen[name]:
 		return fmt.Errorf("tool %q is listed twice", name)
+	case t.badName != "":
+		return fmt.Errorf("tool %q: a property's name holds a control or direction character: %.80q", name, t.badName)
 	case n > proxyMaxBytes:
 		return fmt.Errorf("tool %q: its description and schema are %d bytes, more than %d", name, n, proxyMaxBytes)
 	}

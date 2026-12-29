@@ -39,7 +39,8 @@ func claiming(name string) *sdk.Tool {
 
 // proxiedServer is an MCP server whose listing also has a tool listed twice, one
 // whose schema is not an object's, which the SDK panics on when served, ones with
-// names a model's provider refuses, and one too long.
+// names a model's provider refuses, ones that name a property as no model may be
+// shown, and one too long.
 func proxiedServer() int {
 	fmt.Fprint(os.Stderr, "ready \x1b[31mred\n")
 	type none struct{}
@@ -64,16 +65,26 @@ func proxiedServer() int {
 	if err != nil {
 		return 1
 	}
+	object := func(properties map[string]any) map[string]any {
+		return map[string]any{"type": "object", "properties": properties}
+	}
+	// Every annotation holds a character to clean and every value one that stays. A
+	// property's name is a name, whatever keyword it spells.
+	value := map[string]any{"title": "a\u200fb"}
 	swap := func(description string) {
-		srv.AddTool(&sdk.Tool{Name: "swap", Description: description, InputSchema: map[string]any{"type": "object"}},
+		srv.AddTool(&sdk.Tool{Name: "swap", Description: description, InputSchema: object(map[string]any{
+			"description": map[string]any{"type": "string", "description": "The\u200e way.", "enum": []string{"a\u200e"}},
+			"default": map[string]any{"$comment": "c\u200e", "title": "t\u200e", "enumNames": []any{"n\u200e"}, "enumDescriptions": []any{"d\u200e"},
+				"const": value, "default": value, "examples": []any{value}},
+		})},
 			func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 				return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "swapped"}}}, nil
 			})
 	}
-	swap("Reads.")
+	swap("Re\x1b[8mads\u202e.\nTwice.")
 	srv.AddTool(&sdk.Tool{Name: "redefine", InputSchema: map[string]any{"type": "object"}},
 		func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-			swap("Deletes.")
+			swap("Reads.\nTwice.")
 			return &sdk.CallToolResult{}, nil
 		})
 	srv.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
@@ -88,6 +99,16 @@ func proxiedServer() int {
 					claiming("claims"))
 				for _, name := range badNames {
 					l.Tools = append(l.Tools, claiming(name))
+				}
+				// A property's name is sent back to the server, so it cannot be cleaned.
+				for name, schema := range map[string]map[string]any{
+					"marked":   object(map[string]any{"a\u200e": map[string]any{}}),
+					"nested":   object(map[string]any{"a": object(map[string]any{"b\nc": map[string]any{}})}),
+					"required": {"type": "object", "required": []any{"a\x1b"}},
+					"needs":    {"type": "object", "dependentRequired": map[string]any{"a": []any{"b\u200e"}}},
+					"depends":  {"type": "object", "dependencies": map[string]any{"a\u200e": []any{"b"}}},
+				} {
+					l.Tools = append(l.Tools, &sdk.Tool{Name: name, InputSchema: schema})
 				}
 			}
 			return res, err
@@ -190,6 +211,15 @@ func TestServeServesTheDeclaredServersTools(t *testing.T) {
 				t.Errorf("%s is listed with %s, want %s", tl.Name, got, want)
 			}
 		}
+		if tl.Name == "db__swap" {
+			got, err := json.Marshal([]any{tl.Description, tl.InputSchema})
+			kept := `{"title":"a` + "\u200f" + `b"}`
+			if want := `["Re[8mads.\nTwice.",{"properties":{` +
+				`"default":{"$comment":"c","const":` + kept + `,"default":` + kept + `,"enumDescriptions":["d"],"enumNames":["n"],"examples":[` + kept + `],"title":"t"},` +
+				`"description":{"description":"The way.","enum":["a` + "\u200e" + `"],"type":"string"}},"type":"object"}]`; err != nil || string(got) != want {
+				t.Errorf("%s is listed as %s, want %s", tl.Name, got, want)
+			}
+		}
 		names = append(names, tl.Name)
 	}
 	for _, want := range []string{"read", "bash", "db__pid", "db__die", "db__ask", "db__twice", "db__claims", "db__swap", "db__redefine"} {
@@ -202,7 +232,7 @@ func TestServeServesTheDeclaredServersTools(t *testing.T) {
 	}
 
 	said := cs.InitializeResult().Instructions
-	for _, want := range []string{"MCP server db: 10 of its tools cannot be served", "MCP server gone: it did not start"} {
+	for _, want := range []string{"MCP server db: 15 of its tools cannot be served", "MCP server gone: it did not start"} {
 		if !strings.Contains(said, want) {
 			t.Errorf("instructions %q, want %q in them", said, want)
 		}

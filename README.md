@@ -148,18 +148,23 @@ starts the servers with `serve` and offers their tools beside the others, each a
   with a schema that is not an object's or with more than 32 KiB of description and
   schema, and what comes after a server's first 256.
 - The tools are those listed at the start. A server that ends is started again by
-  the next call, whose result says so. A tool that its server has changed since is
-  refused until `serve` starts again.
+  the next call, whose result says so. Where several sessions share one `serve`,
+  only that call's hears it, though what the server held is gone for all. A tool
+  that its server has changed since is refused until `serve` starts again.
 - What a server says for itself does not reach the client, which would take it as
   this server's word: its questions, instructions, titles, and the hints and claims
   of its tools. Every tool is listed as one that may destroy, reads what others
-  wrote and sends what it is given. Its description is the server's text. Its
-  resources, prompts, events and tasks are not served either: a call answers when
-  its work is done. A client that can start the servers itself loses none of these,
-  so do not give it the option.
+  wrote and sends what it is given. Its descriptions, its schema's among them, are
+  the server's text, without control and direction characters; a tool that names a
+  property with one is left out. The values of its schema (`const`, `default`,
+  `enum`, `examples`) and what a call answers are as the server gave them. Its resources,
+  prompts, events and tasks are not served either: a call answers when its work is
+  done. A client that can start the servers itself loses none of these, so do not
+  give it the option.
 - To the client's permissions a server's tool is one more tool of this server.
-- The servers end with `serve`. One that is killed (`SIGKILL`) cannot end them: they,
-  and what they started, may be left running.
+- The servers end with `serve`, and what they started with them, but for a process
+  that left its server's process group (`setsid`), which is left running. A `serve`
+  that is killed (`SIGKILL`) ends none of them.
 
 The one-call form is a toolbundle program (package `bundle`). It acts in the
 current directory, and each call is its own process, so `background` is left
