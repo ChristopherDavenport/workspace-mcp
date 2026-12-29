@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -164,7 +165,7 @@ func TestAPlaceFoundAgainRunsTheChecksRecordedForIt(t *testing.T) {
 			t.Fatalf("the made place removes %v", ck.Plan.Remove)
 		}
 		writeTree(t, k.m.dir, reshaped())
-		writeTree(t, k.m.dir, map[string]string{"new/go.mod": "module n\n"})
+		writeTree(t, k.m.dir, map[string]string{"new/go.mod": "module n\n", "new/n.go": "package n\n"})
 		if restart {
 			k.srv = newBox(t, k.o) // the record is read from the state directory
 		}
@@ -302,6 +303,16 @@ func TestAFreshMakeStartsWithNoRecordOfChecks(t *testing.T) {
 	}
 }
 
+// unchecked is a project in dir that gets no check: a Node one with yarn's
+// lockfile, which a place cannot install from.
+func unchecked(eco, dir, marker, content string) map[string]string {
+	files := map[string]string{path.Join(dir, marker): content}
+	if eco == "typescript" {
+		files[path.Join(dir, "yarn.lock")] = ""
+	}
+	return files
+}
+
 // isSkipped rests on how agentecosystem words the entries of its list of skipped projects.
 func TestTheLibrarysSkippedEntriesAreMatched(t *testing.T) {
 	skippedOf := func(eco string, files map[string]string) []string {
@@ -319,7 +330,7 @@ func TestTheLibrarysSkippedEntriesAreMatched(t *testing.T) {
 	} {
 		in := func(dir string) check.Derived { return check.Derived{Ecosystem: tc.eco, Dir: dir} }
 		for _, dir := range []string{"", "web", "my web/app"} {
-			skipped := skippedOf(tc.eco, map[string]string{path.Join(dir, tc.marker): tc.noLock})
+			skipped := skippedOf(tc.eco, unchecked(tc.eco, dir, tc.marker, tc.noLock))
 			if at, ok := isSkipped(skipped, in(dir)); at != 0 || !ok {
 				t.Errorf("%s %q: %d %v in %q", tc.eco, dir, at, ok, skipped)
 			}
@@ -329,7 +340,7 @@ func TestTheLibrarysSkippedEntriesAreMatched(t *testing.T) {
 		}
 		many := map[string]string{}
 		for i := range 40 {
-			many[fmt.Sprintf("p%02d/%s", i, tc.marker)] = tc.noLock
+			maps.Copy(many, unchecked(tc.eco, fmt.Sprintf("p%02d", i), tc.marker, tc.noLock))
 		}
 		// Each ecosystem's list is cut on its own, so another's may follow.
 		skipped := append(skippedOf(tc.eco, many), `"z": why`)
@@ -415,7 +426,7 @@ func TestARecordedCheckOfAProjectNowSkippedIsNotSaidToBeGone(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(o.StateDir, "box-kept", "0123456789ff.json"), b, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Remove(filepath.Join(m.dir, dir+"package-lock.json")); err != nil {
+		if err := os.Rename(filepath.Join(m.dir, dir+"package-lock.json"), filepath.Join(m.dir, dir+"yarn.lock")); err != nil {
 			t.Fatal(err)
 		}
 		found = true

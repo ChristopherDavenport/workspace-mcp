@@ -80,6 +80,14 @@ func TestAGoProjectGetsItsChecksWithNoConfig(t *testing.T) {
 		t.Errorf("the tool description: %s", d)
 	}
 	// Running one passes the ecosystem's plan, with its tests restored, to the maker.
+	// The run prints an event, as go does: output with none is a failure.
+	m.setRun(func(_ context.Context, plan workspace.Plan) (workspace.RunResult, error) {
+		return m.result(plan, func(res *workspace.RunResult) {
+			if err := os.WriteFile(res.Run.Commands[0].Output, []byte(`{"Action":"pass","Package":"m"}`+"\n"), 0o644); err != nil {
+				t.Error(err)
+			}
+		}), nil
+	})
 	rep := decodeAs[check.Report](t, mustOK(t, c, toolCheck, `{"name":"go-test"}`))
 	m.cmu.Lock()
 	plan := m.plans[0]
@@ -129,7 +137,7 @@ func TestEcosystemChecksOffNoProjectAndTwoModules(t *testing.T) {
 		t.Errorf("no project: %v", got)
 	}
 	// two modules: each its own, names that do not collide.
-	_, c = ecoKit(t, map[string]string{"a/go.mod": "module a\n", "b/go.mod": "module b\n"}, []string{"go"}, nil)
+	_, c = ecoKit(t, map[string]string{"a/go.mod": "module a\n", "a/a.go": "package a\n", "b/go.mod": "module b\n", "b/b.go": "package b\n"}, []string{"go"}, nil)
 	got := statusNames(t, c)
 	if len(got) != 4 || !slices.Contains(got, "go-test-a") || !slices.Contains(got, "go-vet-b") {
 		t.Errorf("two modules: %v", got)

@@ -57,9 +57,9 @@ func TestDockerBoxPythonCheck(t *testing.T) {
 	}
 	rep := runCheck("python-test")
 	passed(t, "untouched", rep)
-	// No list of the tests that must run is made for Python, so a pass is not proof.
-	if rep.Definitive || !strings.Contains(rep.NotDefinitive, "no list of the tests that must run") {
-		t.Errorf("definitive %v: %q", rep.Definitive, rep.NotDefinitive)
+	// Each of the person's test files has to report a test, so a pass says they ran.
+	if !rep.Definitive {
+		t.Errorf("not definitive: %q", rep.NotDefinitive)
 	}
 
 	call("write", map[string]string{"path": "tests/test_app.py", "content": always})

@@ -241,10 +241,11 @@ A place's ecosystems are those of the shipped ones that the `--dir` project is
 `Detect`), found when the server starts. A project below the root brings what
 one at the root does: the host's caches of its ecosystem are laid into the
 place, its offline variables are set there, and `fetch` may ask its registry's
-hosts. The search goes at most 4 directories down and reads at most 5000, skips
-`node_modules`, `vendor`, `target`, `dist`, `build`, `venv`, `__pycache__` and
-names starting with `.`, and of a nest counts only the top; files git ignores or
-does not track count too, as do those in a `testdata` or example directory. The
+hosts. The search goes level by level, at most 12 directories down and 5000 in
+all, skips `node_modules`, `vendor`, `target`, `dist`, `build`, `venv`,
+`__pycache__`, `testdata` and names starting with `.`, and of a nest counts only
+the top; files git ignores or does not track count too, as do those in an example
+directory. The
 names are in each `make`'s request, in the place statement and, with their
 files, on a line of the server's log at start, for you to see. A persistent
 place found again keeps the ecosystems of its first make; return or abandon it
@@ -332,7 +333,7 @@ A project needs no check config to be checked. A box derives checks from the pla
 (agentecosystem's `checks` package, from the marker files: a `go.mod`, a `Cargo.toml`, a `package.json`
 or `tsconfig.json`, a `pyproject.toml`...): a Go project gets `go-test` (`go test -json ./...`, read by the
 `go-test-json` reader) and `go-vet`; a project in a directory gets `go-test-<dir>`; several modules each
-their own. The config member `ecosystem_checks` is `"all"` (the default), `"off"`, or a list of ecosystems;
+their own, but one with no Go file. The config member `ecosystem_checks` is `"all"` (the default), `"off"`, or a list of ecosystems;
 `box.Options.EcosystemChecks` is the same for a Go program (`Enabled`, and `Kinds` to keep `test` or `vet`).
 
 The checks are derived at `make`, before any call of the model, from the place's tree through the place's own
@@ -357,7 +358,7 @@ nothing, and says the tests were NOT restored and `definitive` is false. `serve 
 over the served directory, in place (see Checks in place).
 
 What a pass means, and what it does not: it means the commands ran over the tree it names with the person's tests laid
-back, every test the person's files declare at the start was reported run (where a list of them is made: not for Python), and none of them skipped itself. It does not defend
+back, every test the person's files declare at the start was reported run (for Python the list is of test files, each to report a test), and none of them skipped itself. It does not defend
 against a test process that deliberately forges the test tool's event stream, nor against a test whose own body can skip
 (`t.Skip` in it) being made to skip by source the model changed; a test that skips through a helper the person wrote shows as
 `skipped_unexpectedly` too, which is a visible false finding by design. A test that skips *itself* in the person's own body
@@ -367,8 +368,9 @@ A Go check runs on the Go version the project asks for: the installed go, or the
 names, taken from the module cache or downloaded where `GOPROXY` allows. A box sets `GOPROXY=off`, so there the
 shared module cache has to hold the newer one, or the check fails.
 
-A Rust project gets `rust-test`. A Node project with a lockfile of npm's or pnpm's gets `typescript-test`: vitest, jest or
-`node --test`, as its `test` script names (agentecosystem's `docs/node-checks.md` has the rules). In a box the
+A Rust project gets `rust-test`. A Node project with a lockfile of npm's or pnpm's, or with none, gets `typescript-test`: vitest, jest or
+`node --test`, as its `test` script names (agentecosystem's `docs/node-checks.md` has the rules); one with a lockfile of
+yarn's or bun's gets none. With no lockfile a pass is not definitive: the versions are whichever the cache holds. In a box the
 dependencies are first installed from the lockfile, offline, so the packages have to be in the cache of the server's
 machine or brought by a `fetch` into the place (with pnpm 11 and later a fetch does not help yet). In `serve` nothing is installed, since `npm ci` removes `node_modules`. The build step then runs the `build`
 script of the workspace members the tests need, or the project's `pretest`: project code, which in `serve` writes your own
@@ -383,7 +385,8 @@ A uv project whose `uv.lock` holds pytest gets `python-test`: pytest in the proj
 In a box `uv sync` first installs every package, extra and group from the lockfile, offline, so the packages have to be in
 the machine's uv cache or brought by a `fetch`. In `serve` nothing is installed: run `uv sync` yourself, or the check fails
 with no interpreter at `.venv/bin/python`. In a box a `pytest.ini` or `pytest.toml` you did not have is removed for the run,
-since it would outrank `pyproject.toml`. No list of the tests that must run is made for Python, so no pass is definitive.
+since it would outrank `pyproject.toml`. Each test file has to report a test, run or skipped; which tests a file holds is
+not read. Where the project's pytest settings choose among its tests no such list is made, and a pass is not definitive.
 A pip or poetry project, a lockfile without pytest and one with conflicting extras or groups get no check.
 
 A project that was found and gets no check is named with why.
@@ -945,7 +948,7 @@ the servers are found by looking through the place for their marker files
 own, except those a `go.work` at the root names, which are one at the root; for the
 others the top-most project of a nest. Discovery reads the file system alone, once
 when the manager is made (at the first use, or for the statement), lists 16 projects
-at most, skips directories whose names start with a dot, and its cuts,
+at most, the least deep, skips directories whose names start with a dot, and its cuts,
 notes and unknown names are in the place statement and in `language_server status`,
 a line each. Only gopls has been run against it. The
 servers are the project's own tools, and a language server runs the project's

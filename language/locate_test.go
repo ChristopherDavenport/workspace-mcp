@@ -42,12 +42,14 @@ func module(t *testing.T, dir, at string) {
 
 func hoverOf(at string) string { return `{"file":"` + at + `/m.go","line":2,"symbol":"M"}` }
 
-// folder is a directory that is no repository, holding two: a, with as many
-// modules as discovery lists, and b, which the cap then leaves out.
+// folder is a directory that is no repository, holding as many modules as
+// discovery lists, the least deep and first by name, and two repositories it
+// then leaves out: a, with many modules, and b.
 func folder(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	for i := range 16 {
+		module(t, dir, fmt.Sprintf("a%02d", i))
 		module(t, dir, fmt.Sprintf("a/m%02d", i))
 	}
 	module(t, dir, "b")
@@ -291,8 +293,9 @@ func (k *kit) claimed(at string) {
 // A project at the root covers every file below it: a worktree, and a module
 // discovery did not reach, are served on their own all the same.
 func TestAProjectDeeperThanTheOneThatCoversAFileIsAdded(t *testing.T) {
-	files := map[string]string{"go.mod": "module r\n", "m.go": "package r\n", "a/b/c/d/e/go.mod": "module deep\n",
-		"a/b/c/d/e/m.go": "package m\nfunc M() {}\n"}
+	const deep = "a/b/c/d/e/f/g/h/i/j/k/l/m" // below discovery's depth
+	files := map[string]string{"go.mod": "module r\n", "m.go": "package r\n", deep + "/go.mod": "module deep\n",
+		deep + "/m.go": "package m\nfunc M() {}\n"}
 	for _, claims := range []bool{true, false} {
 		k := newKitFiles(t, files, discovering)
 		if st := k.must("language_server", status); !hasLine(st, "go dir=. ") || strings.Contains(st, "a/b/c") {
@@ -300,7 +303,7 @@ func TestAProjectDeeperThanTheOneThatCoversAFileIsAdded(t *testing.T) {
 		}
 		git(t, k.dir, "worktree", "add", "-q", "-b", "wt", ".worktrees/wt")
 		writeIn(t, k.dir, ".worktrees/wt/m.go", "package r\nfunc M() {}\n")
-		for _, at := range []string{".worktrees/wt", "a/b/c/d/e"} {
+		for _, at := range []string{".worktrees/wt", deep} {
 			if claims {
 				k.claimed(at)
 			} else if text := k.must("hover", hoverOf(at)); !strings.Contains(text, "started during this call: go "+at+" (start 1)") {
@@ -398,7 +401,7 @@ func TestGitIsAskedOnceAboutAProjectItWouldNotHave(t *testing.T) {
 	dir := t.TempDir()
 	writeIn(t, dir, ".gitignore", "out/\n")
 	initRepo(t, dir)
-	const deep = "out/b/c/d/e" // below discovery's depth, so a rescan does not list it
+	const deep = "out/b/c/d/e/f/g/h/i/j/k/l/m" // below discovery's depth, so a rescan does not list it
 	prov, err := New(Options{Enabled: []string{"go"}})
 	if err != nil {
 		t.Fatal(err)
