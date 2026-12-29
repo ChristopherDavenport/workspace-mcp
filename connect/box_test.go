@@ -287,6 +287,10 @@ func TestBoxPlacesCalls(t *testing.T) {
 	}{
 		{"derive", `{"from":"ffffffffffff"}`, made,
 			func(b *Box) (any, error) { return b.Derive(ctx, BoxDerive{From: "ffffffffffff"}) }, place},
+		{"derive", `{"from":"ffffffffffff","group":"site","member":"web"}`, made,
+			func(b *Box) (any, error) {
+				return b.Derive(ctx, BoxDerive{From: "ffffffffffff", Group: "site", Member: "web"})
+			}, place},
 		{"reopen", `{"place":"0123456789ab"}`, made,
 			func(b *Box) (any, error) { return b.Reopen(ctx, id) }, place},
 		{"bring", `{"from":"0123456789ab","as":"x"}`, brought,

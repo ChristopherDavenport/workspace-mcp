@@ -77,6 +77,9 @@ func TestABoxIsDrivenByItsClient(t *testing.T) {
 			if connect.Reason(err) != ReasonNotDerivable {
 				t.Errorf("a copy of no place: %v, reason %q", err, connect.Reason(err))
 			}
+			if _, err := connect.NewBox(dial(t, k.srv)).Make(ctx, connect.BoxMake{Group: "site", Member: "web"}); err == nil || !strings.Contains(err.Error(), "group is not allowed") {
+				t.Errorf("a make in a group, of a server that allows none: %v", err)
+			}
 			if _, err := connect.NewBox(dial(t, k.srv)).Make(ctx, connect.BoxMake{Mode: workspace.ModeRW}); err == nil {
 				t.Error("mode rw was made of a server that does not allow it")
 			}

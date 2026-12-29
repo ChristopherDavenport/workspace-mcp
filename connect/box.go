@@ -74,12 +74,18 @@ func NewBox(c Caller) *Box { return &Box{c: c} }
 type BoxMake struct {
 	Mode       workspace.MakeMode `json:"mode,omitempty"`
 	Persistent bool               `json:"persistent,omitempty"`
+	// Group is the group the place joins and Member its name there, given together
+	// (workspace.PlaceGroup); neither is none, of a Derive too.
+	Group  string `json:"group,omitempty"`
+	Member string `json:"member,omitempty"`
 }
 
 // BoxDerive is what a Derive asks for: a copy of the place From, which another
 // connection of the server holds.
 type BoxDerive struct {
-	From string `json:"from"`
+	From   string `json:"from"`
+	Group  string `json:"group,omitempty"`
+	Member string `json:"member,omitempty"`
 }
 
 // BoxPlace is the place a connection got. Its statement (Place) is the whole one

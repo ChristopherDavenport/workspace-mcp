@@ -150,6 +150,11 @@ type boxConfig struct {
 	Allow struct {
 		RW         bool `json:"rw,omitempty"`
 		Persistent bool `json:"persistent,omitempty"`
+		// Groups lets a make or a derive put its place on a network it shares with the
+		// places of other sessions of this server (box.Allow.Groups). It has no flag: only
+		// --listen serves more than one session. A config that sets it is held to
+		// openOwn's checks and may not be inside --dir.
+		Groups bool `json:"groups,omitempty"`
 	} `json:"allow,omitempty"`
 	// Network is the place's network. Its internet is off (the default: no
 	// route out), allow (the hosts in network.allow, through the egress proxy)
@@ -247,13 +252,16 @@ func loadBoxConfig(path string) (boxConfig, error) {
 }
 
 // own says what in the config only a file of the person's own may say: servers, which
-// get secrets, and fetch_allow, which opens a host to what a fetch runs. "" is nothing.
+// get secrets, fetch_allow, which opens a host to what a fetch runs, and allow.groups,
+// which opens one place to another. "" is nothing.
 func (c boxConfig) own() string {
 	switch {
 	case len(c.Servers) > 0:
 		return "declares servers"
 	case len(c.FetchAllow) > 0:
 		return "sets fetch_allow"
+	case c.Allow.Groups:
+		return "sets allow.groups"
 	}
 	return ""
 }
@@ -399,6 +407,7 @@ func (o Options) boxPlan(ctx context.Context, cfg boxConfig, dir, self string) (
 		Offering:   self,
 
 		MaxKeptRuns: cfg.CheckKeptRuns,
+		Groups:      cfg.Allow.Groups,
 	}
 	if cfg.Services != nil {
 		opts.Services = cfg.Services.Options()
@@ -454,6 +463,7 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		Allow: box.Allow{
 			RW:         cfg.Allow.RW || f.allowRW,
 			Persistent: cfg.Allow.Persistent || f.allowPersistent,
+			Groups:     cfg.Allow.Groups,
 		},
 		Offer: func(made workspace.Made) []string {
 			argv := append([]string{offeringPath}, o.words("serve", "--dir", made.Descriptor.Root, "--processes", "--observe")...)

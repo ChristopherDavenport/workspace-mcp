@@ -611,6 +611,45 @@ func TestPersistentIsRefusedUnlessAllowed(t *testing.T) {
 	}
 }
 
+func TestAGroupIsRefusedUnlessAllowedAndNamed(t *testing.T) {
+	for _, tc := range []struct{ name, args, want string }{
+		{"off", `{"group":"site","member":"web"}`, "Allow.Groups"},
+		{"no member", `{"group":"site"}`, "given together"},
+		{"no group", `{"member":"web"}`, "given together"},
+		{"a bad name", `{"group":"a.b","member":"web"}`, "not a group name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newFakeMaker(t)
+			o := testOptions(m)
+			o.Allow.Groups = tc.name != "off"
+			if _, err := mk(t, client(t, newBox(t, o)), tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("make %s gave %v; want an error naming %s", tc.args, err, tc.want)
+			}
+			if made, _, _ := m.recorded(); len(made) != 0 {
+				t.Errorf("the maker made %v for a refused make", made)
+			}
+		})
+	}
+}
+
+func TestAGroupReachesTheMaker(t *testing.T) {
+	m := newFakeMaker(t)
+	o := testOptions(m)
+	o.Allow.Groups = true
+	srv := newBox(t, o)
+	if _, err := mk(t, client(t, srv), `{"group":"site","member":"web"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mk(t, client(t, srv), `{}`); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.reqs) != 2 || m.reqs[0].Group == nil || *m.reqs[0].Group != (workspace.PlaceGroup{Name: "site", Member: "web"}) || m.reqs[1].Group != nil {
+		t.Errorf("the maker was asked %+v; want the first in the group and the second in none", m.reqs)
+	}
+}
+
 func TestASecondSessionIsRefusedTheHold(t *testing.T) {
 	m := newFakeMaker(t)
 	o := testOptions(m)

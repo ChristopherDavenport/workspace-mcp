@@ -94,3 +94,28 @@ func TestNoProjectFileReachesFetchAllow(t *testing.T) {
 	}
 	refused(link, "a file of your own: it is a link")
 }
+
+// A project cannot let places reach each other either: allow.groups is the person's own to
+// set, held to what fetch_allow is.
+func TestAllowGroupsIsReadFromAFileOfThePersonsOwn(t *testing.T) {
+	dir := t.TempDir()
+	const body = `{"image": "i", "allow": {"groups": true}}`
+	inside, outside := writeFile(t, dir, "box.json", body), writeFile(t, t.TempDir(), "box.json", body)
+	open := writeFile(t, t.TempDir(), "box.json", body)
+	if err := os.Chmod(open, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	for config, want := range map[string]string{
+		inside: "it sets allow.groups, so it must be outside --dir",
+		open:   "it sets allow.groups, so it must be a file of your own: it is writable by group or others",
+	} {
+		var stderr bytes.Buffer
+		code := Box(context.Background(), []string{"--config", config, "--dir", dir}, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{docker: &fakeDocker{}})
+		if code != 2 || !strings.Contains(stderr.String(), want) {
+			t.Errorf("exit %d, %q; want 2 and %q", code, stderr.String(), want)
+		}
+	}
+	if cfg, err := loadBoxConfig(outside); err != nil || !cfg.Allow.Groups {
+		t.Errorf("a file of the person's own: %+v, %v", cfg.Allow, err)
+	}
+}

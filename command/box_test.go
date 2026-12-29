@@ -58,7 +58,7 @@ func TestLoadBoxConfigReadsEveryField(t *testing.T) {
 		"limits": {"cpus": 1.5, "memory_bytes": 1024, "pids": 64},
 		"state_dir": "/var/lib/state",
 		"lock_dir": "/var/lib/locks",
-		"allow": {"rw": true, "persistent": true}
+		"allow": {"rw": true, "persistent": true, "groups": true}
 	}`)
 	cfg, err := loadBoxConfig(path)
 	if err != nil {
@@ -70,7 +70,7 @@ func TestLoadBoxConfigReadsEveryField(t *testing.T) {
 	if cfg.Limits.CPUs != 1.5 || cfg.Limits.MemoryBytes != 1024 || cfg.Limits.PIDs != 64 {
 		t.Errorf("limits %+v", cfg.Limits)
 	}
-	if !cfg.Allow.RW || !cfg.Allow.Persistent {
+	if !cfg.Allow.RW || !cfg.Allow.Persistent || !cfg.Allow.Groups {
 		t.Errorf("allow %+v", cfg.Allow)
 	}
 }

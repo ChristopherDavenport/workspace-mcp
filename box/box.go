@@ -28,6 +28,9 @@ type Allow struct {
 	RW bool
 	// Persistent lets a make choose a persistent place.
 	Persistent bool
+	// Groups lets a make or a derive put its place in a group, on a network it shares with
+	// the other sessions' places of the same group. The maker must allow them too.
+	Groups bool
 }
 
 // Options are a box server's: the maker that makes the places, what a
@@ -46,8 +49,8 @@ type Options struct {
 	// (DockerMaker.Persistent). nil when the maker keeps none.
 	Persistent func(ctx context.Context, location string) (workspace.Made, bool, error)
 	// Request is the request every make starts from: the location, the
-	// image, the limits, the network. A make chooses only the mode and
-	// persistence, which Allow permits.
+	// image, the limits, the network. A make chooses only the mode,
+	// persistence and group, which Allow permits.
 	Request workspace.MakeRequest
 	// Ecosystems are the maker's (place.Ecosystems), by which a fetch refused at a host
 	// they do not list names the host and the person's setting for it, fetch_allow. nil

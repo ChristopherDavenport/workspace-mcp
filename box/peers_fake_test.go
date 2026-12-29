@@ -36,7 +36,8 @@ type placesFake struct {
 	rested   []string
 	reopened []string
 	dropped  []string
-	swept    []workspace.Swept // what Sweep answers
+	swept    []workspace.Swept       // what Sweep answers
+	groups   []*workspace.PlaceGroup // the group each Derive was asked for
 
 	// What Rest, Drop and the Return of a derived place answer, when set.
 	restErr, dropErr, kidReturnErr error
@@ -115,11 +116,12 @@ func (m *placesFake) notDerived(id string) error {
 	return fmt.Errorf("fake: place %s is not a derived place", id)
 }
 
-func (m *placesFake) Derive(ctx context.Context, from string, _ workspace.DeriveRequest) (workspace.Made, error) {
+func (m *placesFake) Derive(ctx context.Context, from string, req workspace.DeriveRequest) (workspace.Made, error) {
 	m.deriveHook.pass()
 	defer m.derivedHook.pass()
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
+	m.groups = append(m.groups, req.Group)
 	src := m.dir
 	if k := m.kids[from]; k != nil {
 		src = k.dir

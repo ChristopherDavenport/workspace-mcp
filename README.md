@@ -182,6 +182,7 @@ The config is one JSON object, and an unknown field is refused:
 | `lock_dir` | the directory for the containers' locks |
 | `allow.rw` | a session's `make` may choose mode `rw` |
 | `allow.persistent` | a session's `make` may choose a persistent place |
+| `allow.groups` | a session's `make` or `derive` may put its place in a group (see [Groups](#groups)); the config must then be a file of yours, as one with `fetch_allow` must |
 | `network.internet` | `off` (the default: no route out), `allow` (the hosts in `network.allow`) or `on` (any public host, on ports 80 and 443 only: the proxy's `*` names no port); `allow` and `on` go through an egress proxy |
 | `network.allow` | the hosts an `allow` network reaches, as the proxy's allow list takes them: a host, `*.domain`, or `*`, each with an optional `:port`; required with `allow`, refused with any other `internet` |
 | `fetch_allow` | hosts a `fetch` may reach beside those its ecosystem ships with, by ecosystem: `{"go": ["storage.example.com"]}`; none by default (see below) |
@@ -603,6 +604,29 @@ the same answer; `check` then runs them by name. `dir` is relative to the root. 
   when. A name stays with its directory for as long as the server runs.
 - The checks of at most 16 found projects are kept: past that those of the oldest with none running are dropped,
   and `note` names them. Asking for their directory finds them again.
+
+### Groups
+
+Places can share a network of their own, so that a server one agent runs is reached from another's place. With
+`allow.groups` in the config, `make` and `derive` take two arguments, given together:
+
+- `group`: the group's name, which every member's call gives.
+- `member`: this place's own name in it. The others reach it at `<member>.internal`, on any port a server there listens
+  on at `0.0.0.0` (not `localhost`). A name another member has is refused.
+
+Members reach each other and nothing else that way: not this machine, the home network, another group or the internet. What
+each reaches besides, `network` above, is its own, and the egress proxy of one serves no other. A member that was
+taken over can attack the rest of its group, which is what a group accepts; two that work together can also share what one
+of them may reach.
+
+Each session has one place, so a group needs a server with several sessions, `--listen` below, and lives within that
+one server: another server's group of the same name is another network. Within the server it is not one client's:
+**any session `--listen` admits may join any group by its name**, and so reach its members. Give clients that are not to
+reach each other a server each, or leave `allow.groups` off. The first member makes it, the last to leave
+takes it away, and `sweep` removes one that a killed server left. It needs the runtime `runc` and mode `clone`, not
+persistent. A place derived from a member is in no group unless its own `derive` names one, and a place that rested is
+in none when it is reopened. The place's statement names its group and its own name, never another member's: tell an
+agent whom to call. A call that names a group claims `group:<name>` besides what it claims otherwise.
 
 ### Serving many connections
 
@@ -1110,7 +1134,7 @@ ssh's own `ServerAlive` bound.
 `return`, `abandon`, `discards`, `status` and `sweep`, in that order. Each takes
 the method's arguments (`make` the fields of a `MakeRequest`, `fetch` an id and
 a `FetchRequest`, the others an id, `sweep` none), and checks its request
-before the maker sees it. `make` carries no services (`MakeRequest.Services`) and the offering has no service tools: services are the box's (see [Services](#services)). A method's value comes back as JSON text. An error is
+before the maker sees it. `make`'s `group` is the maker's to allow (`checkout.DockerOptions.Groups`). `make` carries no services (`MakeRequest.Services`) and the offering has no service tools: services are the box's (see [Services](#services)). A method's value comes back as JSON text. An error is
 an error result whose text is the error; a method's value beside an error (a
 partial result, when it is not zero: `return` and `abandon` return one, and so
 do `fetch`, `sweep` and the others) and the mode flag travel with it in the

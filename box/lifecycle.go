@@ -48,10 +48,40 @@ const (
 	toolSweep    = "sweep"
 )
 
-// makeArgs are make's arguments: the mode and persistence a call chooses.
+// groupArgs are the arguments that put a place in a group, of make and of derive. They are
+// given together or not at all.
+type groupArgs struct {
+	group, member string
+}
+
+// request is the group the arguments name, nil for none, or why it is refused.
+func (g groupArgs) request(allow Allow) (*workspace.PlaceGroup, error) {
+	switch {
+	case g.group == "" && g.member == "":
+		return nil, nil
+	case g.group == "" || g.member == "":
+		return nil, errors.New("group and member are given together: the group's name, and this place's own name in it")
+	case !allow.Groups:
+		return nil, errors.New("group is not allowed: this server's Options.Allow.Groups is off")
+	}
+	r := &workspace.PlaceGroup{Name: g.group, Member: g.member}
+	return r, r.Check()
+}
+
+// facts are what a call that asks for a group claims of it: a rule may name one.
+func (g groupArgs) facts() []agenttool.FactCall {
+	if g.group == "" {
+		return nil
+	}
+	return []agenttool.FactCall{subject("group:" + g.group)}
+}
+
+// makeArgs are make's arguments: the mode, persistence and group a call chooses.
 type makeArgs struct {
 	Mode       workspace.MakeMode `json:"mode,omitempty" desc:"clone (the default): the place holds clones of the repositories, isolated from them. rw: the person's own repositories, written in place; the place is not isolated, and the server must allow it"`
 	Persistent bool               `json:"persistent,omitempty" desc:"Keep the place across sessions: a later make over the same location finds it again. The server must allow it"`
+	Group      string             `json:"group,omitempty" desc:"Put the place in this group: it and the other places of the group, each made by a session of this server, reach each other by name on any port, and nothing else that way. A lowercase letter, then lowercase letters, digits and hyphens, at most 20. The server must allow it; mode clone only"`
+	Member     string             `json:"member,omitempty" desc:"With group: this place's own name in it, by which the others reach it, as <member>.internal"`
 	Stamp      string             `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
@@ -95,6 +125,7 @@ func (s *session) makeFacts(a makeArgs) agenttool.Facts {
 	if a.Persistent {
 		calls = append(calls, subject("persistent:true"))
 	}
+	calls = append(calls, groupArgs{a.Group, a.Member}.facts()...)
 	return agenttool.Facts{Calls: calls}
 }
 

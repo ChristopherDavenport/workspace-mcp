@@ -263,6 +263,24 @@ func TestEachMethodRoundTrips(t *testing.T) {
 				names: []string{"make"},
 			},
 			{
+				name: "make's group reaches the maker",
+				setup: func(f *fake) {
+					f.make = func(context.Context, workspace.MakeRequest) (workspace.Made, error) { return made(), nil }
+				},
+				run: func(m workspace.Maker) (any, error) {
+					r := req
+					r.Group = &workspace.PlaceGroup{Name: "site", Member: "web"}
+					return wrap(m.Make(ctx, r))
+				},
+				want: made(),
+				seen: func() workspace.MakeRequest {
+					r := req
+					r.Group = &workspace.PlaceGroup{Name: "site", Member: "web"}
+					return r
+				}(),
+				names: []string{"make"},
+			},
+			{
 				name: "fetch returns its result and names the id and request",
 				setup: func(f *fake) {
 					f.fetch = func(context.Context, string, workspace.FetchRequest) (workspace.FetchResult, error) {

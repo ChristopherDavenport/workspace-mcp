@@ -44,6 +44,9 @@ versions may break the API.
 - Fixed: `write` and `edit` are barriers, as `bash` is: a `read`, `grep`, `diagnostics` or `check` that a model sends in one response with an edit runs after it, and no longer answers of the file as it was. Several edits in one response run one after another, each waiting for its own errors while a language server runs.
 - Fixed: an error that the language server did not report in time after an `edit` or a `write` is told with a later one. It was never told once the server had answered again, and of two agents' edits at once only one was told.
 - Fixed: outside a git repository every answer of a language tool said that the server may be behind. The first says what is not seen there, then those that found nothing, and `language_server status`.
+- Added: groups, places that share a network and reach each other by name, and nothing else that way. The box's `make` and `derive` take `group` and `member`, allowed by the config's `allow.groups` (`box.Allow.Groups`; off by default). A config that sets it must be a file of your own outside `--dir`. `connect.BoxMake` and `connect.BoxDerive` have them as `Group` and `Member`. The maker offering's `make` takes `group` (`maker.GroupArgs`). The network needs the runtime `runc`, and sessions of one server (`--listen`). See "Groups" in the README.
+- Changed: `place.Render` says of an internal network that what the notes name is on it, beside the services if there are any.
+- Dependencies: agentworkspace, with groups.
 
 ## v0.0.35 - 2026-12-29
 

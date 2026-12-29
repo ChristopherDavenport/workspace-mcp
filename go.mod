@@ -11,10 +11,10 @@ require (
 	github.com/ChristopherDavenport/agenttool/mcpclient v0.0.53-0.20261229084250-8f0eb8962944
 	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.53-0.20261229084250-8f0eb8962944
 	github.com/ChristopherDavenport/agentturn v0.0.68
-	github.com/ChristopherDavenport/agentworkspace v0.0.34
-	github.com/ChristopherDavenport/agentworkspace/compose v0.0.34
-	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.34
-	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.34
+	github.com/ChristopherDavenport/agentworkspace v0.0.35-0.20261229094158-78bbe23a594d
+	github.com/ChristopherDavenport/agentworkspace/compose v0.0.35-0.20261229094158-78bbe23a594d
+	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.35-0.20261229094158-78bbe23a594d
+	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.35-0.20261229094158-78bbe23a594d
 	github.com/ChristopherDavenport/openresponses v0.0.28
 	github.com/ChristopherDavenport/toolbundle v0.0.5
 	github.com/modelcontextprotocol/go-sdk v1.8.0
