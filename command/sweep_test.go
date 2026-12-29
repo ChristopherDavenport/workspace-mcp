@@ -24,7 +24,7 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 )
 
-// fakeDocker is a container.EnvDocker with no docker: it records every command
+// fakeDocker is a container.EnvDocker with no Docker: it records every command
 // and answers each with handle's, or with nothing when handle is nil.
 type fakeDocker struct {
 	handle func(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
@@ -132,7 +132,7 @@ func serveBox(t *testing.T, root, more string, f *fakeDocker) (*runningBox, sdk.
 	t.Cleanup(cancel)
 	b := &runningBox{in: inW, cancel: cancel, stderr: &lockedBuffer{}, code: make(chan int, 1)}
 	go func() {
-		b.code <- Box(ctx, []string{"--config", cfg, "--dir", dir}, Stdio{In: inR, Out: outW, Err: b.stderr}, Options{docker: f})
+		b.code <- Box(ctx, []string{"--config", cfg, "--dir", dir}, Stdio{In: inR, Out: outW, Err: b.stderr}, Options{Docker: f})
 		outW.Close()
 	}()
 	t.Cleanup(func() { inW.Close() })

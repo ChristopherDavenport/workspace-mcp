@@ -39,6 +39,17 @@ func testMaker(t *testing.T) *checkout.DockerMaker {
 	return m
 }
 
+// boxFrom is the box server over dir of the config file at path, as Box makes it, whose
+// program is self.
+func boxFrom(ctx context.Context, o Options, path, dir, self string, say, warn func(string)) (*BoxServer, error) {
+	b, err := loadBox(path, dir, func(string) {})
+	if err != nil {
+		return nil, err
+	}
+	b.Dir, b.Self, b.Say, b.Warn = dir, self, say, warn
+	return o.NewBoxServer(ctx, b)
+}
+
 // standardSets are the sets workspace-mcp's box relays.
 func standardSets(t *testing.T) []toolset.Builder {
 	t.Helper()
@@ -104,7 +115,7 @@ func TestLoadBoxConfigReadsTheChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := Options{}.boxOptions(cfg, boxFlags{dir: t.TempDir()}, m, nil, nil, standardSets(t))
+	o := Options{}.boxOptions(BoxServerOptions{Config: cfg.BoxConfig, Dir: t.TempDir()}, m, nil, nil, standardSets(t))
 	// The docker maker is what the check set needs of a maker.
 	if _, ok := any(m).(workspace.PlanRunner); !ok {
 		t.Error("the docker maker is not a PlanRunner")
@@ -112,7 +123,7 @@ func TestLoadBoxConfigReadsTheChecks(t *testing.T) {
 	if _, ok := any(m).(workspace.TreeNamer); !ok {
 		t.Error("the docker maker is not a TreeNamer")
 	}
-	if d := (Options{}).boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); d.KeptRuns != checkout.DefaultMaxKeptRuns {
+	if d := (Options{}).boxOptions(BoxServerOptions{Config: BoxConfig{Image: "i"}, Dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); d.KeptRuns != checkout.DefaultMaxKeptRuns {
 		t.Errorf("the default kept runs are %d; want checkout's %d, read from the maker", d.KeptRuns, checkout.DefaultMaxKeptRuns)
 	}
 	if _, ok := any(m).(workspace.PinReader); !ok {
@@ -204,10 +215,11 @@ func TestBoxOptionsRequestAndAllow(t *testing.T) {
 		{"both from the config, flags off", true, true, false, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := boxConfig{Image: "example/img:1"}
+			cfg := BoxConfig{Image: "example/img:1"}
 			cfg.Limits.CPUs, cfg.Limits.MemoryBytes, cfg.Limits.PIDs = 2, 2048, 32
 			cfg.Allow.RW, cfg.Allow.Persistent = tc.cfgRW, tc.cfgPers
-			opts := Options{}.boxOptions(cfg, boxFlags{dir: dir, allowRW: tc.flagRW, allowPersistent: tc.flagPer}, m, nil, nil, standardSets(t))
+			cfg.allow(tc.flagRW, tc.flagPer)
+			opts := Options{}.boxOptions(BoxServerOptions{Config: cfg, Dir: dir}, m, nil, nil, standardSets(t))
 			if !filepath.IsAbs(opts.Request.Location) || opts.Request.Location != dir {
 				t.Errorf("location %q, want %q", opts.Request.Location, dir)
 			}
@@ -240,7 +252,7 @@ func TestBoxOfferArgv(t *testing.T) {
 		{"with max-read", 4096, []string{offeringPath, "serve", "--dir", "/work/repo", "--processes", "--observe", "--max-read", "4096"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts := Options{}.boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir(), maxRead: tc.maxRead}, testMaker(t), nil, nil, standardSets(t))
+			opts := Options{}.boxOptions(BoxServerOptions{Config: BoxConfig{Image: "i"}, Dir: t.TempDir(), MaxRead: tc.maxRead}, testMaker(t), nil, nil, standardSets(t))
 			if got := opts.Offer(made); !slices.Equal(got, tc.want) {
 				t.Errorf("offer argv %q, want %q", got, tc.want)
 			}
@@ -266,7 +278,7 @@ func TestBoxCommandArgumentsAndExitStatus(t *testing.T) {
 		code   int
 		stderr string // must be in the standard error, when not ""
 	}{
-		{"a location that is not there", []string{"--config", good, "--dir", filepath.Join(dir, "missing")}, 2, "--dir"},
+		{"a location that is not there", []string{"--config", good, "--dir", filepath.Join(dir, "missing")}, 2, "the location "},
 		{"a network that is refused", []string{"--config", badNet}, 2, `network.internet "some"`},
 		{"a host the place cannot name", []string{"--config", badHost, "--dir", dir}, 2, `workspace-mcp box: agentworkspace: network host "http://a.com"`},
 		{"help", []string{"--help"}, 0, "-config"},
@@ -338,8 +350,9 @@ func TestBoxExportSkill(t *testing.T) {
 // TestBoxPlan: the maker's options for each network. Off has no place proxy;
 // allow and on go through the egress sidecar. The fetch proxy is always the
 // sidecar, the ecosystems are the shipped ones, and the names are those the
-// location is: go for a go.mod, none for an empty directory. A network that is
-// not one, and a location that is not there, are refused.
+// location is: go for a go.mod, none for an empty directory. A location that is
+// not there is refused; a network that is not one, before the plan is made
+// (TestNewBoxServerChecksItsConfig).
 func TestBoxPlan(t *testing.T) {
 	goDir := t.TempDir()
 	writeFile(t, goDir, "go.mod", "module example.com/x\n\ngo 1.26\n")
@@ -360,7 +373,7 @@ func TestBoxPlan(t *testing.T) {
 	writeFile(t, mixed, "rs/Cargo.toml", "")
 	ended, end := context.WithCancel(context.Background())
 	end()
-	if _, _, _, err := (Options{}).boxPlan(ended, boxConfig{Image: "i"}, folder, "/bin/self"); !errors.Is(err, context.Canceled) {
+	if _, _, _, err := (Options{}).boxPlan(ended, BoxServerOptions{Config: BoxConfig{Image: "i"}, Dir: folder}, "/bin/self"); !errors.Is(err, context.Canceled) {
 		t.Errorf("boxPlan with an ended context: %v, want context.Canceled", err)
 	}
 	const self = "/usr/local/bin/workspace-mcp"
@@ -380,16 +393,15 @@ func TestBoxPlan(t *testing.T) {
 		{"no internet is off", "", nil, "empty", false, "none", nil, []string{"none"}, false, nil},
 		{"allow", "allow", []string{"a.example", "*.b.example:443"}, "go", false, "allow", []string{"a.example", "*.b.example:443"}, []string{"none", "allow"}, true, []string{"go"}},
 		{"on", "on", nil, "empty", false, "allow", []string{"*"}, []string{"none", "allow"}, true, nil},
-		{"an internet that is not one", "some", nil, "go", true, "", nil, nil, false, nil},
 		{"a location that is not there", "off", nil, "missing", true, "", nil, nil, false, nil},
 		{"projects below the location", "off", nil, "folder", false, "none", nil, []string{"none"}, false, []string{"cargo", "go"}},
 		{"a project at the root and another ecosystem below it", "off", nil, "mixed", false, "none", nil, []string{"none"}, false, []string{"cargo", "go"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := boxConfig{Image: "i"}
+			cfg := BoxConfig{Image: "i"}
 			cfg.Network.Internet, cfg.Network.Allow = tc.internet, tc.hosts
 			dir := map[string]string{"go": goDir, "folder": folder, "mixed": mixed, "empty": t.TempDir(), "missing": filepath.Join(t.TempDir(), "missing")}[tc.dir]
-			opts, nw, eco, err := Options{}.boxPlan(context.Background(), cfg, dir, self)
+			opts, nw, eco, err := Options{}.boxPlan(context.Background(), BoxServerOptions{Config: cfg, Dir: dir}, self)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("no error")
@@ -435,7 +447,7 @@ func TestBoxPlan(t *testing.T) {
 // place's network and the ecosystem names boxPlan gave.
 func TestBoxRequestNamesTheNetworkAndEcosystems(t *testing.T) {
 	nw := &workspace.PlaceNetwork{Mode: "allow", Hosts: []string{"a.example"}}
-	opts := Options{}.boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, testMaker(t), nw, []workspace.Ecosystem{{Name: "go"}}, standardSets(t))
+	opts := Options{}.boxOptions(BoxServerOptions{Config: BoxConfig{Image: "i"}, Dir: t.TempDir()}, testMaker(t), nw, []workspace.Ecosystem{{Name: "go"}}, standardSets(t))
 	if opts.Request.Network != nw || !slices.Equal(opts.Request.Ecosystems, []string{"go"}) {
 		t.Errorf("request network %+v ecosystems %q", opts.Request.Network, opts.Request.Ecosystems)
 	}
@@ -451,7 +463,7 @@ func TestBoxServerSaysItsEcosystems(t *testing.T) {
 		want  string
 	}{
 		{"none", nil, ""},
-		{"at the root and below", []string{"go.mod", "tools/x/Cargo.toml"}, "workspace-mcp box: ecosystems: cargo (tools/x/Cargo.toml), go (go.mod)\n"},
+		{"at the root and below", []string{"go.mod", "tools/x/Cargo.toml"}, "ecosystems: cargo (tools/x/Cargo.toml), go (go.mod)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, root := t.TempDir(), t.TempDir()
@@ -463,13 +475,14 @@ func TestBoxServerSaysItsEcosystems(t *testing.T) {
 			}
 			cfg := writeFile(t, root, "box.json", fmt.Sprintf(`{"image": "i", "state_dir": %q, "lock_dir": %q}`,
 				filepath.Join(root, "state"), filepath.Join(root, "lock")))
-			var stderr bytes.Buffer
-			bs, err := Options{}.NewBoxServer(context.Background(), BoxServerOptions{Config: cfg, Dir: dir, Self: "/bin/self", Stderr: &stderr})
+			var said bytes.Buffer
+			say := func(line string) { fmt.Fprintln(&said, line) }
+			bs, err := boxFrom(context.Background(), Options{Docker: &fakeDocker{}}, cfg, dir, "/bin/self", say, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer bs.Close()
-			if got := stderr.String(); got != tc.want {
+			if got := said.String(); got != tc.want {
 				t.Errorf("the log says %q, want %q", got, tc.want)
 			}
 		})
@@ -488,24 +501,24 @@ func TestBoxRequestIsCheckedAtStart(t *testing.T) {
 	for i := range many {
 		many[i] = fmt.Sprintf("h%d.example", i)
 	}
-	allow := func(hosts ...string) boxConfig {
-		cfg := boxConfig{Image: "i"}
+	allow := func(hosts ...string) BoxConfig {
+		cfg := BoxConfig{Image: "i"}
 		cfg.Network.Internet, cfg.Network.Allow = "allow", hosts
 		return cfg
 	}
 	limited := allow("a.example", "*.b.example:443")
 	limited.Limits.CPUs, limited.Limits.MemoryBytes, limited.Limits.PIDs = 1.5, 1<<30, 64
-	on := boxConfig{Image: "i"}
+	on := BoxConfig{Image: "i"}
 	on.Network.Internet = "on"
 	for _, tc := range []struct {
 		name      string
-		cfg       boxConfig
+		cfg       BoxConfig
 		goProject bool   // the location is goDir, with a go.mod; else an empty directory
 		want      string // in the error; "" means the request passes
 	}{
 		{"a good allow config with limits over a Go project", limited, true, ""},
 		{"an on network", on, false, ""},
-		{"no network", boxConfig{Image: "i"}, false, ""},
+		{"no network", BoxConfig{Image: "i"}, false, ""},
 		{"a host with a scheme", allow("http://a.example"), false, `network host "http://a.example"`},
 		{"a port of zero", allow("a.example:0"), false, `port "0" is not 1 to 65535`},
 		{"a port over 65535", allow("*.example:99999"), false, `port "99999" is not 1 to 65535`},
@@ -518,11 +531,11 @@ func TestBoxRequestIsCheckedAtStart(t *testing.T) {
 				dir = goDir
 			}
 			const self = "/usr/local/bin/workspace-mcp"
-			_, nw, eco, err := Options{}.boxPlan(context.Background(), tc.cfg, dir, self)
+			_, nw, eco, err := Options{}.boxPlan(context.Background(), BoxServerOptions{Config: tc.cfg, Dir: dir}, self)
 			if err != nil {
 				t.Fatal(err)
 			}
-			opts := Options{}.boxOptions(tc.cfg, boxFlags{dir: dir}, testMaker(t), nw, eco, standardSets(t))
+			opts := Options{}.boxOptions(BoxServerOptions{Config: tc.cfg, Dir: dir}, testMaker(t), nw, eco, standardSets(t))
 			err = checkRequest(opts.Request)
 			if tc.want == "" {
 				if err != nil {
@@ -608,7 +621,7 @@ func TestBoxConfigLanguageServers(t *testing.T) {
 			t.Errorf("%s was accepted", body)
 		}
 	}
-	o := Options{}.boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t))
+	o := Options{}.boxOptions(BoxServerOptions{Config: cfg.BoxConfig, Dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t))
 	if !slices.Equal(o.Language.Servers, []string{"go", "rust"}) || o.Language.Max != 2 {
 		t.Errorf("box language options %+v", o.Language)
 	}
@@ -620,7 +633,7 @@ func TestBoxConfigLanguageServers(t *testing.T) {
 		t.Errorf("the place's program is run as %q", line)
 	}
 	// With none configured the place's program is not told of language servers.
-	plain := Options{}.boxOptions(boxConfig{Image: "i"}, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t))
+	plain := Options{}.boxOptions(BoxServerOptions{Config: BoxConfig{Image: "i"}, Dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t))
 	if l := strings.Join(plain.Offer(workspace.Made{Descriptor: workspace.Descriptor{Root: "/work/repo"}}), " "); strings.Contains(l, "language") || len(plain.Language.Servers) != 0 {
 		t.Errorf("without language servers: %q, %+v", l, plain.Language)
 	}
@@ -631,7 +644,7 @@ func TestBoxConfigPeersMax(t *testing.T) {
 	if err != nil || cfg.PeersMax != 3 {
 		t.Fatalf("%+v, %v", cfg, err)
 	}
-	if o := (Options{}).boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); o.MaxDerived != 3 {
+	if o := (Options{}).boxOptions(BoxServerOptions{Config: cfg.BoxConfig, Dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t)); o.MaxDerived != 3 {
 		t.Errorf("the box's most derived places: %d", o.MaxDerived)
 	}
 	if _, err := loadBoxConfig(writeFile(t, t.TempDir(), "box.json", `{"image":"i","peers_max":-1}`)); err == nil {
@@ -664,7 +677,7 @@ func TestBoxConfigEcosystemChecks(t *testing.T) {
 			t.Errorf("%s: %v", body, err)
 			continue
 		}
-		o := Options{}.boxOptions(cfg, boxFlags{dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t))
+		o := Options{}.boxOptions(BoxServerOptions{Config: cfg.BoxConfig, Dir: t.TempDir()}, testMaker(t), nil, nil, standardSets(t))
 		if !slices.Equal(o.EcosystemChecks.Enabled, want) {
 			t.Errorf("%s: enabled %v; want %v", body, o.EcosystemChecks.Enabled, want)
 		}

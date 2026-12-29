@@ -234,7 +234,10 @@ until it is switched to this one.
   serves package `box` the same way from a JSON config, with its hidden
   `box egress`, the place's egress proxy, and `box export-skill`. Linking
   it brings in `box` and agentworkspace's `checkout` and `container`, the
-  docker code. It imports neither `bundle` nor `toolbundle`.
+  docker code. It imports neither `bundle` nor `toolbundle`. `NewBoxServer` is the one assembly of a box server
+  (`boxserver.go`): from a `BoxConfig` value and what only a Go caller can give (`BoxServerOptions`). A config
+  file is `boxFile`: the value, and the members a file alone has, held to its own checks by `loadBox`. A harness
+  maps its own config to the value and builds no `box.Options` itself.
 - `cmd/workspace-mcp`: the command, through `toolbundle.Main` over `bundle`:
   each tool as a subcommand, `export-skill`, `facts`, `schema`, `help` and
   `version`, with `command`'s `serve` and `box` beside them.

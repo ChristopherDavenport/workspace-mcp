@@ -41,17 +41,11 @@ type boxServer struct {
 	} `json:"limits,omitempty"`
 }
 
-var (
-	// pinnedImage is an image named by what it is: name@sha256:... or the
-	// content id sha256:.... A tag could be moved to another program.
-	pinnedImage = regexp.MustCompile(`^(?:[^@\s]+@)?sha256:[0-9a-f]{64}$`)
-	// secretVariable is a variable's name.
-	secretVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-)
+// secretVariable is a variable's name.
+var secretVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// checkServers refuses a server that holds secrets and names its image by a
-// tag, and a secret given twice or by a name that is not a variable's. The
-// rest is unit.New's to check.
+// checkServers refuses a secret given twice or by a name that is not a
+// variable's. The rest is unit.New's to check.
 func checkServers(servers []boxServer) error {
 	for _, s := range servers {
 		seen := map[string]bool{}
@@ -64,9 +58,6 @@ func checkServers(servers []boxServer) error {
 				return fmt.Errorf("server %q names the secret %s twice", s.Name, name)
 			}
 			seen[name] = true
-		}
-		if len(s.Secrets) > 0 && !pinnedImage.MatchString(s.Image) {
-			return fmt.Errorf("server %q holds secrets, so its image %q must be named by digest (name@sha256:...) or by content id (sha256:...): a tag could be moved to another program after you chose it", s.Name, s.Image)
 		}
 	}
 	return nil

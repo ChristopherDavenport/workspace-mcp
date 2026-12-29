@@ -35,9 +35,8 @@ func TestLoadBoxConfigReadsTheServers(t *testing.T) {
 	}
 }
 
-// TestLoadBoxConfigRefusesAServer: an unknown field, a secret twice or by a bad
-// name, and a secret with an image named by tag are refused. The content id and
-// the digest are taken.
+// TestLoadBoxConfigRefusesAServer: an unknown field, and a secret twice or by a
+// bad name, are refused. The content id is taken.
 func TestLoadBoxConfigRefusesAServer(t *testing.T) {
 	server := func(more string) string {
 		return `{"image": "i", "servers": [{"name": "api", "command": ["x"], ` + more + `}]}`
@@ -49,8 +48,6 @@ func TestLoadBoxConfigRefusesAServer(t *testing.T) {
 		{"an unknown field", server(`"image": "i", "mounts": []`), `unknown field "mounts"`},
 		{"an unknown network field", server(`"image": "i", "network": {"internet": "on"}`), `unknown field "internet"`},
 		{"an unknown limit", server(`"image": "i", "limits": {"disk": 1}`), `unknown field "disk"`},
-		{"a tag with a secret", server(`"image": "example/api:1", "secrets": ["TOKEN"]`), "must be named by digest"},
-		{"a short digest", server(`"image": "api@sha256:abc", "secrets": ["TOKEN"]`), "must be named by digest"},
 		{"a secret twice", server(`"image": "` + id + `", "secrets": ["TOKEN", "TOKEN"]`), "TOKEN twice"},
 		{"a secret that is a value", server(`"image": "` + id + `", "secrets": ["s3cr3t-value"]`), "not a variable's name"},
 		{"a tag with no secret", server(`"image": "example/api:1"`), ""},
@@ -71,6 +68,18 @@ func TestLoadBoxConfigRefusesAServer(t *testing.T) {
 				t.Errorf("the error holds the value: %v", err)
 			}
 		})
+	}
+}
+
+// A secret with an image named by tag is refused when the config is a file as when it
+// is a value (TestNewBoxServerChecksItsConfig): a tag could be moved to another program.
+func TestTheBoxCommandRefusesASecretWithATag(t *testing.T) {
+	t.Setenv("WSMCP_TEST_TOKEN", "a-value-of-some-length")
+	config := writeFile(t, t.TempDir(), "box.json", `{"image": "i", "servers": [{"name": "api", "image": "example/api:1", "command": ["x"], "secrets": ["WSMCP_TEST_TOKEN"], "network": {"allow": ["api.example.com"]}}]}`)
+	var out bytes.Buffer
+	code := Box(t.Context(), []string{"--dir", t.TempDir(), "--config", config}, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &out}, Options{Docker: &fakeDocker{}})
+	if code != 2 || !strings.Contains(out.String(), "must be named by digest") {
+		t.Errorf("exit %d, said %q", code, out.String())
 	}
 }
 
@@ -131,7 +140,7 @@ func TestBoxReadsSecretsAndTakesThemOut(t *testing.T) {
 	}
 	run := func(args ...string) (int, string) {
 		var stderr bytes.Buffer
-		code := Box(context.Background(), args, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{docker: &fakeDocker{}})
+		code := Box(context.Background(), args, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{Docker: &fakeDocker{}})
 		return code, stderr.String()
 	}
 	dir := t.TempDir()

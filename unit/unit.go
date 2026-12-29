@@ -56,8 +56,13 @@ const (
 // secretTimeout bounds the reading of the secrets of one start.
 const secretTimeout = time.Minute
 
-// variableName is a name an environment variable may have.
-var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var (
+	// variableName is a name an environment variable may have.
+	variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// pinnedImage is an image named by what it is: name@sha256:... or the
+	// content id sha256:.... A tag could be moved to another program.
+	pinnedImage = regexp.MustCompile(`^(?:[^@\s]+@)?sha256:[0-9a-f]{64}$`)
+)
 
 // Unit is one MCP server to run in containers of its own.
 type Unit struct {
@@ -73,7 +78,8 @@ type Unit struct {
 	// Env is variables that are not secret, over the image's.
 	Env map[string]string
 	// Secrets are the secrets the unit is given, by variable name. A unit with
-	// secrets needs Hosts, and may not have the host "*".
+	// secrets needs Hosts, may not have the host "*", and names its image by digest
+	// (name@sha256:...) or by content id (sha256:...).
 	Secrets map[string]Secret
 	// Hosts are the hosts the unit may reach, through the egress proxy
 	// (container.Network). None is no network at all.
@@ -159,8 +165,8 @@ type unit struct {
 // image lookup and no docker command. It refuses a name that is not
 // workspace.ValidServerName or is given twice; a command that is empty; a
 // variable name that is not one, or one given both in Env and in Secrets; a
-// nil Secret; a secret with no Hosts, or with the host "*";
-// Hosts with no Options.Proxy; a user that is root; and a Config that
+// nil Secret; a secret with no Hosts, with the host "*" or with an image named
+// by neither digest nor content id; Hosts with no Options.Proxy; a user that is root; and a Config that
 // container.Config.Validate refuses. It reads no secret.
 func New(units []Unit, o Options) (*Set, error) {
 	o.Labels = maps.Clone(o.Labels)
@@ -212,6 +218,8 @@ func build(u Unit, o Options) (*unit, error) {
 			return nil, errors.New("it has a secret and no network: it could use the secret for nothing")
 		case slices.Contains(u.Hosts, "*"):
 			return nil, errors.New(`it has a secret and the host "*": the secret could be sent anywhere; name the hosts`)
+		case u.Image != "" && !pinnedImage.MatchString(u.Image): // none is Validate's to refuse
+			return nil, fmt.Errorf("it holds secrets, so its image %q must be named by digest (name@sha256:...) or by content id (sha256:...): a tag could be moved to another program after you chose it", u.Image)
 		}
 	}
 	if len(u.Hosts) > 0 && o.Proxy == nil {

@@ -14,9 +14,9 @@ import (
 )
 
 // goHosts is the hosts a go fetch may reach in a place of cfg over dir.
-func goHosts(t *testing.T, cfg boxConfig, dir string) []string {
+func goHosts(t *testing.T, cfg BoxConfig, dir string) []string {
 	t.Helper()
-	opts, _, _, err := Options{}.boxPlan(context.Background(), cfg, dir, "/self")
+	opts, _, _, err := Options{}.boxPlan(context.Background(), BoxServerOptions{Config: cfg, Dir: dir}, "/self")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +39,8 @@ func TestFetchAllowReachesTheMaker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := append(goHosts(t, boxConfig{Image: "i"}, dir), "storage.example.com")
-	if got := goHosts(t, cfg, dir); !slices.Equal(got, want) {
+	want := append(goHosts(t, BoxConfig{Image: "i"}, dir), "storage.example.com")
+	if got := goHosts(t, cfg.BoxConfig, dir); !slices.Equal(got, want) {
 		t.Errorf("a go fetch may reach %q, want %q", got, want)
 	}
 }
@@ -74,7 +74,7 @@ func TestNoProjectFileReachesFetchAllow(t *testing.T) {
 	if err == nil {
 		t.Errorf("workspace.md took fetch_allow: %+v", f)
 	}
-	plain := boxConfig{Image: "i"}
+	plain := BoxConfig{Image: "i"}
 	if got, want := goHosts(t, plain, dir), goHosts(t, plain, t.TempDir()); !slices.Equal(got, want) {
 		t.Errorf("a go fetch may reach %q over a project that asks for more, want %q", got, want)
 	}
@@ -82,7 +82,7 @@ func TestNoProjectFileReachesFetchAllow(t *testing.T) {
 	refused := func(config, want string) {
 		t.Helper()
 		var stderr bytes.Buffer
-		code := Box(context.Background(), []string{"--config", config, "--dir", dir}, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{docker: &fakeDocker{}})
+		code := Box(context.Background(), []string{"--config", config, "--dir", dir}, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{Docker: &fakeDocker{}})
 		if code != 2 || !strings.Contains(stderr.String(), "it sets fetch_allow, so it must be "+want) {
 			t.Errorf("exit %d, %q; want 2 and %q", code, stderr.String(), want)
 		}
@@ -110,7 +110,7 @@ func TestAllowGroupsIsReadFromAFileOfThePersonsOwn(t *testing.T) {
 		open:   "it sets allow.groups, so it must be a file of your own: it is writable by group or others",
 	} {
 		var stderr bytes.Buffer
-		code := Box(context.Background(), []string{"--config", config, "--dir", dir}, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{docker: &fakeDocker{}})
+		code := Box(context.Background(), []string{"--config", config, "--dir", dir}, Stdio{In: strings.NewReader(""), Out: io.Discard, Err: &stderr}, Options{Docker: &fakeDocker{}})
 		if code != 2 || !strings.Contains(stderr.String(), want) {
 			t.Errorf("exit %d, %q; want 2 and %q", code, stderr.String(), want)
 		}

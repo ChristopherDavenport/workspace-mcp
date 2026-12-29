@@ -8,9 +8,9 @@ package command
 // with git daemon), under runc, which a group needs, and is skipped without it.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -33,8 +33,8 @@ func TestDockerBoxGroup(t *testing.T) {
 	bin, repo := buildBox(ctx, t, root), gitRepo(ctx, t, root)
 	cfg := writeConfig(t, root, "runc", map[string]any{"image": image, "allow": map[string]bool{"groups": true}})
 	before := networks(ctx, t)
-	var stderr bytes.Buffer
-	bs, err := Options{}.NewBoxServer(ctx, BoxServerOptions{Config: cfg, Dir: repo, Self: bin, Stderr: &stderr})
+	var stderr lockedBuffer
+	bs, err := boxFrom(ctx, Options{}, cfg, repo, bin, nil, func(line string) { fmt.Fprintln(&stderr, line) })
 	if err != nil {
 		t.Fatalf("the box server: %v", err)
 	}

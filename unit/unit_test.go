@@ -49,9 +49,13 @@ func plain(name string) Unit {
 	return Unit{Name: name, Image: "example/serve:1", Command: []string{"serve"}, User: "1000:1000"}
 }
 
+// pinned is an image named by what it is, as a unit with secrets needs.
+var pinned = "example/serve@sha256:" + strings.Repeat("a", 64)
+
 // secretive is a unit that holds a secret, with a host to use it on.
 func secretive(name, host string) Unit {
 	u := plain(name)
+	u.Image = pinned
 	u.Secrets = map[string]Secret{"TOKEN": Value(secretValue)}
 	u.Hosts = []string{host}
 	return u
@@ -623,6 +627,8 @@ func TestNewRefuses(t *testing.T) {
 		{"runtime", with(func(u *Unit) { u.Runtime = "vm" }), true, "not runsc, kata or runc"},
 		{"limits", with(func(u *Unit) { u.Limits.PIDs = -1 }), true, "pids"},
 		{"reserved", with(func(u *Unit) { u.Secrets = map[string]Secret{"PATH": Value(secretValue)} }), true, "cannot be a secret"},
+		{"a secret and a tag", with(func(u *Unit) { u.Image = "example/serve:1" }), true, "must be named by digest"},
+		{"a secret and a short digest", with(func(u *Unit) { u.Image = "serve@sha256:abc" }), true, "must be named by digest"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -738,7 +744,7 @@ func TestDigest(t *testing.T) {
 	first := digest(base())
 
 	// The documented canonical form.
-	canon := `[{"name":"api","description":"d","image":"example/serve:1","command":["serve"],"env":[["A","1"],["B","2"]],"secrets":["TOKEN"],"hosts":["api.example.com"],"runtime":"runsc","runtime_name":"","user":"1000:1000","cpus":1,"memory_bytes":1073741824,"pids":256}]`
+	canon := `[{"name":"api","description":"d","image":"` + pinned + `","command":["serve"],"env":[["A","1"],["B","2"]],"secrets":["TOKEN"],"hosts":["api.example.com"],"runtime":"runsc","runtime_name":"","user":"1000:1000","cpus":1,"memory_bytes":1073741824,"pids":256}]`
 	sum := sha256.Sum256([]byte(canon))
 	if want := "sha256:" + hex.EncodeToString(sum[:]); first != want {
 		t.Errorf("digest %s, want that of %s", first, canon)
@@ -756,7 +762,7 @@ func TestDigest(t *testing.T) {
 	changes := map[string]func(*Unit){
 		"name":        func(u *Unit) { u.Name = "api2" },
 		"description": func(u *Unit) { u.Description = "e" },
-		"image":       func(u *Unit) { u.Image = "example/serve:2" },
+		"image":       func(u *Unit) { u.Image = "sha256:" + strings.Repeat("b", 64) },
 		"command":     func(u *Unit) { u.Command = []string{"serve", "-x"} },
 		"env":         func(u *Unit) { u.Env["A"] = "3" },
 		"secret name": func(u *Unit) { u.Secrets = map[string]Secret{"KEY": Value(secretValue)} },
