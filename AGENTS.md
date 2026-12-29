@@ -100,7 +100,9 @@ until it is switched to this one.
   them. It also holds the process and task methods a server offers
   (`process.go`, `tasks.go`, `files.go`), and `Maker`, the client of the
   maker offering (`maker.go`), which calls the tools by name through the
-  executor and does not import `maker`. A client names the harness sets it asks for
+  executor and does not import `maker`. `Box` (`box.go`) is the client of a box server's own tools, over a `Caller`: a `Remote`,
+  or an `mcpclient` connection (`CallerOf`), and `summary.go` the words of what a return brought back. Both clients
+  call through `callOwn`. A new argument of the box's `make` or `derive` is a field of `BoxMake` or `BoxDerive`, sent only when set. A client names the harness sets it asks for
   (`ConnectOptions.Sets`, `InProcessAsking`, `MakerSetID`), and `Remote.Serves` answers from
   the filtered offering. Only a client that names one takes the failure records of the server's tools
   (`handshake.MakerRecordNS`), so `box`, which names none to the program in its place, passes none on. A server's question goes to the call's elicitor, or, with
@@ -192,7 +194,7 @@ until it is switched to this one.
   whole, and project files) to the new id. A place found again runs the recorded checks (`ecochecks.go`), never ones
   read from its own tree; with no record they are read from the tree and no pass is definitive. The record is written
   only from a place just made. A refusal of these calls carries
-  a stable reason (`reason.go`, `connect.Reason`).
+  a stable reason (`reason.go`, `connect.Reason`). `Server.Dial` is the server's in-process connection.
   `http.go` serves the server over HTTP (`Server.HTTPHandler`): one box session for each MCP
   session (`connection.go`'s `Conn`, ended with it), the listener's token as every request's bearer (any other
   waits a second for its 401, at most eight at once, then 429), loopback Host and no Origin; `command`'s

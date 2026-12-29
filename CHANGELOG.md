@@ -31,6 +31,9 @@ versions may break the API.
 - Added: `connect.Remote.Workspace`, the workspace of a connection as an agentworkspace `Workspace`: its files read-only, its commands, processes, ports and servers. A write is `connect.ErrReadOnly`.
 - Changed: text from a server or a project that a result shows also loses the direction marks U+061C, U+200E and U+200F, and a byte that is not UTF-8 shows as U+FFFD. A service's log, a command's kept output and a check's description are cut between characters, not inside one.
 - Changed: a unit's standard error is passed on as it is written, not a line at a time, so a prompt without a newline is seen. An end that may be the start of a secret waits for what follows it, or for the unit's end. A reader of it that stalls holds up neither the unit nor its end: past a megabyte, or two seconds after the end, it is cut, with a line that says so.
+- Added: `connect.Box`, the client of a box server's own tools for a harness: `Sweep`, `Make`, `Derive`, `Reopen`, `Return`, `Abandon`, `Bring`, `Land`, `Drop` and `Derived`, over a `Remote` or, with `connect.CallerOf`, an agenttool `mcpclient` connection. `BoxReturned.Summary` says in plain lines what came back and whether the checks cover it.
+- Changed: an error of `connect.Maker` has its reason (`connect.Reason`), and one that ran as a task says "this client does not wait for", not "the maker client".
+- Added: `box.Server.Dial`, a connection to the server in process, one session for each connect, which lives until its client or the server closes it. A `connect.Dialer` is itself a transport, dialed as its client connects.
 
 ## v0.0.35 - 2026-12-29
 

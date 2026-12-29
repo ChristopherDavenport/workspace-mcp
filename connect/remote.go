@@ -163,6 +163,16 @@ func (o ConnectOptions) questions() mcpclient.Option {
 // new client of the same endpoint.
 type Dialer func(ctx context.Context) (sdk.Transport, error)
 
+// Connect dials and connects, which makes a Dialer a transport: one that dials
+// only as its client connects, and anew each time it does.
+func (d Dialer) Connect(ctx context.Context) (sdk.Connection, error) {
+	t, err := d(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return t.Connect(ctx)
+}
+
 // Remote is the executor NewServer serves, reached over MCP: a server
 // in a container or on another host, its tools' facts and replay claims
 // read there, their calls run there, and their stamps made and checked

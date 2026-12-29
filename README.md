@@ -653,7 +653,8 @@ process holds them all, so a place one connection holds can be derived from by a
   and the process exits. A place at rest stays with the maker, to be reopened, or returned and later landed by a sweep.
   `--exit-with-stdio=false` keeps the listener. `--no-stdio` never serves input.
 
-A Go program serves the same over its own listener with `box.Server.HTTPHandler`.
+A Go program serves the same over its own listener with `box.Server.HTTPHandler`, and
+connects to a server of its own in process with `box.Server.Dial`.
 
 ### Services
 
@@ -1115,7 +1116,8 @@ The harness calls `make`, `return`, `abandon` and `sweep` itself at fixed
 points, and only `fetch` is offered to a model. The offering is served outside
 the place. `connect.Maker` is the client: it calls the tools by name and returns
 the `Maker`'s values and errors, so a harness uses the maker the same way in
-process or over MCP.
+process or over MCP. It is not the client of a [box](#the-box), whose
+`make` takes other arguments and answers more: that is `connect.Box`.
 
 The model must not pick the place. The harness removes `id` from the `fetch`
 schema it gives the model, sets it to the session's own place, and judges the
@@ -1157,6 +1159,9 @@ r, err := mcpclient.Connect(ctx, transport,
 	}}),
 )
 ```
+
+`connect.NewBox(connect.CallerOf(r))` then calls the box's tools; over a `connect.Remote`,
+`connect.NewBox(r)` does.
 
 Without `WithRecords` a failed call still gives its error's text, and nothing
 says that more was sent: the partial result, the mode flag and the reason code

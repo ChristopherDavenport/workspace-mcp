@@ -268,6 +268,23 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 	return ss, nil
 }
 
+// Dial connects to the server in process: it is the connect.Dialer of a harness
+// whose tools act in the box, and connect.Dialer(s.Dial) is any MCP client's
+// transport. Each client's connect makes a session of its own, which lives until
+// the client or the server closes it, whatever becomes of the connect's context: a
+// harness returns its place after its own context has ended.
+func (s *Server) Dial(context.Context) (sdk.Transport, error) { return inProcess{s}, nil }
+
+type inProcess struct{ s *Server }
+
+func (t inProcess) Connect(ctx context.Context) (sdk.Connection, error) {
+	client, server := sdk.NewInMemoryTransports()
+	if _, err := t.s.Connect(context.Background(), server); err != nil {
+		return nil, err
+	}
+	return client.Connect(ctx)
+}
+
 // offering is a new session and the offering that serves it: the lifecycle
 // tools, fetch, the relayed tools and the place statement, as the session's
 // place stands.
