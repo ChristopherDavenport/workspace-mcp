@@ -5,6 +5,23 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Security: a deny or ask rule for a command now reaches that command wherever it stands in a bash line. With `deny bash(rm:*)` and the rest of bash allowed, `echo $(rm x)`, `(rm x)`, `if true; then rm x; fi`, `f(){ rm x; }; f`, `X=1 rm x`, `"rm" x; true` and the like ran. A line outside the safe subset is now read with a parser of bash's grammar, and every simple command in it is a subject. After a first word that may be empty the rest is a command too, so `$SUDO rm x` is denied, and `$DOCKER rm -f c` with it. What runs without a question under the default policy is as before, and no line asks because of a command found this way unless a rule names it.
+- Security: a redirect in a substitution in double quotes (`echo "$(echo x > .env)"`) is a write of its file, as it is elsewhere in a line. Such a line can ask where bash is allowed and `write` is not.
+- Not covered: what a command starts (`env rm x`, `command rm x`, `exec rm x`, `xargs rm`, `find -exec rm`, `bash -c 'rm x'`, `eval`, `trap`), one named by its path or an expansion (`/bin/rm x`, `$X x`), a script, what a shell reads on its input beyond a line of a here-document that begins with the command, `time rm x` and `coproc rm x` in a line of the safe subset, and a line made to mislead the parser. A deny rule is no wall: use a box where it must hold.
+- Changed: a bash line that cannot be read as bash is refused in every mode, as an unterminated quote was, with the place and often what to write. A few valid lines are refused with it:
+  - `EOF)"`, a here-document's closing word with the `)` of its `$(` behind it: put the `)` on a line of its own.
+  - an unquoted `<<EOF` whose text holds a lone backquote or `$(`: write `<<'EOF'`.
+  - `$((cmd) | cmd)` and `!(cmd)`: write `$( (cmd) | cmd)` and `! (cmd)`.
+  - `m[a.b]=1`: write `m["a.b"]=1`.
+  - in `${x:-...}`, a process substitution, or within double quotes single quotes that hold a `$`, a backquote, a `}`, a `"` or a backslash; in an extended glob, quotes or a substitution: use a variable.
+  - a command's name or a redirect's file written as `$'...'` with a rare escape (`$'\u72m'`): write it plainly.
+- Changed: the lines of a here-document given to a plain `cat` in a substitution, `$(cat <<EOF ...)`, are text and no commands, so a commit message with a line that starts with `rm` is not denied. In some forms, such as `body=$(cat <<'EOF' ...)`, such a line was. What an unquoted one substitutes is still a command.
+- Changed: a redirect to a quoted or escaped name is a write of the file it names (`echo x > a\ b` writes `a b`), and one to a name with a `[` in it is decided as its text, as one with a `*` is. Where bash is allowed and `write` is not, ``echo `git status 2>&1` ``, `[[ a > b ]]` and `((a > b))` no longer ask: they write no file.
+- Changed: the go line is 1.26.0, as the parser asks.
+- Dependencies: `mvdan.cc/sh/v3` v3.15.0, its `syntax` package. golang.org/x/sync v0.25.0 and golang.org/x/sys v0.50.0 come with it.
+
 ## v0.0.32 - 2026-12-29
 
 - Fixed: through a box, the task of a command `background` leaves running is served under the id that the call's text names. It was served under another one, so a client that used the id in the text was told that there is no such task. A task whose id is not a plain one (letters, digits, `-` and `_`, at most 128 bytes), or is that of a task still served, gets a fresh id as before.

@@ -1,0 +1,1271 @@
+{"line":"\ncat notes.txt","calls":[["","cat notes.txt"],["read","notes.txt"]]}
+{"line":"  cat notes.txt\t","parsed":true,"calls":[["","cat notes.txt"],["read","notes.txt"]],"stamp":"33a5f49a69ccdc3c17f6cfe13b8cc32e6108121276fd59eda898548a2718a363"}
+{"line":"  git   status   -s ","parsed":true,"calls":[["","git status -s"]],"stamp":"6cc5f2d76a6bbfc23d92375c4b5ab89e81f2061dfa85170d5285425280ffa1cf"}
+{"line":" && ","calls":[["","$(...) &&"]]}
+{"line":" ; ","calls":[["","$(...) ;"]]}
+{"line":" is not what bash passed","parsed":true,"calls":[["","is not what bash passed"]]}
+{"line":" | ","calls":[["","$(...) |"]]}
+{"line":"!","calls":[["","!"],["","$(...) !"]]}
+{"line":"! rm x","calls":[["","! rm x"],["","$(...) ! rm x"]]}
+{"line":"\"","err":"unterminated quote in command"}
+{"line":"\"*","err":"unterminated quote in command"}
+{"line":"\"a b\"","parsed":true,"calls":[["","a b"]]}
+{"line":"\"rm\" x; true","calls":[["","\"rm\" x"],["","true"],["","$(...) \"rm\" x; true"]]}
+{"line":"\"}","err":"unterminated quote in command"}
+{"line":"#","calls":[["","$(...) #"]]}
+{"line":"# hi\n","calls":[["","$(...) # hi"]]}
+{"line":"# hi\nhello world\n","calls":[["","hello world"],["","$(...) # hi\nhello world"]]}
+{"line":"# inside a word is not a comment","calls":[["","$(...) # inside a word is not a comment"]]}
+{"line":"#!/bin/sh\nidx=$1; shift\n: > \"$PROBE_LOG/$idx\"\nfor a in \"$@\"; do printf '%s\\0' \"$a\" >> \"$PROBE_LOG/$idx\"; done\n","calls":[["","idx=$1"],["","shift"],["",":"],["","for a in \"$@\""],["","do printf '%s\\0' \"$a\""],["","done"],["write","$PROBE_LOG/$idx"],["","$(...) #!/bin/sh\nidx=$1; shift\n: > \"$PROBE_LOG/$idx\"\nfor a in \"$@\"; do printf '%s\\0' \"$a\" >> \"$PROBE_LOG/$idx\"; done"]]}
+{"line":"## ","calls":[["","$(...) ##"]]}
+{"line":"$","calls":[["","$"],["","$(...) $"]]}
+{"line":"$'\\'' is a quote character, the ; is live","calls":[["","$'\\'' is a quote character, the"],["","is live"],["","$(...) $'\\'' is a quote character, the ; is live"]]}
+{"line":"$'\\'' with a redirect","calls":[["","$'\\'' with a redirect"],["","$(...) $'\\'' with a redirect"]]}
+{"line":"$(touch PWN)","calls":[["","$(touch PWN)"],["","$(...) $(touch PWN)"]]}
+{"line":"$HOME","calls":[["","$HOME"],["","$(...) $HOME"]]}
+{"line":"$X x; true","calls":[["","$X x"],["","true"],["","$(...) $X x; true"]]}
+{"line":"${x}","calls":[["","${x}"],["","$(...) ${x}"]]}
+{"line":"%d of %d generated lines were auto-allowed and checked against bash","parsed":true,"calls":[["","%d of %d generated lines were auto-allowed and checked against bash"]]}
+{"line":"%q\nrendered as\n%s\nran something else: %q appeared (output %q)","calls":[["","%q"],["","rendered as"],["","%s"],["","ran something else: %q appeared (output %q)"],["","$(...) %q\nrendered as\n%s\nran something else: %q appeared (output %q)"]]}
+{"line":"%q\nrendered as\n%s\nstage %d never ran (output %q)","calls":[["","%q"],["","rendered as"],["","%s"],["","stage %d never ran (output %q)"],["","$(...) %q\nrendered as\n%s\nstage %d never ran (output %q)"]]}
+{"line":"%q\nrendered as\n%s\nstage %d: %s\n  bash ran it with %q\n  the analyzer parsed %q","calls":[["","%q"],["","rendered as"],["","%s"],["","stage %d: %s"],["","bash ran it with %q"],["","the analyzer parsed %q"],["","$(...) %q\nrendered as\n%s\nstage %d: %s\n  bash ran it with %q\n  the analyzer parsed %q"]]}
+{"line":"%q = %v (%s), want %v","calls":[["","%q = %v (%s), want %v"],["","$(...) %q = %v (%s), want %v"]]}
+{"line":"%q = %v (%s), want Allow","calls":[["","%q = %v (%s), want Allow"],["","$(...) %q = %v (%s), want Allow"]]}
+{"line":"%q = %v (%s), want Defer","calls":[["","%q = %v (%s), want Defer"],["","$(...) %q = %v (%s), want Defer"]]}
+{"line":"%q does not parse","parsed":true,"calls":[["","%q does not parse"]]}
+{"line":"%q is auto-allowed; rendered as %s","calls":[["","%q is auto-allowed"],["","rendered as %s"],["","$(...) %q is auto-allowed; rendered as %s"]]}
+{"line":"%q is not auto-allowed: %+v","parsed":true,"calls":[["","%q is not auto-allowed: %+v"]]}
+{"line":"%q is not in the safe subset","parsed":true,"calls":[["","%q is not in the safe subset"]]}
+{"line":"%q renders as\n%s\nwant\n%s","calls":[["","%q renders as"],["","%s"],["","want"],["","%s"],["","$(...) %q renders as\n%s\nwant\n%s"]]}
+{"line":"%q should not be auto-allowed","parsed":true,"calls":[["","%q should not be auto-allowed"]]}
+{"line":"%q should not parse","parsed":true,"calls":[["","%q should not parse"]]}
+{"line":"%q stamped = %q, %v","parsed":true,"calls":[["","%q stamped = %q, %v"]]}
+{"line":"%q: %d pipelines, %d stages; want %v","calls":[["","%q: %d pipelines, %d stages"],["","want %v"],["","$(...) %q: %d pipelines, %d stages; want %v"]]}
+{"line":"%q: %q","parsed":true,"calls":[["","%q: %q"]]}
+{"line":"%q: %v","parsed":true,"calls":[["","%q: %v"]]}
+{"line":"%q: output lacks %q:\n%s","calls":[["","%q: output lacks %q:"],["","%s"],["","$(...) %q: output lacks %q:\n%s"]]}
+{"line":"%q: rewrite %s, want stamped = %v","parsed":true,"calls":[["","%q: rewrite %s, want stamped = %v"]]}
+{"line":"%s %q = %v (%s), want Defer","calls":[["","%s %q = %v (%s), want Defer"],["","$(...) %s %q = %v (%s), want Defer"]]}
+{"line":"%s leaked a credential: %q","parsed":true,"calls":[["","%s leaked a credential: %q"]]}
+{"line":"%s ran: %q","parsed":true,"calls":[["","%s ran: %q"]]}
+{"line":"%s: %q = %v (%s), want Defer","calls":[["","%s: %q = %v (%s), want Defer"],["","$(...) %s: %q = %v (%s), want Defer"]]}
+{"line":"&","calls":[["","$(...) &"]]}
+{"line":"&&","calls":[["","$(...) &&"]]}
+{"line":"&& a","calls":[["","a"],["","$(...) && a"]]}
+{"line":"&& git status","calls":[["","git status"],["","$(...) && git status"]]}
+{"line":"&>> appends","calls":[["write","appends"],["","$(...) &>> appends"]]}
+{"line":"&touch PWN&","calls":[["","touch PWN"],["","$(...) &touch PWN&"]]}
+{"line":"'","err":"unterminated quote in command"}
+{"line":"'$(touch PWN)'?","calls":[["","'$(touch PWN)'?"],["","$(...) '$(touch PWN)'?"]]}
+{"line":"'*","err":"unterminated quote in command"}
+{"line":"';touch PWN;'*","calls":[["","';touch PWN;'*"],["","$(...) ';touch PWN;'*"]]}
+{"line":"'EOF","err":"unterminated quote in command"}
+{"line":"'a b'","parsed":true,"calls":[["","a b"]]}
+{"line":"'a b.go'","parsed":true,"calls":[["","a b.go"]]}
+{"line":"'a'*","calls":[["","'a'*"],["","$(...) 'a'*"]]}
+{"line":"'cd' '.' && 'ls' '--' *.go","parsed":true,"calls":[["","cd ."],["","ls -- *.go"]],"stamp":"672a0cdec6806c14f24583eed5323b4d45a1cb4d42f95c519cb4c9afc7cdc999"}
+{"line":"'git' 'log' '--no-ext-diff' '--no-textconv' '--format=%h %s' '-n' '1'","parsed":true,"calls":[["","git log --no-ext-diff --no-textconv --format=%h %s -n 1"]],"stamp":"aeaa8a67ed727612ff4d68d12fffd70d0d2c3b6258fa1cfa66fc25fcbf8f9f74"}
+{"line":"'git' 'log' '--no-ext-diff' '--no-textconv' '--grep=it'\\''s' '-n' '1'","calls":[["","'git' 'log' '--no-ext-diff' '--no-textconv' '--grep=it'\\''s' '-n' '1'"],["","$(...) 'git' 'log' '--no-ext-diff' '--no-textconv' '--grep=it'\\''s' '-n' '1'"]]}
+{"line":"'git' 'status' && 'git' 'diff' '--no-ext-diff' '--no-textconv' >/dev/null","parsed":true,"calls":[["","git status"],["","git diff --no-ext-diff --no-textconv"]],"stamp":"79f7fcdd60f0023aa5d5a621b4c9727d0490fd522c46b24ab3240e683b1ab849"}
+{"line":"'git' 'status' 2>&1 | 'head' '-n' '3'","parsed":true,"calls":[["","git status"],["","head -n 3"]],"stamp":"f9466722032632c167c2e32d5db5a1d629e3248d2fc5ac8ead73466aa1c7da71"}
+{"line":"'ls' '--' *.go","parsed":true,"calls":[["","ls -- *.go"]],"stamp":"37e4f518a3733b78091e6f67a87cff23ca8e9b2bd42e2890af0eae4e3385966a"}
+{"line":"'ls' '-d' '-l' '--' */ x?","parsed":true,"calls":[["","ls -d -l -- */ x?"]],"stamp":"f48283a9098855fbd76d88ccf6e3818ac7c5efc5d3f25010933f543783c626db"}
+{"line":"'ls' '-l' '--' '-n' *.go","parsed":true,"calls":[["","ls -l -- -n *.go"],["","$(...) ls -l -- -n *.go"]]}
+{"line":"'ls' '-la' 'sub'","parsed":true,"calls":[["","ls -la sub"]],"stamp":"1e86c2c1cd77a27515a96ab5a414122d4200eafe027ce7501f22d730dc0f3ecf"}
+{"line":"'ls' '-la' 'sub' '--' *.go","parsed":true,"calls":[["","ls -la sub -- *.go"]],"stamp":"ac5121926b61615bfa386980900f7314ea708994094f1a8af6526ccc5fa838b0"}
+{"line":"'pwd'","parsed":true,"calls":[["","pwd"]],"stamp":"1ff2d8df7871e81abbadca540316635b416527622c774992410678222a365b2f"}
+{"line":"'touch' 'PWN'","parsed":true,"calls":[["","touch PWN"]]}
+{"line":"(","calls":[["","("],["","$(...) ("]]}
+{"line":"(cd sub; echo x > ../notes)","calls":[["","(cd sub"],["","echo x )"],["write","../notes"],["write","notes"],["write",".env"],["","$(...) (cd sub; echo x > ../notes)"]]}
+{"line":"(rm x)","calls":[["","(rm x)"],["","$(...) (rm x)"]]}
+{"line":")","calls":[["",")"],["","$(...) )"]]}
+{"line":"*","calls":[["","*"],["","$(...) *"]]}
+{"line":"* ","calls":[["","*"],["","$(...) *"]]}
+{"line":"* filter=x\n","calls":[["","* filter=x"],["","$(...) * filter=x"]]}
+{"line":"*\"","err":"unterminated quote in command"}
+{"line":"*'","err":"unterminated quote in command"}
+{"line":"*'a'","calls":[["","*'a'"],["","$(...) *'a'"]]}
+{"line":"*.go","calls":[["","*.go"],["","$(...) *.go"]]}
+{"line":"*b","calls":[["","*b"],["","$(...) *b"]]}
+{"line":"--format=%h %s","calls":[["","--format=%h %s"],["","$(...) --format=%h %s"]]}
+{"line":"--grep=a #1 b","calls":[["","--grep=a"],["","$(...) --grep=a #1 b"]]}
+{"line":"--output=x","calls":[["","--output=x"],["","$(...) --output=x"]]}
+{"line":"--output=x\n","calls":[["","--output=x"],["","$(...) --output=x"]]}
+{"line":"--stat=80,40","calls":[["","--stat=80,40"],["","$(...) --stat=80,40"]]}
+{"line":"-la\n","calls":[["","-la"]]}
+{"line":"-n\n","calls":[["","-n"]]}
+{"line":"// more\n","calls":[["","// more"]]}
+{"line":"/bin/rm x; true","calls":[["","/bin/rm x"],["","true"],["","$(...) /bin/rm x; true"]]}
+{"line":"/sub\n","calls":[["","/sub"]]}
+{"line":"1\n","calls":[["","1"]]}
+{"line":"1 file changed","parsed":true,"calls":[["","1 file changed"]]}
+{"line":"1 util.go","parsed":true,"calls":[["","1 util.go"]]}
+{"line":"2\n","calls":[["","2"]]}
+{"line":"2>&1","calls":[["","2>&1"],["","$(...) 2>&1"]]}
+{"line":"2>/dev/null","calls":[["","$(...) 2>/dev/null"]]}
+{"line":"3 main.go","parsed":true,"calls":[["","3 main.go"]]}
+{"line":"4 total","parsed":true,"calls":[["","4 total"]]}
+{"line":";","calls":[["","$(...) ;"]]}
+{"line":"; ","calls":[["","$(...) ;"]]}
+{"line":"; cat","calls":[["","cat"],["","$(...) ; cat"]]}
+{"line":";touch PWN;","calls":[["","touch PWN"],["","$(...) ;touch PWN;"]]}
+{"line":"<","calls":[["","<"],["","$(...) <"]]}
+{"line":"<<< is a here-string, not a body","calls":[["","<<< is a here-string, not a body"],["","$(...) <<< is a here-string, not a body"]]}
+{"line":"=","calls":[["","="],["","$(...) ="]]}
+{"line":"= %v, want Block","calls":[["","= %v, want Block"],["","$(...) = %v, want Block"]]}
+{"line":">","calls":[["","$(...) >"]]}
+{"line":">& path","calls":[["write","path"],["","$(...) >& path"]]}
+{"line":">&$HOME/x","calls":[["write","$HOME/x"],["","$(...) >&$HOME/x"]]}
+{"line":">&- closes","calls":[["",">&- closes"],["","$(...) >&- closes"]]}
+{"line":">&2 is a descriptor","calls":[["",">&2 is a descriptor"],["","$(...) >&2 is a descriptor"]]}
+{"line":">&2foo is a file named 2foo","calls":[["","is a file named 2foo"],["write","2foo"],["","$(...) >&2foo is a file named 2foo"]]}
+{"line":">&path","calls":[["write","path"],["","$(...) >&path"]]}
+{"line":">/dev/null","calls":[["","$(...) >/dev/null"]]}
+{"line":">/dev/null git status","calls":[["","git status"],["","$(...) >/dev/null git status"]]}
+{"line":">PWN","calls":[["write","PWN"],["","$(...) >PWN"]]}
+{"line":"?","calls":[["","?"],["","$(...) ?"]]}
+{"line":"?.go","calls":[["","?.go"],["","$(...) ?.go"]]}
+{"line":"BashSubjects read a key in another case","parsed":true,"calls":[["","BashSubjects read a key in another case"]]}
+{"line":"FOO=1 a","calls":[["","FOO=1 a"],["","$(...) FOO=1 a"]]}
+{"line":"Fix the user's bug","err":"unterminated quote in command"}
+{"line":"GIT_CONFIG_GLOBAL=/dev/null","calls":[["","GIT_CONFIG_GLOBAL=/dev/null"],["","$(...) GIT_CONFIG_GLOBAL=/dev/null"]]}
+{"line":"GIT_CONFIG_SYSTEM=/dev/null","calls":[["","GIT_CONFIG_SYSTEM=/dev/null"],["","$(...) GIT_CONFIG_SYSTEM=/dev/null"]]}
+{"line":"HOME=","calls":[["","HOME="],["","$(...) HOME="]]}
+{"line":"IsError = %v, want %v","parsed":true,"calls":[["","IsError = %v, want %v"]]}
+{"line":"It's \"quoted","err":"unterminated quote in command"}
+{"line":"LC_ALL=C","calls":[["","LC_ALL=C"],["","$(...) LC_ALL=C"]]}
+{"line":"PATH=","calls":[["","PATH="],["","$(...) PATH="]]}
+{"line":"PROBE_LOG=","calls":[["","PROBE_LOG="],["","$(...) PROBE_LOG="]]}
+{"line":"PathSubjects read a key in another case","parsed":true,"calls":[["","PathSubjects read a key in another case"]]}
+{"line":"README.md:hello world","parsed":true,"calls":[["","README.md:hello world"]]}
+{"line":"Read(.env)","calls":[["","Read(.env)"],["","$(...) Read(.env)"]]}
+{"line":"Read(.env*)","calls":[["","Read(.env*)"],["","$(...) Read(.env*)"]]}
+{"line":"Read(secrets/**)","calls":[["","Read(secrets/**)"],["","$(...) Read(secrets/**)"]]}
+{"line":"SECRET=1\n","calls":[["","SECRET=1"],["","$(...) SECRET=1"]]}
+{"line":"SECRET_TOKEN=abc\n","calls":[["","SECRET_TOKEN=abc"],["","$(...) SECRET_TOKEN=abc"]]}
+{"line":"StampArgs read a key in another case","parsed":true,"calls":[["","StampArgs read a key in another case"]]}
+{"line":"X=1 git status","calls":[["","X=1 git status"],["","$(...) X=1 git status"]]}
+{"line":"X=1 rm x","calls":[["","X=1 rm x"],["","$(...) X=1 rm x"]]}
+{"line":"[","calls":[["","["],["","$(...) ["]]}
+{"line":"[1] exited","calls":[["","[1] exited"],["","$(...) [1] exited"]]}
+{"line":"[1] exited 0","calls":[["","[1] exited 0"],["","$(...) [1] exited 0"]]}
+{"line":"[1] exited 4","calls":[["","[1] exited 4"],["","$(...) [1] exited 4"]]}
+{"line":"[1] running","calls":[["","[1] running"],["","$(...) [1] running"]]}
+{"line":"[2] exited","calls":[["","[2] exited"],["","$(...) [2] exited"]]}
+{"line":"[exit ","calls":[["","[exit"],["","$(...) [exit"]]}
+{"line":"[exit -1]","calls":[["","[exit -1]"],["","$(...) [exit -1]"]]}
+{"line":"[exit 0; a process it left running","calls":[["","[exit 0"],["","a process it left running"],["","$(...) [exit 0; a process it left running"]]}
+{"line":"[exit 0]","calls":[["","[exit 0]"],["","$(...) [exit 0]"]]}
+{"line":"[exit 3; ","calls":[["","[exit 3"],["","$(...) [exit 3;"]]}
+{"line":"[exit 3; a process it left running","calls":[["","[exit 3"],["","a process it left running"],["","$(...) [exit 3; a process it left running"]]}
+{"line":"[exit 3]","calls":[["","[exit 3]"],["","$(...) [exit 3]"]]}
+{"line":"[killed after 1s]","calls":[["","[killed after 1s]"],["","$(...) [killed after 1s]"]]}
+{"line":"[no new output]","calls":[["","[no new output]"],["","$(...) [no new output]"]]}
+{"line":"[still running after 1s;","calls":[["","[still running after 1s"],["","$(...) [still running after 1s;"]]}
+{"line":"\\","calls":[["","\\"],["","$(...) \\"]]}
+{"line":"\\rm x","calls":[["","\\rm x"],["","$(...) \\rm x"]]}
+{"line":"]","calls":[["","]"],["","$(...) ]"]]}
+{"line":"^","calls":[["","^"],["","$(...) ^"]]}
+{"line":"`","calls":[["","`"],["","$(...) `"]]}
+{"line":"`touch PWN`","calls":[["","`touch PWN`"],["","$(...) `touch PWN`"]]}
+{"line":"a\n","calls":[["","a"]]}
+{"line":"a\nb","calls":[["","a"],["","b"],["","$(...) a\nb"]]}
+{"line":"a  &&  b","parsed":true,"calls":[["","a"],["","b"]]}
+{"line":"a !x","calls":[["","a !x"],["","$(...) a !x"]]}
+{"line":"a \"$x\"","calls":[["","a \"$x\""],["","$(...) a \"$x\""]]}
+{"line":"a \"`x`\"","calls":[["","a \"`x`\""],["","$(...) a \"`x`\""]]}
+{"line":"a \"unterminated","err":"unterminated quote in command"}
+{"line":"a \"x\ny\"","calls":[["","a \"x\ny\""],["","$(...) a \"x\ny\""]]}
+{"line":"a \"x\\y\"","calls":[["","a \"x\\y\""],["","$(...) a \"x\\y\""]]}
+{"line":"a # c","calls":[["","a"],["","$(...) a # c"]]}
+{"line":"a #c","calls":[["","a"],["","$(...) a #c"]]}
+{"line":"a $\"x\"","calls":[["","a $\"x\""],["","$(...) a $\"x\""]]}
+{"line":"a $'x'","calls":[["","a $'x'"],["","$(...) a $'x'"]]}
+{"line":"a $(b)","calls":[["","a $(b)"],["","$(...) a $(b)"]]}
+{"line":"a $(x)","calls":[["","a $(x)"],["","$(...) a $(x)"]]}
+{"line":"a ${x}","calls":[["","a ${x}"],["","$(...) a ${x}"]]}
+{"line":"a &","calls":[["","a"],["","$(...) a &"]]}
+{"line":"a & b","calls":[["","a"],["","b"],["","$(...) a & b"]]}
+{"line":"a &&","calls":[["","a"],["","$(...) a &&"]]}
+{"line":"a && b","parsed":true,"calls":[["","a"],["","b"]]}
+{"line":"a 'unterminated","err":"unterminated quote in command"}
+{"line":"a (b)","calls":[["","a (b)"],["","$(...) a (b)"]]}
+{"line":"a *.go","parsed":true,"calls":[["","a *.go"]]}
+{"line":"a 2>&1","parsed":true,"calls":[["","a"]]}
+{"line":"a 2>&1x","calls":[["","a"],["write","1x"],["","$(...) a 2>&1x"]]}
+{"line":"a ; b","calls":[["","a"],["","b"],["","$(...) a ; b"]]}
+{"line":"a < b","calls":[["","a < b"],["","$(...) a < b"]]}
+{"line":"a > b","calls":[["","a"],["write","b"],["","$(...) a > b"]]}
+{"line":"a >&2","calls":[["","a >&2"],["","$(...) a >&2"]]}
+{"line":"a >/dev/null 2>&1 | b","parsed":true,"calls":[["","a"],["","b"]]}
+{"line":"a >/dev/null/x","calls":[["","a"],["write","/dev/null/x"],["","$(...) a >/dev/null/x"]]}
+{"line":"a >b","calls":[["","a"],["write","b"],["","$(...) a >b"]]}
+{"line":"a ?","parsed":true,"calls":[["","a ?"]]}
+{"line":"a [x]","calls":[["","a [x]"],["","$(...) a [x]"]]}
+{"line":"a `b`","calls":[["","a `b`"],["","$(...) a `b`"]]}
+{"line":"a `x`","calls":[["","a `x`"],["","$(...) a `x`"]]}
+{"line":"a b.go","parsed":true,"calls":[["","a b.go"]]}
+{"line":"a body never closed runs to the end","parsed":true,"calls":[["","a body never closed runs to the end"]]}
+{"line":"a clean repository's git status is not stamped: %s","err":"unterminated quote in command"}
+{"line":"a comment is not a command","parsed":true,"calls":[["","a comment is not a command"]]}
+{"line":"a deny for .env did not reach its link: %v","parsed":true,"calls":[["","a deny for .env did not reach its link: %v"]]}
+{"line":"a different secret opened by read(.env) = %v","calls":[["","a different secret opened by read(.env) = %v"],["","$(...) a different secret opened by read(.env) = %v"]]}
+{"line":"a forged stamp ran touch","parsed":true,"calls":[["","a forged stamp ran touch"]]}
+{"line":"a https://***@h/x b http://***@h2/y","calls":[["","a https://***@h/x b http://***@h2/y"],["","$(...) a https://***@h/x b http://***@h2/y"]]}
+{"line":"a https://t@h/x b http://u:p@h2/y","parsed":true,"calls":[["","a https://t@h/x b http://u:p@h2/y"]]}
+{"line":"a link to README.md = %v","parsed":true,"calls":[["","a link to README.md = %v"]]}
+{"line":"a long tail is cut to its bound","parsed":true,"calls":[["","a long tail is cut to its bound"]]}
+{"line":"a quote in a body","parsed":true,"calls":[["","a quote in a body"]]}
+{"line":"a second notice: %+v","parsed":true,"calls":[["","a second notice: %+v"]]}
+{"line":"a stamp for pwd ran ls","parsed":true,"calls":[["","a stamp for pwd ran ls"]]}
+{"line":"a {b,c}","calls":[["","a {b,c}"],["","$(...) a {b,c}"]]}
+{"line":"a | ","calls":[["","a"],["","$(...) a |"]]}
+{"line":"a | b","parsed":true,"calls":[["","a"],["","b"]]}
+{"line":"a | b && c | d","parsed":true,"calls":[["","a"],["","b"],["","c"],["","d"]]}
+{"line":"a | b | c","parsed":true,"calls":[["","a"],["","b"],["","c"]]}
+{"line":"a || b","calls":[["","a"],["","b"],["","$(...) a || b"]]}
+{"line":"a ~","calls":[["","a ~"],["","$(...) a ~"]]}
+{"line":"a ~/x","calls":[["","a ~/x"],["","$(...) a ~/x"]]}
+{"line":"a é","calls":[["","a é"],["","$(...) a é"]]}
+{"line":"a$HOME","calls":[["","a$HOME"],["","$(...) a$HOME"]]}
+{"line":"a'","err":"unterminated quote in command"}
+{"line":"a*","calls":[["","a*"],["","$(...) a*"]]}
+{"line":"a.go\n","calls":[["","a.go"]]}
+{"line":"a; b","calls":[["","a"],["","b"],["","$(...) a; b"]]}
+{"line":"a; b || c | d & e\nf","calls":[["","a"],["","b"],["","c"],["","d"],["","e"],["","f"],["","$(...) a; b || c | d & e\nf"]]}
+{"line":"a\\ b","calls":[["","a\\ b"],["","$(...) a\\ b"]]}
+{"line":"after close: %q","parsed":true,"calls":[["","after close: %q"]]}
+{"line":"after one ended and one stopped, running = %+v","parsed":true,"calls":[["","after one ended and one stopped, running = %+v"]]}
+{"line":"allow %v: %s %s = %v (%s), want %v","calls":[["","allow %v: %s %s = %v (%s), want %v"],["","$(...) allow %v: %s %s = %v (%s), want %v"]]}
+{"line":"allow write(docs/**): %s %q = %v (%s), want %v","calls":[["","allow write(docs/**): %s %q = %v (%s), want %v"],["","$(...) allow write(docs/**): %s %q = %v (%s), want %v"]]}
+{"line":"already ended","parsed":true,"calls":[["","already ended"]]}
+{"line":"an approved command's output was changed: %q","err":"unterminated quote in command"}
+{"line":"an unallowed line was stamped: %s","parsed":true,"calls":[["","an unallowed line was stamped: %s"]]}
+{"line":"another case","parsed":true,"calls":[["","another case"]]}
+{"line":"anything it leaves running, including a job started with `&`, is killed","calls":[["","anything it leaves running, including a job started with `"],["","`, is killed"],["","$(...) anything it leaves running, including a job started with `&`, is killed"]]}
+{"line":"approved: %q, %v","parsed":true,"calls":[["","approved: %q, %v"]]}
+{"line":"a b","calls":[["","a b"],["","$(...) a b"]]}
+{"line":"a;b","calls":[["","a;b"],["","$(...) a;b"]]}
+{"line":"b\n","calls":[["","b"]]}
+{"line":"b\"","err":"unterminated quote in command"}
+{"line":"bare bash allow = %v","parsed":true,"calls":[["","bare bash allow = %v"]]}
+{"line":"bash -c 'rm x'; true","calls":[["","bash -c 'rm x'"],["","true"],["","$(...) bash -c 'rm x'; true"]]}
+{"line":"bash <<'EOF'\nif true; then\n  rm x\nfi\nEOF","calls":[["","bash <<'EOF'"],["","if true; then"],["","rm x"],["","fi"],["","$(...) bash <<'EOF'\nif true; then\n  rm x\nfi\nEOF"]]}
+{"line":"bash <<< 'rm x'","calls":[["","bash <<< 'rm x'"],["","$(...) bash <<< 'rm x'"]]}
+{"line":"bash <<EOF","calls":[["","bash <<EOF"],["","$(...) bash <<EOF"]]}
+{"line":"bash <<EOF\nrm -rf /\nEOF","calls":[["","bash <<EOF"],["","rm -rf /"],["","$(...) bash <<EOF\nrm -rf /\nEOF"]]}
+{"line":"bash Command","parsed":true,"calls":[["","bash Command"]]}
+{"line":"bash a stamp in another case","parsed":true,"calls":[["","bash a stamp in another case"]]}
+{"line":"bash passed words the analyzer did not parse, from ","parsed":true,"calls":[["","bash passed words the analyzer did not parse, from"]]}
+{"line":"bash runs a body","parsed":true,"calls":[["","bash runs a body"]]}
+{"line":"bash(!git commit:*)","calls":[["","bash(!git commit:*)"],["","$(...) bash(!git commit:*)"]]}
+{"line":"bash(!git log:*)","calls":[["","bash(!git log:*)"],["","$(...) bash(!git log:*)"]]}
+{"line":"bash(!git push:*)","calls":[["","bash(!git push:*)"],["","$(...) bash(!git push:*)"]]}
+{"line":"bash(cat:*)","calls":[["","bash(cat:*)"],["","$(...) bash(cat:*)"]]}
+{"line":"bash(git commit:*)","calls":[["","bash(git commit:*)"],["","$(...) bash(git commit:*)"]]}
+{"line":"bash(git diff:*)","calls":[["","bash(git diff:*)"],["","$(...) bash(git diff:*)"]]}
+{"line":"bash(git log:*)","calls":[["","bash(git log:*)"],["","$(...) bash(git log:*)"]]}
+{"line":"bash(git push:*)","calls":[["","bash(git push:*)"],["","$(...) bash(git push:*)"]]}
+{"line":"bash(git status:*)","calls":[["","bash(git status:*)"],["","$(...) bash(git status:*)"]]}
+{"line":"bash(git:*)","calls":[["","bash(git:*)"],["","$(...) bash(git:*)"]]}
+{"line":"bash(ls:*)","calls":[["","bash(ls:*)"],["","$(...) bash(ls:*)"]]}
+{"line":"bash(touch:*)","calls":[["","bash(touch:*)"],["","$(...) bash(touch:*)"]]}
+{"line":"bye\n","calls":[["","bye"]]}
+{"line":"case a in a) rm x;; esac","calls":[["","case a in a) rm x"],["","esac"],["","$(...) case a in a) rm x;; esac"]]}
+{"line":"cat \"q\\\"d.go\"","calls":[["","cat \"q\\\"d.go\""],["","$(...) cat \"q\\\"d.go\""]]}
+{"line":"cat $HOME/x","calls":[["","cat $HOME/x"],["","$(...) cat $HOME/x"]]}
+{"line":"cat '$HOME'","parsed":true,"calls":[["","cat $HOME"],["read","$HOME"]],"stamp":"6b21309910d9b95f75d89515ec54fc76b70252cfd4065672ce1602285bc7b171"}
+{"line":"cat 'a b.go'","parsed":true,"calls":[["","cat a b.go"],["read","a b.go"]],"stamp":"cea174cf8095f8119770e5c09eec7d3d745d50011388ab00965800627f09d1f3"}
+{"line":"cat 'it'\"'\"'s.go'","parsed":true,"calls":[["","cat it's.go"],["read","it's.go"]],"stamp":"622c9ab7fc9abb5adadbdcf7cf04ab97acff7b3e28cb07cd3c70d0ea0627faec"}
+{"line":"cat 'star*name'","parsed":true,"calls":[["","cat star*name"],["read","star*name"]],"stamp":"d9c8cf0faf3667f8edc8e181eacc1b15bb6d77f77e55f2979072abc885a11145"}
+{"line":"cat 'sub/../main.go'","parsed":true,"calls":[["","cat sub/../main.go"],["","$(...) cat sub/../main.go"]]}
+{"line":"cat 'x y' /etc/hosts","parsed":true,"calls":[["","cat x y /etc/hosts"],["","$(...) cat x y /etc/hosts"]]}
+{"line":"cat 'x;y'","parsed":true,"calls":[["","cat x;y"],["read","x;y"]],"stamp":"e4bb414214fe512dc0de306557b07e32f13a4b3489cf622c3c91ce2439c71d97"}
+{"line":"cat *","parsed":true,"calls":[["","cat *"],["","$(...) cat *"]]}
+{"line":"cat *.go","parsed":true,"calls":[["","cat *.go"],["","$(...) cat *.go"]]}
+{"line":"cat -","parsed":true,"calls":[["","cat -"],["","$(...) cat -"]]}
+{"line":"cat -- -n","parsed":true,"calls":[["","cat -- -n"],["read","-n"]],"stamp":"e1783cce4119f4dcba73da2ce7084b6043f9a20415a8eaae3dd8607be2b61d96"}
+{"line":"cat --help","parsed":true,"calls":[["","cat --help"],["","$(...) cat --help"]]}
+{"line":"cat -n main.go util.go","parsed":true,"calls":[["","cat -n main.go util.go"],["read","main.go"],["read","util.go"]],"stamp":"0d1a432890297e224362ab914435f1d4c73d8d4a1b1ce340f4a8bef128e46506"}
+{"line":"cat -z main.go","parsed":true,"calls":[["","cat -z main.go"],["","$(...) cat -z main.go"]]}
+{"line":"cat ../x","parsed":true,"calls":[["","cat ../x"],["","$(...) cat ../x"]]}
+{"line":"cat ./main.go","parsed":true,"calls":[["","cat ./main.go"],["read","main.go"]],"stamp":"66f21da0f8f05f920752c02309b7e3dc42557d67fa6bd2e1023406824ddec4e1"}
+{"line":"cat .env","parsed":true,"calls":[["","cat .env"],["read",".env"]],"stamp":"d287797b1048fee661ca016115856d543344124b5b3c3d4f9dd9cc14b8077a5e"}
+{"line":"cat .env && git status","parsed":true,"calls":[["","cat .env"],["read",".env"],["","git status"]],"stamp":"592438472b13ff27dd7e64a0639fd43a2d48d59bc51144897e3b30641e1d08e6"}
+{"line":"cat .env id_rsa","parsed":true,"calls":[["","cat .env id_rsa"],["read",".env"],["read","id_rsa"]],"stamp":"82910af59cfeeb819d442eb4ff10ae6a15f45a5749c632aeb645d68b373c5b0a"}
+{"line":"cat .env | head","parsed":true,"calls":[["","cat .env"],["read",".env"],["","head"]],"stamp":"083b0ee332f8babd053dd1bfb242518de31375b21dca164d2575bef3393ae62b"}
+{"line":"cat .git/config/../../x","parsed":true,"calls":[["","cat .git/config/../../x"],["","$(...) cat .git/config/../../x"]]}
+{"line":"cat /dev/stdin","parsed":true,"calls":[["","cat /dev/stdin"],["","$(...) cat /dev/stdin"]]}
+{"line":"cat /etc/passwd","parsed":true,"calls":[["","cat /etc/passwd"],["","$(...) cat /etc/passwd"]]}
+{"line":"cat /proc/1/environ","parsed":true,"calls":[["","cat /proc/1/environ"],["","$(...) cat /proc/1/environ"]]}
+{"line":"cat /proc/self/environ","parsed":true,"calls":[["","cat /proc/self/environ"],["","$(...) cat /proc/self/environ"]]}
+{"line":"cat <(rm x)","calls":[["","cat <(rm x)"],["","$(...) cat <(rm x)"]]}
+{"line":"cat <<-A <<\"B\"","calls":[["","cat <<-A <<\"B\""],["","$(...) cat <<-A <<\"B\""]]}
+{"line":"cat <<-A <<\"B\"\na'\n\tA\nb\"\nB\ntouch /z","calls":[["","cat <<-A <<\"B\""],["","a'"],["","b\""],["","touch /z"],["","$(...) cat <<-A <<\"B\"\na'\n\tA\nb\"\nB\ntouch /z"]]}
+{"line":"cat <<< 'x'","calls":[["","cat <<< 'x'"],["","$(...) cat <<< 'x'"]]}
+{"line":"cat <<< 'x'\ntouch /w","calls":[["","cat <<< 'x'"],["","touch /w"],["","$(...) cat <<< 'x'\ntouch /w"]]}
+{"line":"cat <<A","calls":[["","cat <<A"],["","$(...) cat <<A"]]}
+{"line":"cat <<A > /x; touch /y\nit's\nA","calls":[["","cat <<A"],["","touch /y"],["","it's"],["write","/x"],["","$(...) cat <<A > /x; touch /y\nit's\nA"]]}
+{"line":"cat <<EOF","calls":[["","cat <<EOF"],["","$(...) cat <<EOF"]]}
+{"line":"cat <<EOF\nit's","calls":[["","cat <<EOF"],["","it's"],["","$(...) cat <<EOF\nit's"]]}
+{"line":"cat ?ain.go","parsed":true,"calls":[["","cat ?ain.go"],["","$(...) cat ?ain.go"]]}
+{"line":"cat a.go","parsed":true,"calls":[["","cat a.go"],["read","a.go"]],"stamp":"3475b6bac62660763b607a44e2dc3472e29dbe7e99bf943676bc203cfdc05b80"}
+{"line":"cat big.log","parsed":true,"calls":[["","cat big.log"],["read","big.log"]],"stamp":"157fe91ce2c2c0da5e6175ffc931fbf5096195d3714db973313681f42046080c"}
+{"line":"cat docs.txt","parsed":true,"calls":[["","cat docs.txt"],["read","docs.txt"]],"stamp":"863172415fff6a1c11e6ef4de4b8a1e4bd34b1ed487bfd178cc350436bda0023"}
+{"line":"cat etclink/passwd","parsed":true,"calls":[["","cat etclink/passwd"],["read","etclink/passwd"]],"stamp":"72638dd13677d13902354455a01e159308f210b06f9e04e29e23aa31faa5fb2c"}
+{"line":"cat inlink/../x","parsed":true,"calls":[["","cat inlink/../x"],["","$(...) cat inlink/../x"]]}
+{"line":"cat main.go","parsed":true,"calls":[["","cat main.go"],["read","main.go"]],"stamp":"a0dffacdfca40fb7b42730dfe96724bb5ef9c68cc5e16d7c063ccc3d380b2614"}
+{"line":"cat main.go ","parsed":true,"calls":[["","cat main.go"],["read","main.go"]],"stamp":"a0dffacdfca40fb7b42730dfe96724bb5ef9c68cc5e16d7c063ccc3d380b2614"}
+{"line":"cat main.go /etc/passwd","parsed":true,"calls":[["","cat main.go /etc/passwd"],["","$(...) cat main.go /etc/passwd"]]}
+{"line":"cat main.go >/dev/null >x","calls":[["","cat main.go"],["write","x"],["","$(...) cat main.go >/dev/null >x"]]}
+{"line":"cat main.go | sort -o main.go","parsed":true,"calls":[["","cat main.go"],["read","main.go"],["","sort -o main.go"],["","$(...) sort -o main.go"]]}
+{"line":"cat main.go*","parsed":true,"calls":[["","cat main.go*"],["","$(...) cat main.go*"]]}
+{"line":"cat missing.txt","parsed":true,"calls":[["","cat missing.txt"],["read","missing.txt"]],"stamp":"d7e1df11c5825a3409a5ce7c04cc1ba029b90b7527d84a8445780b04ed72a71f"}
+{"line":"cat missing/../main.go","parsed":true,"calls":[["","cat missing/../main.go"],["","$(...) cat missing/../main.go"]]}
+{"line":"cat notes.txt","parsed":true,"calls":[["","cat notes.txt"],["read","notes.txt"]],"stamp":"33a5f49a69ccdc3c17f6cfe13b8cc32e6108121276fd59eda898548a2718a363"}
+{"line":"cat notes.txt\n","calls":[["","cat notes.txt"],["read","notes.txt"]]}
+{"line":"cat notes.txt\r","calls":[["","cat notes.txt"],["read","notes.txt"]]}
+{"line":"cat notes.txt with read(.env) allowed = %v (%s)","calls":[["","cat notes.txt with read(.env) allowed = %v (%s)"],["","$(...) cat notes.txt with read(.env) allowed = %v (%s)"]]}
+{"line":"cat notes.txt ","calls":[["","cat notes.txt"],["read","notes.txt"]]}
+{"line":"cat plain.txt","parsed":true,"calls":[["","cat plain.txt"],["read","plain.txt"]],"stamp":"7699ab2e3eb5d9f02864d512858ff199a09fd4ef69ccf2909ba24db9033c4e40"}
+{"line":"cat plain.txt notes.txt","parsed":true,"calls":[["","cat plain.txt notes.txt"],["read","plain.txt"],["read","notes.txt"]],"stamp":"ef110c387f8559da167569106be1ae498b7a45cf80046c8a2689b2233538e4b7"}
+{"line":"cat server.pem","parsed":true,"calls":[["","cat server.pem"],["read","server.pem"]],"stamp":"3ada0da15508be9107b114c902d07d1224738325f0e5e4d8f6e8d9046e24afb3"}
+{"line":"cat sub/../main.go","parsed":true,"calls":[["","cat sub/../main.go"],["","$(...) cat sub/../main.go"]]}
+{"line":"cat sub/a.go","parsed":true,"calls":[["","cat sub/a.go"],["read","sub/a.go"]],"stamp":"056ceb8c7f9c9053d72363be3c83e340bbb6271b7ea6bdc5c7306d5f747defa2"}
+{"line":"cat util.go","parsed":true,"calls":[["","cat util.go"],["read","util.go"]],"stamp":"b02d80b74db70d228351b46c6a121e6176c3e5b4e5e17b2279386425cfdaae25"}
+{"line":"cat ~/.ssh/id_rsa","calls":[["","cat ~/.ssh/id_rsa"],["","$(...) cat ~/.ssh/id_rsa"]]}
+{"line":"cat é.go","calls":[["","cat é.go"],["","$(...) cat é.go"]]}
+{"line":"cd $D && echo x > ../notes","calls":[["","cd $D"],["","echo x"],["write","../notes"],["","$(...) cd $D && echo x > ../notes"]]}
+{"line":"cd $HOME && ls","calls":[["","cd $HOME"],["","ls"],["","$(...) cd $HOME && ls"]]}
+{"line":"cd && ls","parsed":true,"calls":[["","cd"],["","$(...) cd"],["","ls"]]}
+{"line":"cd * && ls","parsed":true,"calls":[["","cd *"],["","$(...) cd *"],["","ls"]]}
+{"line":"cd - && ls","parsed":true,"calls":[["","cd -"],["","$(...) cd -"],["","ls"]]}
+{"line":"cd . && ls","parsed":true,"calls":[["","cd ."],["","ls"]],"stamp":"df415228d2ba9f409b92ce61fabdba791b158f411ea61625a2fce708fe373de8"}
+{"line":"cd . && ls *.go","parsed":true,"calls":[["","cd ."],["","ls *.go"]],"stamp":"c73ff3b2ee4e3400767739bb050ef5d682edfd1a970043648ce37a33cbc4d321"}
+{"line":"cd .. && ls","parsed":true,"calls":[["","cd .."],["","$(...) cd .."],["","ls"]]}
+{"line":"cd ../ && ls","parsed":true,"calls":[["","cd ../"],["","$(...) cd ../"],["","ls"]]}
+{"line":"cd /etc && ls","parsed":true,"calls":[["","cd /etc"],["","$(...) cd /etc"],["","ls"]]}
+{"line":"cd docs && echo x > a.txt","calls":[["","cd docs"],["","echo x"],["write","a.txt"],["write","docs/a.txt"],["","$(...) cd docs && echo x > a.txt"]]}
+{"line":"cd docs && echo x > up/notes","calls":[["","cd docs"],["","echo x"],["write","up/notes"],["write","docs/up/notes"],["","$(...) cd docs && echo x > up/notes"]]}
+{"line":"cd etclink && ls","parsed":true,"calls":[["","cd etclink"],["","$(...) cd etclink"],["","ls"]]}
+{"line":"cd inlink && ls /","parsed":true,"calls":[["","cd inlink"],["","$(...) cd inlink"],["","ls /"],["","$(...) ls /"]]}
+{"line":"cd main.go && ls","parsed":true,"calls":[["","cd main.go"],["","$(...) cd main.go"],["","ls"]]}
+{"line":"cd nosuchdir && ls","parsed":true,"calls":[["","cd nosuchdir"],["","$(...) cd nosuchdir"],["","ls"]]}
+{"line":"cd sub & ls","calls":[["","cd sub"],["","ls"],["","$(...) cd sub & ls"]]}
+{"line":"cd sub && cat ../","parsed":true,"calls":[["","cd sub"],["","cat ../"],["","$(...) cat ../"]]}
+{"line":"cd sub && cat ../main.go","parsed":true,"calls":[["","cd sub"],["","cat ../main.go"],["","$(...) cat ../main.go"]]}
+{"line":"cd sub && cat /etc/passwd","parsed":true,"calls":[["","cd sub"],["","cat /etc/passwd"],["","$(...) cat /etc/passwd"]]}
+{"line":"cd sub && cat a.go","parsed":true,"calls":[["","cd sub"],["","cat a.go"],["read","sub/a.go"]],"stamp":"8f0a4c7df409c633483d03c31ed1f091a46e58bc656e6c5a480319c8b975b279"}
+{"line":"cd sub && cd .. && ls","parsed":true,"calls":[["","cd sub"],["","cd .."],["","$(...) cd .."],["","ls"]]}
+{"line":"cd sub && cd ../.. && ls","parsed":true,"calls":[["","cd sub"],["","cd ../.."],["","$(...) cd ../.."],["","ls"]]}
+{"line":"cd sub && cd /","parsed":true,"calls":[["","cd sub"],["","cd /"],["","$(...) cd /"]]}
+{"line":"cd sub && cd deep && ls","parsed":true,"calls":[["","cd sub"],["","cd deep"],["","ls"]],"stamp":"3e071a691a00fa2c5443f9dc288f5152420a723d059b3c84c10c9de7ab2e5540"}
+{"line":"cd sub && echo x > ../notes","calls":[["","cd sub"],["","echo x"],["write","../notes"],["write","notes"],["write",".env"],["","$(...) cd sub && echo x > ../notes"]]}
+{"line":"cd sub && git --git-dir=.. status","parsed":true,"calls":[["","cd sub"],["","git --git-dir=.. status"],["","$(...) git --git-dir=.. status"]]}
+{"line":"cd sub && git -C .. status","parsed":true,"calls":[["","cd sub"],["","git -C .. status"],["","$(...) git -C .. status"]]}
+{"line":"cd sub && git log -- ../main.go","parsed":true,"calls":[["","cd sub"],["","git log -- ../main.go"],["","$(...) git log -- ../main.go"]]}
+{"line":"cd sub && git log --oneline | head -n 3","parsed":true,"calls":[["","cd sub"],["","git log --oneline"],["","head -n 3"]],"stamp":"71910dfc6e0317661db70ebba9bdcc77bf5c53ecbcb9d954993a934215350692"}
+{"line":"cd sub && git status","parsed":true,"calls":[["","cd sub"],["","git status"]],"stamp":"5d95ddff04b53a04917c2bb0c81340ec6042489bbd7ea6852093dff8d691c728"}
+{"line":"cd sub && git status -sb","parsed":true,"calls":[["","cd sub"],["","git status -sb"]],"stamp":"cfc251b81fde718b703b2d0550d62f0d698445c07baa3adaad118949fe0c261a"}
+{"line":"cd sub && ls","parsed":true,"calls":[["","cd sub"],["","ls"]],"stamp":"ad5ab3ca0ce0698d43c90b2271598c2d6b7e78000ae1b8cf9f5a780478dd18f0"}
+{"line":"cd sub && ls $(pwd)","calls":[["","cd sub"],["","ls $(pwd)"],["","$(...) cd sub && ls $(pwd)"]]}
+{"line":"cd sub && ls && rm x","parsed":true,"calls":[["","cd sub"],["","ls"],["","rm x"]]}
+{"line":"cd sub && ls *.go","parsed":true,"calls":[["","cd sub"],["","ls *.go"]],"stamp":"dbbe9b7d511a9020577f015f3348e642383b8ad706a163e28767e0850992ed27"}
+{"line":"cd sub && ls ..","parsed":true,"calls":[["","cd sub"],["","ls .."],["","$(...) ls .."]]}
+{"line":"cd sub && ls /etc","parsed":true,"calls":[["","cd sub"],["","ls /etc"],["","$(...) ls /etc"]]}
+{"line":"cd sub && pwd","parsed":true,"calls":[["","cd sub"],["","pwd"]],"stamp":"f5580ad6e581b5222364cd438973c345abab0ee41548137765caddb4158f1730"}
+{"line":"cd sub && sh -c ls","parsed":true,"calls":[["","cd sub"],["","sh -c ls"]]}
+{"line":"cd sub 2>&1 && ls","parsed":true,"calls":[["","cd sub"],["","$(...) cd sub"],["","ls"]]}
+{"line":"cd sub >/dev/null && ls","parsed":true,"calls":[["","cd sub"],["","$(...) cd sub"],["","ls"]]}
+{"line":"cd sub deep && ls","parsed":true,"calls":[["","cd sub deep"],["","$(...) cd sub deep"],["","ls"]]}
+{"line":"cd sub | ls","parsed":true,"calls":[["","cd sub"],["","$(...) cd sub"],["","ls"],["","$(...) ls"]]}
+{"line":"cd sub || ls","calls":[["","cd sub"],["","ls"],["","$(...) cd sub || ls"]]}
+{"line":"cd sub*","parsed":true,"calls":[["","cd sub*"],["","$(...) cd sub*"]]}
+{"line":"cd sub/.. && ls","parsed":true,"calls":[["","cd sub/.."],["","$(...) cd sub/.."],["","ls"]]}
+{"line":"cd sub/deep && cat ../a.go","parsed":true,"calls":[["","cd sub/deep"],["","cat ../a.go"],["","$(...) cat ../a.go"]]}
+{"line":"cd sub/deep && ls *.go","parsed":true,"calls":[["","cd sub/deep"],["","ls *.go"]],"stamp":"d5611b46cb870f45f127070f75b51402a2da3a6c8a4fc7935c1cab4aec1b8962"}
+{"line":"cd sub/deep && ls -la","parsed":true,"calls":[["","cd sub/deep"],["","ls -la"]],"stamp":"06cfd658285826e652eb816ac5830a9f08362a2b1293496d49e62d2f98978063"}
+{"line":"cd sub; ls","calls":[["","cd sub"],["","ls"],["","$(...) cd sub; ls"]]}
+{"line":"cd ~ && ls","calls":[["","cd ~"],["","ls"],["","$(...) cd ~ && ls"]]}
+{"line":"changed since it was allowed","parsed":true,"calls":[["","changed since it was allowed"]]}
+{"line":"closed, the end never said","parsed":true,"calls":[["","closed, the end never said"]]}
+{"line":"closing the tool did not end its process","parsed":true,"calls":[["","closing the tool did not end its process"]]}
+{"line":"comment hides quotes (double)","calls":[["","comment hides quotes (double)"],["","$(...) comment hides quotes (double)"]]}
+{"line":"comment hides quotes (single)","calls":[["","comment hides quotes (single)"],["","$(...) comment hides quotes (single)"]]}
+{"line":"cut short: the call failed: %v","parsed":true,"calls":[["","cut short: the call failed: %v"],["","$(...) cut short: the call failed: %v"]]}
+{"line":"cut short: the model is told %q","parsed":true,"calls":[["","cut short: the model is told %q"],["","$(...) cut short: the model is told %q"]]}
+{"line":"default search path = %v, want Block","parsed":true,"calls":[["","default search path = %v, want Block"]]}
+{"line":"deny: %s %q = %v (%s), want Block","calls":[["","deny: %s %q = %v (%s), want Block"],["","$(...) deny: %s %q = %v (%s), want Block"]]}
+{"line":"deny: grep with secrets/k among its paths = %v (%s), want Block","calls":[["","deny: grep with secrets/k among its paths = %v (%s), want Block"],["","$(...) deny: grep with secrets/k among its paths = %v (%s), want Block"]]}
+{"line":"did not say it ended","parsed":true,"calls":[["","did not say it ended"]]}
+{"line":"echo \"$(rm x)\"","calls":[["","echo \"$(rm x)\""],["","$(...) echo \"$(rm x)\""]]}
+{"line":"echo $(rm x)","calls":[["","echo $(rm x)"],["","$(...) echo $(rm x)"]]}
+{"line":"echo 'unterminated","err":"unterminated quote in command"}
+{"line":"echo *","parsed":true,"calls":[["","echo *"]]}
+{"line":"echo `rm x`","calls":[["","echo `rm x`"],["","$(...) echo `rm x`"]]}
+{"line":"echo done","parsed":true,"calls":[["","echo done"]]}
+{"line":"echo hi","parsed":true,"calls":[["","echo hi"]]}
+{"line":"echo hi; exit 1","calls":[["","echo hi"],["","exit 1"],["","$(...) echo hi; exit 1"]]}
+{"line":"echo line; sleep 0.05; ","calls":[["","echo line"],["","sleep 0.05"],["","$(...) echo line; sleep 0.05;"]]}
+{"line":"echo one; sleep 1; echo two","calls":[["","echo one"],["","sleep 1"],["","echo two"],["","$(...) echo one; sleep 1; echo two"]]}
+{"line":"echo quick","parsed":true,"calls":[["","echo quick"]]}
+{"line":"echo up; sleep 0.6; echo bye; exit 3","calls":[["","echo up"],["","sleep 0.6"],["","echo bye"],["","exit 3"],["","$(...) echo up; sleep 0.6; echo bye; exit 3"]]}
+{"line":"echo up; while :; do sleep 0.05; done","calls":[["","echo up"],["","while :"],["","do sleep 0.05"],["","done"],["","$(...) echo up; while :; do sleep 0.05; done"]]}
+{"line":"echo x > ","calls":[["","echo x"],["","$(...) echo x >"]]}
+{"line":"echo x > $HOME/x","calls":[["","echo x"],["write","$HOME/x"],["","$(...) echo x > $HOME/x"]]}
+{"line":"echo x > ../x","calls":[["","echo x"],["write","../x"],["","$(...) echo x > ../x"]]}
+{"line":"echo x > /dev/null; true","calls":[["","echo x"],["","true"],["","$(...) echo x > /dev/null; true"]]}
+{"line":"echo x > /etc/passwd","calls":[["","echo x"],["write","/etc/passwd"],["","$(...) echo x > /etc/passwd"]]}
+{"line":"echo x > README.md","calls":[["","echo x"],["write","README.md"],["","$(...) echo x > README.md"]]}
+{"line":"echo x > docs/new.txt","calls":[["","echo x"],["write","docs/new.txt"],["","$(...) echo x > docs/new.txt"]]}
+{"line":"echo x > notes","calls":[["","echo x"],["write","notes"],["write",".env"],["","$(...) echo x > notes"]]}
+{"line":"echo x > out/x","calls":[["","echo x"],["write","out/x"],["","$(...) echo x > out/x"]]}
+{"line":"echo x > sub/up/notes","calls":[["","echo x"],["write","sub/up/notes"],["","$(...) echo x > sub/up/notes"]]}
+{"line":"echo x > ~/.bashrc","calls":[["","echo x"],["write","~/.bashrc"],["","$(...) echo x > ~/.bashrc"]]}
+{"line":"echo x >&2; true","calls":[["","echo x >&2"],["","true"],["","$(...) echo x >&2; true"]]}
+{"line":"echo x >> ./sub/../notes","calls":[["","echo x"],["write","notes"],["write",".env"],["","$(...) echo x >> ./sub/../notes"]]}
+{"line":"edit Path","parsed":true,"calls":[["","edit Path"]]}
+{"line":"edit(.git/**)","calls":[["","edit(.git/**)"],["","$(...) edit(.git/**)"]]}
+{"line":"edit(docs/**)","calls":[["","edit(docs/**)"],["","$(...) edit(docs/**)"]]}
+{"line":"end when the call returns","parsed":true,"calls":[["","end when the call returns"]]}
+{"line":"ended record = %+v, want reason %q","parsed":true,"calls":[["","ended record = %+v, want reason %q"]]}
+{"line":"ended while start waited","parsed":true,"calls":[["","ended while start waited"]]}
+{"line":"ended with the tool","parsed":true,"calls":[["","ended with the tool"]]}
+{"line":"ends while waited on","parsed":true,"calls":[["","ends while waited on"]]}
+{"line":"ends within start's wait","err":"unterminated quote in command"}
+{"line":"env rm x; true","calls":[["","env rm x"],["","true"],["","$(...) env rm x; true"]]}
+{"line":"err = %v, want %q","parsed":true,"calls":[["","err = %v, want %q"]]}
+{"line":"err = %v, want error %v","parsed":true,"calls":[["","err = %v, want error %v"]]}
+{"line":"eval 'rm x'; true","calls":[["","eval 'rm x'"],["","true"],["","$(...) eval 'rm x'; true"]]}
+{"line":"exit 0","parsed":true,"calls":[["","exit 0"]]}
+{"line":"exit 1","parsed":true,"calls":[["","exit 1"]]}
+{"line":"exit 3","parsed":true,"calls":[["","exit 3"]]}
+{"line":"exit status and output","parsed":true,"calls":[["","exit status and output"]]}
+{"line":"exited 0","parsed":true,"calls":[["","exited 0"]]}
+{"line":"exited 3","parsed":true,"calls":[["","exited 3"]]}
+{"line":"exits on its own","parsed":true,"calls":[["","exits on its own"]]}
+{"line":"f(){ rm x; }; f","calls":[["","f(){ rm x"],["","}"],["","f"],["","$(...) f(){ rm x; }; f"]]}
+{"line":"find . -exec rm {} \\;","calls":[["","find . -exec rm {} \\;"],["","$(...) find . -exec rm {} \\;"]]}
+{"line":"for f in a; do rm $f; done","calls":[["","for f in a"],["","do rm $f"],["","done"],["","$(...) for f in a; do rm $f; done"]]}
+{"line":"forged stamp kept: %s %v %v","parsed":true,"calls":[["","forged stamp kept: %s %v %v"]]}
+{"line":"git %v: %v\n%s","calls":[["","git %v: %v"],["","%s"],["","$(...) git %v: %v\n%s"]]}
+{"line":"git --exec-path=/x status","parsed":true,"calls":[["","git --exec-path=/x status"],["","$(...) git --exec-path=/x status"]]}
+{"line":"git --git-dir=/x status","parsed":true,"calls":[["","git --git-dir=/x status"],["","$(...) git --git-dir=/x status"]]}
+{"line":"git --work-tree=/x status","parsed":true,"calls":[["","git --work-tree=/x status"],["","$(...) git --work-tree=/x status"]]}
+{"line":"git -C . status","parsed":true,"calls":[["","git -C . status"],["","$(...) git -C . status"]]}
+{"line":"git -C /other status","parsed":true,"calls":[["","git -C /other status"],["","$(...) git -C /other status"]]}
+{"line":"git -C sub status && ls","parsed":true,"calls":[["","git -C sub status"],["","$(...) git -C sub status"],["","ls"]]}
+{"line":"git -c core.pager='sh -c x' log","parsed":true,"calls":[["","git -c core.pager=sh -c x log"],["","$(...) git -c core.pager=sh -c x log"]]}
+{"line":"git -c core.pager=x log","parsed":true,"calls":[["","git -c core.pager=x log"],["","$(...) git -c core.pager=x log"]]}
+{"line":"git -c x=y status","parsed":true,"calls":[["","git -c x=y status"],["","$(...) git -c x=y status"]]}
+{"line":"git add *","parsed":true,"calls":[["","git add *"],["","$(...) git add *"]]}
+{"line":"git blame ","parsed":true,"calls":[["","git blame"]],"stamp":"c2e402a5b81542f0c8ad2c3256d38123b295928f17e9323c5375c3b94e1a4146"}
+{"line":"git blame --contents /etc/passwd main.go","parsed":true,"calls":[["","git blame --contents /etc/passwd main.go"],["","$(...) git blame --contents /etc/passwd main.go"]]}
+{"line":"git blame -C main.go","parsed":true,"calls":[["","git blame -C main.go"],["","$(...) git blame -C main.go"]]}
+{"line":"git blame -L 1,1 util.go","parsed":true,"calls":[["","git blame -L 1,1 util.go"],["read","util.go"]],"stamp":"f669a917bc4de2aaf1ed54247bfeb7321d02eb02d7a59bd3372d998093fcaba2"}
+{"line":"git blame -L 1,5 main.go","parsed":true,"calls":[["","git blame -L 1,5 main.go"],["read","main.go"]],"stamp":"02f6351ba3a03a0bdfc20159b0b905086cce776bcf23f313131552a3f259896d"}
+{"line":"git blame -S /etc/passwd main.go","parsed":true,"calls":[["","git blame -S /etc/passwd main.go"],["","$(...) git blame -S /etc/passwd main.go"]]}
+{"line":"git blame -w -M main.go","parsed":true,"calls":[["","git blame -w -M main.go"],["read","main.go"]],"stamp":"56ba38e29cbab1ecbdeebabe080caceb5f7816ad6f5912f92df4b331093f58af"}
+{"line":"git blame ../x","parsed":true,"calls":[["","git blame ../x"],["","$(...) git blame ../x"]]}
+{"line":"git blame /etc/passwd","parsed":true,"calls":[["","git blame /etc/passwd"],["","$(...) git blame /etc/passwd"]]}
+{"line":"git blame main.go","parsed":true,"calls":[["","git blame main.go"],["read","main.go"]],"stamp":"a0e62d00bf9f8f340bdf189682e7c852fed06de53070e1451c45389b04e99fc9"}
+{"line":"git branch","parsed":true,"calls":[["","git branch"]],"stamp":"b09ca600e18bcba940e30b6fc665fa7e4e660c1608876fdd7032ec48924500b5"}
+{"line":"git branch && git status -sb","parsed":true,"calls":[["","git branch"],["","git status -sb"]],"stamp":"33c433e55e67fce2a3a36bb0746ad28ce7569b032d63b46bacd0bbab725419a7"}
+{"line":"git branch --contains HEAD","parsed":true,"calls":[["","git branch --contains HEAD"]],"stamp":"ed91028f4490ce817d2b92358e41bb710bc3103a8b776677bb660305e7159cb9"}
+{"line":"git branch --edit-description","parsed":true,"calls":[["","git branch --edit-description"],["","$(...) git branch --edit-description"]]}
+{"line":"git branch --list","parsed":true,"calls":[["","git branch --list"]],"stamp":"8ed9815ea7fda01a1aadefbb20a96b68b69e7e120cd85da5534070c2b959793b"}
+{"line":"git branch --list 'feat*'","parsed":true,"calls":[["","git branch --list feat*"]],"stamp":"58028c15078262398e185eeb12796dddbd1949030c1330e14433694706d4f607"}
+{"line":"git branch --list --delete x","parsed":true,"calls":[["","git branch --list --delete x"],["","$(...) git branch --list --delete x"]]}
+{"line":"git branch --merged main","parsed":true,"calls":[["","git branch --merged main"]],"stamp":"7eca52d43ee4e204809ca441fabf97322ce37ae7c2bd155873dc6eff2e161c89"}
+{"line":"git branch --set-upstream-to=x","parsed":true,"calls":[["","git branch --set-upstream-to=x"],["","$(...) git branch --set-upstream-to=x"]]}
+{"line":"git branch --show-current","parsed":true,"calls":[["","git branch --show-current"]],"stamp":"4a2e75f535d4e6ff758293cd4943e56cd8fc772d3d8d2d4a0b4b7aca39d674b1"}
+{"line":"git branch --unset-upstream","parsed":true,"calls":[["","git branch --unset-upstream"],["","$(...) git branch --unset-upstream"]]}
+{"line":"git branch -D x","parsed":true,"calls":[["","git branch -D x"],["","$(...) git branch -D x"]]}
+{"line":"git branch -a","parsed":true,"calls":[["","git branch -a"]],"stamp":"3e4fffcaaad2899c30871574b2efa6b1445a6e4a39ad14eea7a67df5ffc3a7d7"}
+{"line":"git branch -a foo","parsed":true,"calls":[["","git branch -a foo"],["","$(...) git branch -a foo"]]}
+{"line":"git branch -c a b","parsed":true,"calls":[["","git branch -c a b"],["","$(...) git branch -c a b"]]}
+{"line":"git branch -d x","parsed":true,"calls":[["","git branch -d x"],["","$(...) git branch -d x"]]}
+{"line":"git branch -f x","parsed":true,"calls":[["","git branch -f x"],["","$(...) git branch -f x"]]}
+{"line":"git branch -m a b","parsed":true,"calls":[["","git branch -m a b"],["","$(...) git branch -m a b"]]}
+{"line":"git branch -r","parsed":true,"calls":[["","git branch -r"]],"stamp":"0c9a0a5d4f7b9c676f82375428dcfebc7404155c359b7cdf57797d609b7610d9"}
+{"line":"git branch -u x","parsed":true,"calls":[["","git branch -u x"],["","$(...) git branch -u x"]]}
+{"line":"git branch -v foo","parsed":true,"calls":[["","git branch -v foo"],["","$(...) git branch -v foo"]]}
+{"line":"git branch -vv","parsed":true,"calls":[["","git branch -vv"]],"stamp":"5e0226584d252ad8409a2016cee77cb682ea4dc770cad0f99df90b804a92ffb0"}
+{"line":"git branch newbranch","parsed":true,"calls":[["","git branch newbranch"],["","$(...) git branch newbranch"]]}
+{"line":"git branch | wc -l","parsed":true,"calls":[["","git branch"],["","wc -l"]],"stamp":"adc634284fa8017af15304882f93c9fb8aa9f01f6ba81b3ffba29375c019ed3d"}
+{"line":"git commit -m x","parsed":true,"calls":[["","git commit -m x"]]}
+{"line":"git commit -q -F - <<'EOF'","calls":[["","git commit -q -F - <<'EOF'"],["","$(...) git commit -q -F - <<'EOF'"]]}
+{"line":"git commit -q -F - <<'EOF'\nFix the user's bug\n\nIt's \"quoted\n'EOF\nEOF","calls":[["","git commit -q -F - <<'EOF'"],["","Fix the user's bug"],["","It's \"quoted"],["","'EOF"],["","$(...) git commit -q -F - <<'EOF'\nFix the user's bug\n\nIt's \"quoted\n'EOF\nEOF"]]}
+{"line":"git commit = %v (%s), want Defer","calls":[["","git commit = %v (%s), want Defer"],["","$(...) git commit = %v (%s), want Defer"]]}
+{"line":"git config","parsed":true,"calls":[["","git config"],["","$(...) git config"]]}
+{"line":"git config --add a.b c","parsed":true,"calls":[["","git config --add a.b c"],["","$(...) git config --add a.b c"]]}
+{"line":"git config --blob HEAD:x --list","parsed":true,"calls":[["","git config --blob HEAD:x --list"],["","$(...) git config --blob HEAD:x --list"]]}
+{"line":"git config --edit","parsed":true,"calls":[["","git config --edit"],["","$(...) git config --edit"]]}
+{"line":"git config --file /etc/x --list","parsed":true,"calls":[["","git config --file /etc/x --list"],["","$(...) git config --file /etc/x --list"]]}
+{"line":"git config --get","parsed":true,"calls":[["","git config --get"],["","$(...) git config --get"]]}
+{"line":"git config --get --list","parsed":true,"calls":[["","git config --get --list"],["","$(...) git config --get --list"]]}
+{"line":"git config --get a.b c d","parsed":true,"calls":[["","git config --get a.b c d"],["","$(...) git config --get a.b c d"]]}
+{"line":"git config --get a.b=c","parsed":true,"calls":[["","git config --get a.b=c"],["","$(...) git config --get a.b=c"]]}
+{"line":"git config --get branch.feature.x.merge","parsed":true,"calls":[["","git config --get branch.feature.x.merge"]],"stamp":"112203c12dadb4142767725b682b88a083054c51e2cd9eb05ad647e3aa442669"}
+{"line":"git config --get branch.main.remote","parsed":true,"calls":[["","git config --get branch.main.remote"]],"stamp":"8931272d7e896a8efe5271f9f4dc1cf48b99af3479f93a7fd7311d406362768b"}
+{"line":"git config --get core.askPass","parsed":true,"calls":[["","git config --get core.askPass"],["","$(...) git config --get core.askPass"]]}
+{"line":"git config --get core.autocrlf","parsed":true,"calls":[["","git config --get core.autocrlf"]],"stamp":"713abe586a6dfe5a2c42676b58a6b740d74a66f5227c360055d5aee9e1744552"}
+{"line":"git config --get core.sshCommand","parsed":true,"calls":[["","git config --get core.sshCommand"],["","$(...) git config --get core.sshCommand"]]}
+{"line":"git config --get core.sshCommand=x","parsed":true,"calls":[["","git config --get core.sshCommand=x"],["","$(...) git config --get core.sshCommand=x"]]}
+{"line":"git config --get core.x:y","parsed":true,"calls":[["","git config --get core.x:y"],["","$(...) git config --get core.x:y"]]}
+{"line":"git config --get credential.helper","parsed":true,"calls":[["","git config --get credential.helper"],["","$(...) git config --get credential.helper"]]}
+{"line":"git config --get credential.https://x.helper","parsed":true,"calls":[["","git config --get credential.https://x.helper"],["","$(...) git config --get credential.https://x.helper"]]}
+{"line":"git config --get http.extraheader","parsed":true,"calls":[["","git config --get http.extraheader"],["","$(...) git config --get http.extraheader"]]}
+{"line":"git config --get http.https://github.com/.extraheader","parsed":true,"calls":[["","git config --get http.https://github.com/.extraheader"],["","$(...) git config --get http.https://github.com/.extraheader"]]}
+{"line":"git config --get init.defaultBranch","parsed":true,"calls":[["","git config --get init.defaultBranch"]],"stamp":"023dc2041d9d78d5926d9ba172151718bc275af71911f2343625e88f32a09685"}
+{"line":"git config --get pull.rebase","parsed":true,"calls":[["","git config --get pull.rebase"]],"stamp":"fdeefa83130a61ec2df0c497513cb37dd5b5305740bc42cb3d80502e757c1b68"}
+{"line":"git config --get remote.o.k.url","parsed":true,"calls":[["","git config --get remote.o.k.url"]],"stamp":"ce3091b688757139d4b704a8dd612b79bd84275ab9ab57178e06703fe9e5dc22"}
+{"line":"git config --get remote.origin.proxy","parsed":true,"calls":[["","git config --get remote.origin.proxy"],["","$(...) git config --get remote.origin.proxy"]]}
+{"line":"git config --get remote.origin.url","parsed":true,"calls":[["","git config --get remote.origin.url"]],"stamp":"c8cd2954fe74bb7f0c9e292de581799c04d12cc4b41ba077c9f908aee52e968c"}
+{"line":"git config --get remote.origin.url extra","parsed":true,"calls":[["","git config --get remote.origin.url extra"],["","$(...) git config --get remote.origin.url extra"]]}
+{"line":"git config --get remote.tok.url","parsed":true,"calls":[["","git config --get remote.tok.url"]],"stamp":"adac7a57b26a637a4d8a9b4a9e2a7644ea96e762e64d644c4a474204f8878550"}
+{"line":"git config --get url.x.insteadOf","parsed":true,"calls":[["","git config --get url.x.insteadOf"],["","$(...) git config --get url.x.insteadOf"]]}
+{"line":"git config --get user.email","parsed":true,"calls":[["","git config --get user.email"]],"stamp":"d64b04438c5c7784680c1af4167489ccc4e3bad191701616ab12662b19453790"}
+{"line":"git config --get user.name","parsed":true,"calls":[["","git config --get user.name"]],"stamp":"fa071b2730f8be8c27f29c4267e370dfafcf1a3ecd14946df499169dd6d0e2a4"}
+{"line":"git config --get user.signingkey","parsed":true,"calls":[["","git config --get user.signingkey"],["","$(...) git config --get user.signingkey"]]}
+{"line":"git config --get-all credential.helper","parsed":true,"calls":[["","git config --get-all credential.helper"],["","$(...) git config --get-all credential.helper"]]}
+{"line":"git config --get-all http.extraheader","parsed":true,"calls":[["","git config --get-all http.extraheader"],["","$(...) git config --get-all http.extraheader"]]}
+{"line":"git config --get-all remote.origin.fetch","parsed":true,"calls":[["","git config --get-all remote.origin.fetch"]],"stamp":"f2cfa6e8735da3d04405a7da96c803f29f332f536df942b19e1fae96fccbaaff"}
+{"line":"git config --get-regexp .","parsed":true,"calls":[["","git config --get-regexp ."],["","$(...) git config --get-regexp ."]]}
+{"line":"git config --get-regexp http","parsed":true,"calls":[["","git config --get-regexp http"],["","$(...) git config --get-regexp http"]]}
+{"line":"git config --get-urlmatch http https://x","parsed":true,"calls":[["","git config --get-urlmatch http https://x"],["","$(...) git config --get-urlmatch http https://x"]]}
+{"line":"git config --global --get user.name","parsed":true,"calls":[["","git config --global --get user.name"],["","$(...) git config --global --get user.name"]]}
+{"line":"git config --global --list","parsed":true,"calls":[["","git config --global --list"],["","$(...) git config --global --list"]]}
+{"line":"git config --global user.name x","parsed":true,"calls":[["","git config --global user.name x"],["","$(...) git config --global user.name x"]]}
+{"line":"git config --list","parsed":true,"calls":[["","git config --list"],["","$(...) git config --list"]]}
+{"line":"git config --list --show-origin","parsed":true,"calls":[["","git config --list --show-origin"],["","$(...) git config --list --show-origin"]]}
+{"line":"git config --list a.b","parsed":true,"calls":[["","git config --list a.b"],["","$(...) git config --list a.b"]]}
+{"line":"git config --local --get core.bare","parsed":true,"calls":[["","git config --local --get core.bare"]],"stamp":"0be21dc847df2d105397c81ea84bbece511ebdb2ea80d5dd26b701f4026e2979"}
+{"line":"git config --name-only --list","parsed":true,"calls":[["","git config --name-only --list"],["","$(...) git config --name-only --list"]]}
+{"line":"git config --remove-section a","parsed":true,"calls":[["","git config --remove-section a"],["","$(...) git config --remove-section a"]]}
+{"line":"git config --rename-section a b","parsed":true,"calls":[["","git config --rename-section a b"],["","$(...) git config --rename-section a b"]]}
+{"line":"git config --replace-all a.b c","parsed":true,"calls":[["","git config --replace-all a.b c"],["","$(...) git config --replace-all a.b c"]]}
+{"line":"git config --show-origin --get user.email","parsed":true,"calls":[["","git config --show-origin --get user.email"]],"stamp":"b5bf0884ef171d4e0e213343df7ea1362e5d968be14cab7c7a4b02d7d22a15da"}
+{"line":"git config --system --get user.name","parsed":true,"calls":[["","git config --system --get user.name"],["","$(...) git config --system --get user.name"]]}
+{"line":"git config --system --list","parsed":true,"calls":[["","git config --system --list"],["","$(...) git config --system --list"]]}
+{"line":"git config --unset a.b","parsed":true,"calls":[["","git config --unset a.b"],["","$(...) git config --unset a.b"]]}
+{"line":"git config -e","parsed":true,"calls":[["","git config -e"],["","$(...) git config -e"]]}
+{"line":"git config -f x --get a.b","parsed":true,"calls":[["","git config -f x --get a.b"],["","$(...) git config -f x --get a.b"]]}
+{"line":"git config -l","parsed":true,"calls":[["","git config -l"],["","$(...) git config -l"]]}
+{"line":"git config user.name","parsed":true,"calls":[["","git config user.name"],["","$(...) git config user.name"]]}
+{"line":"git config user.name x","parsed":true,"calls":[["","git config user.name x"],["","$(...) git config user.name x"]]}
+{"line":"git describe","parsed":true,"calls":[["","git describe"]],"stamp":"2db961263a2f472bf95bf46c6ba3cf005073d277534c4c01f5728677beb092e3"}
+{"line":"git describe --dirty x:y","parsed":true,"calls":[["","git describe --dirty x:y"],["","$(...) git describe --dirty x:y"]]}
+{"line":"git describe --tags --always","parsed":true,"calls":[["","git describe --tags --always"]],"stamp":"fd9e90dc1361930a0f13262981e4c09eab20bf5a4cb0281aaa786afe597a13ac"}
+{"line":"git describe HEAD:x","parsed":true,"calls":[["","git describe HEAD:x"],["","$(...) git describe HEAD:x"]]}
+{"line":"git diff","parsed":true,"calls":[["","git diff"]],"stamp":"9373fe544e8f98ed5377ecafe239cb95f2c86d88f7008d10e5c02e5738c0809d"}
+{"line":"git diff ","parsed":true,"calls":[["","git diff"]],"stamp":"9373fe544e8f98ed5377ecafe239cb95f2c86d88f7008d10e5c02e5738c0809d"}
+{"line":"git diff *.go","parsed":true,"calls":[["","git diff *.go"],["","$(...) git diff *.go"]]}
+{"line":"git diff -- ../x","parsed":true,"calls":[["","git diff -- ../x"],["","$(...) git diff -- ../x"]]}
+{"line":"git diff -- :(glob)**/*.go","calls":[["","git diff -- :(glob)**/*.go"],["","$(...) git diff -- :(glob)**/*.go"]]}
+{"line":"git diff -- :^sub","parsed":true,"calls":[["","git diff -- :^sub"],["","$(...) git diff -- :^sub"]]}
+{"line":"git diff -- link/..","parsed":true,"calls":[["","git diff -- link/.."],["","$(...) git diff -- link/.."]]}
+{"line":"git diff -- sub/../x","parsed":true,"calls":[["","git diff -- sub/../x"],["","$(...) git diff -- sub/../x"]]}
+{"line":"git diff --cached --stat","parsed":true,"calls":[["","git diff --cached --stat"]],"stamp":"07b624d51ec3b33c4bab55d7bb59926b047a24e7ac09003d614c0a7fb4d0ad7a"}
+{"line":"git diff --color-moved","parsed":true,"calls":[["","git diff --color-moved"]],"stamp":"85ec937e7e57d99c1dc41aba5a312fd1910c46f209533c1e0c5cc7ee03a18000"}
+{"line":"git diff --color-moved --textconv","parsed":true,"calls":[["","git diff --color-moved --textconv"],["","$(...) git diff --color-moved --textconv"]]}
+{"line":"git diff --color-moved=zebra","parsed":true,"calls":[["","git diff --color-moved=zebra"]],"stamp":"daa05584f297ee46145cc8c00bc844bfcf4b9b4ef5b1cb566db33dccc10ec26d"}
+{"line":"git diff --ext-diff","parsed":true,"calls":[["","git diff --ext-diff"],["","$(...) git diff --ext-diff"]]}
+{"line":"git diff --no-ext-diff --name-only","parsed":true,"calls":[["","git diff --no-ext-diff --name-only"]],"stamp":"4e41b7321bab90ec2ad6530aded5bf6b5597dfd9f3f73e5960389df8e1a028c6"}
+{"line":"git diff --no-index /dev/null /etc/passwd","parsed":true,"calls":[["","git diff --no-index /dev/null /etc/passwd"],["","$(...) git diff --no-index /dev/null /etc/passwd"]]}
+{"line":"git diff --no-index /dev/null /home/u/.ssh/id_rsa","parsed":true,"calls":[["","git diff --no-index /dev/null /home/u/.ssh/id_rsa"],["","$(...) git diff --no-index /dev/null /home/u/.ssh/id_rsa"]]}
+{"line":"git diff --no-index a b","parsed":true,"calls":[["","git diff --no-index a b"],["","$(...) git diff --no-index a b"]]}
+{"line":"git diff --output /x","parsed":true,"calls":[["","git diff --output /x"],["","$(...) git diff --output /x"]]}
+{"line":"git diff --output=/home/u/.bashrc","parsed":true,"calls":[["","git diff --output=/home/u/.bashrc"],["","$(...) git diff --output=/home/u/.bashrc"]]}
+{"line":"git diff --output=/x","parsed":true,"calls":[["","git diff --output=/x"],["","$(...) git diff --output=/x"]]}
+{"line":"git diff --stat","parsed":true,"calls":[["","git diff --stat"]],"stamp":"0a56af8ef95c65959670cd886f653aa97c426c50fd2341348dfe522c4998441c"}
+{"line":"git diff --stat -M","parsed":true,"calls":[["","git diff --stat -M"]],"stamp":"b1c066860aff9a451cb78aee8e8f100c061483e3054e34bd5d4c16a09038d6f4"}
+{"line":"git diff --stat HEAD~1","parsed":true,"calls":[["","git diff --stat HEAD~1"],["read","HEAD~1"]],"stamp":"be7ba7b294847605db90ff138db0422c2f945dccff9ec61e5104b30b9df46282"}
+{"line":"git diff --stat=80,40 a..b c...d","parsed":true,"calls":[["","git diff --stat=80,40 a..b c...d"],["read","a..b"],["read","c...d"]],"stamp":"b77a75732407fe52947128f1008476ec4571906f04f8cb90f87588d4181025d9"}
+{"line":"git diff --textconv","parsed":true,"calls":[["","git diff --textconv"],["","$(...) git diff --textconv"]]}
+{"line":"git diff -C","parsed":true,"calls":[["","git diff -C"],["","$(...) git diff -C"]]}
+{"line":"git diff -U 5","parsed":true,"calls":[["","git diff -U 5"]],"stamp":"327be792521d7cf7d0b039af6bb48db0bbdb4e4c7ca0a37ecae2dac1f2fc386b"}
+{"line":"git diff -o x","parsed":true,"calls":[["","git diff -o x"],["","$(...) git diff -o x"]]}
+{"line":"git diff -pw","parsed":true,"calls":[["","git diff -pw"]],"stamp":"d23118f33f4d5b1f8132f66fd5d77df05662f34f5a1aeee677b89d7e64981105"}
+{"line":"git diff -sbX","parsed":true,"calls":[["","git diff -sbX"],["","$(...) git diff -sbX"]]}
+{"line":"git diff .env","parsed":true,"calls":[["","git diff .env"],["read",".env"]],"stamp":"dff385135dfd7a15abde437862f9e3866c69faddd3034f75e131b6e73bd0db9e"}
+{"line":"git diff /etc/passwd","parsed":true,"calls":[["","git diff /etc/passwd"],["","$(...) git diff /etc/passwd"]]}
+{"line":"git diff 2>/dev/null","parsed":true,"calls":[["","git diff"]],"stamp":"e45462f74e9b4d090353aed7db60607dd951cefdb51a16980969242166d74609"}
+{"line":"git diff HEAD -- ","parsed":true,"calls":[["","git diff HEAD --"],["read","HEAD"]],"stamp":"d80fc522971f0731121a6bc7df7f664594b226b6fe3b21a837a10d67eae10eea"}
+{"line":"git diff HEAD -- :/secret.txt","parsed":true,"calls":[["","git diff HEAD -- :/secret.txt"],["","$(...) git diff HEAD -- :/secret.txt"]]}
+{"line":"git diff HEAD -- sub/x","parsed":true,"calls":[["","git diff HEAD -- sub/x"],["read","HEAD"],["read","sub/x"]],"stamp":"d523e58f7e58924156657e78a03099a96f25df9eff1dc28b2e8a8cdcd316db3f"}
+{"line":"git diff HEAD:../../x ../..","parsed":true,"calls":[["","git diff HEAD:../../x ../.."],["","$(...) git diff HEAD:../../x ../.."]]}
+{"line":"git diff HEAD~1 -- internal/tool","parsed":true,"calls":[["","git diff HEAD~1 -- internal/tool"],["read","HEAD~1"],["read","internal/tool"]],"stamp":"273be1c7e5cf407c1eaa19e654ecefb88aff23d049fa587460c211f8216f9c76"}
+{"line":"git diff HEAD~1 --stat | tail -n 1","parsed":true,"calls":[["","git diff HEAD~1 --stat"],["read","HEAD~1"],["","tail -n 1"]],"stamp":"22dfdd41a0ac22976d66adc4648005d8b64bc64b3d5d0e8005f189a1316d94ba"}
+{"line":"git diff HEAD~1 HEAD^","parsed":true,"calls":[["","git diff HEAD~1 HEAD^"],["read","HEAD~1"],["read","HEAD^"]],"stamp":"3667374091c5c4dc04e56d7ff64fca4e405adb94333c309aca42d79205a6414d"}
+{"line":"git diff main..HEAD","parsed":true,"calls":[["","git diff main..HEAD"],["read","main..HEAD"]],"stamp":"d950538698e0bd2a1ee58a2766f6cbb8259881ae8bf4ddabe6258b0d12c063ee"}
+{"line":"git diff main.go","parsed":true,"calls":[["","git diff main.go"],["read","main.go"]],"stamp":"1d345f994c566fef16f7c52034649251361cbae30ce2ae606761f2d1ee62e0ad"}
+{"line":"git diff notes.txt","parsed":true,"calls":[["","git diff notes.txt"],["read","notes.txt"]],"stamp":"b11248dd75012fe88da7becc92c8bd2333bf97b9ece94ecaecc753676c75cea6"}
+{"line":"git diff | tail -n 20","parsed":true,"calls":[["","git diff"],["","tail -n 20"]],"stamp":"97155e88713dcd752afbfbf20c9571c3619509cf8ebda886a5792191c97ad4e0"}
+{"line":"git log","parsed":true,"calls":[["","git log"]],"stamp":"5263705cd305bb965b62ad040d1b1ec6295b62171bad506f625ed00e13c2acdd"}
+{"line":"git log #'\n touch /x\n#'","calls":[["","git log"],["","touch /x"],["","$(...) git log #'\n touch /x\n#'"]]}
+{"line":"git log *","parsed":true,"calls":[["","git log *"],["","$(...) git log *"]]}
+{"line":"git log -- ':(top)secret.txt'","parsed":true,"calls":[["","git log -- :(top)secret.txt"],["","$(...) git log -- :(top)secret.txt"]]}
+{"line":"git log -- '~/x'","parsed":true,"calls":[["","git log -- ~/x"],["","$(...) git log -- ~/x"]]}
+{"line":"git log -- *.go","parsed":true,"calls":[["","git log -- *.go"],["","$(...) git log -- *.go"]]}
+{"line":"git log -- /etc","parsed":true,"calls":[["","git log -- /etc"],["","$(...) git log -- /etc"]]}
+{"line":"git log -- link/..","parsed":true,"calls":[["","git log -- link/.."],["","$(...) git log -- link/.."]]}
+{"line":"git log -- sub","parsed":true,"calls":[["","git log -- sub"],["read","sub"]],"stamp":"d872f8373dca7a06cc63a7b4be8ece374e70cbf1d53f69295b375487d22a29fc"}
+{"line":"git log -- sub/..","parsed":true,"calls":[["","git log -- sub/.."],["","$(...) git log -- sub/.."]]}
+{"line":"git log --author","parsed":true,"calls":[["","git log --author"],["","$(...) git log --author"]]}
+{"line":"git log --author chris","parsed":true,"calls":[["","git log --author chris"]],"stamp":"40da145f32dd07ed2da903d26c8b6d100fbe4cc2ec26938453847c3d74dd931a"}
+{"line":"git log --author n -n 1 --oneline","parsed":true,"calls":[["","git log --author n -n 1 --oneline"]],"stamp":"114389406b9ff17ecf74f32a5062b532f8271d15e3eb9f4f677c1f5a26622831"}
+{"line":"git log --author x --output=/x","parsed":true,"calls":[["","git log --author x --output=/x"],["","$(...) git log --author x --output=/x"]]}
+{"line":"git log --author=a:b","parsed":true,"calls":[["","git log --author=a:b"]],"stamp":"607e9c6d94acefb5297cedf93e1c650c5940294e197bdd5f25bec53957b15e17"}
+{"line":"git log --author=chris","parsed":true,"calls":[["","git log --author=chris"]],"stamp":"8f8dbc72f150dc68c45e100e744a630b9d61e0dcb382cef7f40da0859013fc41"}
+{"line":"git log --exec-path","parsed":true,"calls":[["","git log --exec-path"],["","$(...) git log --exec-path"]]}
+{"line":"git log --ext-diff","parsed":true,"calls":[["","git log --ext-diff"],["","$(...) git log --ext-diff"]]}
+{"line":"git log --ext-diff -p","parsed":true,"calls":[["","git log --ext-diff -p"],["","$(...) git log --ext-diff -p"]]}
+{"line":"git log --format %GS","parsed":true,"calls":[["","git log --format %GS"],["","$(...) git log --format %GS"]]}
+{"line":"git log --format=\"%h %s\"","parsed":true,"calls":[["","git log --format=%h %s"]],"stamp":"4ccd0115416e3ae10f945acbd4d17c09af5b08424ca7c28ab377139a895aa4e0"}
+{"line":"git log --format=%an | sort | uniq -c | sort -rn | head -n 5","parsed":true,"calls":[["","git log --format=%an"],["","sort"],["","uniq -c"],["","sort -rn"],["","head -n 5"]],"stamp":"cc1673fd9cffb8bfdf430fb90907849cc7ba036b11c083aefd07aeb6bee5ad6d"}
+{"line":"git log --format=%h -- cmd","parsed":true,"calls":[["","git log --format=%h -- cmd"],["read","cmd"]],"stamp":"0db34d15d7fe2d11a3e85051a6874304422e882923a00e9633f1bd49dc002214"}
+{"line":"git log --format=%h:%s -n3","parsed":true,"calls":[["","git log --format=%h:%s -n3"]],"stamp":"96c2a02a4190b05b604093b7a9565bd8ba533b122c688e69b3b1c772e24fe365"}
+{"line":"git log --format='%h %s' -n 1","parsed":true,"calls":[["","git log --format=%h %s -n 1"]],"stamp":"5dd67c9dbf78b229a427cd27ffac105fe6d5e5e80508f8188e61c92752b87efd"}
+{"line":"git log --grep fix -i","parsed":true,"calls":[["","git log --grep fix -i"]],"stamp":"9e8ef23b2d806f95c7cc0655cf5ba37668ef7e6ef70317c6c02598d9e7d41c68"}
+{"line":"git log --grep=\"it's\" -n 1","parsed":true,"calls":[["","git log --grep=it's -n 1"]],"stamp":"86df986345f8979b7d101f0efa44c51ba2fde091031ae22e84bfe30318b4ad46"}
+{"line":"git log --grep='a #1 b'","parsed":true,"calls":[["","git log --grep=a #1 b"]],"stamp":"2c689fc2a604aa5eccde694e0ec6d0f80c5464958f971a89602b17fb6376765d"}
+{"line":"git log --max-count 3","parsed":true,"calls":[["","git log --max-count 3"]],"stamp":"eda8c64a9cb2f2c997d335f14d82b912032b3e40f1b7f09a282296565d45d3a5"}
+{"line":"git log --oneline -n 1","parsed":true,"calls":[["","git log --oneline -n 1"]],"stamp":"0fcbb3bcccfcd3d819f9ce3ca0988fa1a221aae6a2386fb042cdd2317cf00512"}
+{"line":"git log --oneline -n5","parsed":true,"calls":[["","git log --oneline -n5"]],"stamp":"1bfb777bafd35af0aaa4e061927030278949f4de2ab98f54b580414110ede250"}
+{"line":"git log --oneline -n5 -5","parsed":true,"calls":[["","git log --oneline -n5 -5"]],"stamp":"d5ac07dfb898e6a2770cb1044cba5c3e4f24463f75b9f4cf0254daa5a65f54a9"}
+{"line":"git log --oneline 2>&1 | grep first","parsed":true,"calls":[["","git log --oneline"],["","grep first"]],"stamp":"c55b0764ee5158031940e6e046c4549e7ec2cd7bb2a73936351e5ca08b3780ad"}
+{"line":"git log --oneline 2>&1 | head","parsed":true,"calls":[["","git log --oneline"],["","head"]],"stamp":"0e0029c8fcc92afafe44ed0b2f0312e066d7fe417a14f19a6ba79243665159c7"}
+{"line":"git log --oneline | grep -i fix | head -n 3","parsed":true,"calls":[["","git log --oneline"],["","grep -i fix"],["","head -n 3"]],"stamp":"987553005fc8c61c439b9dad1a43fc2a8ebe44f1e52d170db66f3bc10f1e6255"}
+{"line":"git log --oneline | grep fix","parsed":true,"calls":[["","git log --oneline"],["","grep fix"]],"stamp":"7f46684a885dbb0ec7c02f0242c898edea55f8da3f3366e02d2134113cd2aca2"}
+{"line":"git log --oneline | head","parsed":true,"calls":[["","git log --oneline"],["","head"]],"stamp":"a900f130e4ea8ac2a08dd8afbc6aa454cfc5fec360b94730d7a5b002179dc946"}
+{"line":"git log --oneline | head -n 1","parsed":true,"calls":[["","git log --oneline"],["","head -n 1"]],"stamp":"ff3b7039b02f4fdcd0d04d1150fd25c9c07f585fd326231d9bdb23b1fc3be7da"}
+{"line":"git log --oneline | head -n 5","parsed":true,"calls":[["","git log --oneline"],["","head -n 5"]],"stamp":"94a87a7f2e82e7dbd9523f9d3393272a25a0a7e69fa823aa8e2306859183706d"}
+{"line":"git log --oneline | wc -l","parsed":true,"calls":[["","git log --oneline"],["","wc -l"]],"stamp":"74f6d8da2dac3e8bd7b135eb14167d8bdbee12bbd0920724b3b86fad792ac89a"}
+{"line":"git log --output x","parsed":true,"calls":[["","git log --output x"],["","$(...) git log --output x"]]}
+{"line":"git log --output=/home/u/.bashrc","parsed":true,"calls":[["","git log --output=/home/u/.bashrc"],["","$(...) git log --output=/home/u/.bashrc"]]}
+{"line":"git log --output=/x","parsed":true,"calls":[["","git log --output=/x"],["","$(...) git log --output=/x"]]}
+{"line":"git log --output=/x  [the flag --output=/x is not known to be read-only]","calls":[["","git log --output=/x  [the flag --output=/x is not known to be read-only]"],["","$(...) git log --output=/x  [the flag --output=/x is not known to be read-only]"]]}
+{"line":"git log --output=/x | head","parsed":true,"calls":[["","git log --output=/x"],["","$(...) git log --output=/x"],["","head"]]}
+{"line":"git log --pretty %GG","parsed":true,"calls":[["","git log --pretty %GG"],["","$(...) git log --pretty %GG"]]}
+{"line":"git log --since 2.weeks","parsed":true,"calls":[["","git log --since 2.weeks"]],"stamp":"b88e15f63e6ff4c123bada31b24ee472eb3c061242389de19468709b782768cf"}
+{"line":"git log --since=2.days --author=me --grep=fix","parsed":true,"calls":[["","git log --since=2.days --author=me --grep=fix"]],"stamp":"989fff1d7f1a3062def1f5ef1635e696c8c300fd3f373956eb9e9876a90a47f1"}
+{"line":"git log --since=2024-01-01T10:00:00 --oneline","parsed":true,"calls":[["","git log --since=2024-01-01T10:00:00 --oneline"]],"stamp":"24360c4eabc04eae7732fc8f5ab3506afb1049268fd74226deafcfb28ec44eb1"}
+{"line":"git log --unknown","parsed":true,"calls":[["","git log --unknown"],["","$(...) git log --unknown"]]}
+{"line":"git log -C","parsed":true,"calls":[["","git log -C"],["","$(...) git log -C"]]}
+{"line":"git log -G foo","parsed":true,"calls":[["","git log -G foo"]],"stamp":"4375ba158271c39d4af78db0943552f12524d8ae14d7d967d586b63c3970ce8f"}
+{"line":"git log -Ox","parsed":true,"calls":[["","git log -Ox"],["","$(...) git log -Ox"]]}
+{"line":"git log -S","parsed":true,"calls":[["","git log -S"],["","$(...) git log -S"]]}
+{"line":"git log -S foo","parsed":true,"calls":[["","git log -S foo"]],"stamp":"9c21272efc23eaf15dfc4e5d614ca3eafa3c5a677b2d196168706773ed81a386"}
+{"line":"git log -S hello --oneline","parsed":true,"calls":[["","git log -S hello --oneline"]],"stamp":"c7aaf66de53023f5d166e43420e5b842cad14b81fd62ebc81c96b1eceef2c454"}
+{"line":"git log -Sfoo","parsed":true,"calls":[["","git log -Sfoo"]],"stamp":"0d752fa7a495827848711ee9ee85c446bdfc2ffe57fa28be88f74efd8bce5a13"}
+{"line":"git log -U3 -p","parsed":true,"calls":[["","git log -U3 -p"]],"stamp":"3f9f13e160b5bf98550ecf3221f17d992fe563294fb0ef418feca7012b73a171"}
+{"line":"git log -c","parsed":true,"calls":[["","git log -c"],["","$(...) git log -c"]]}
+{"line":"git log -m -p -n 1","parsed":true,"calls":[["","git log -m -p -n 1"]],"stamp":"237ffddcb77b65da2dc4355b19d7f91e26fbce413f9abdc4768516c8119bdec8"}
+{"line":"git log -n","parsed":true,"calls":[["","git log -n"],["","$(...) git log -n"]]}
+{"line":"git log -n 1 --format=%s","parsed":true,"calls":[["","git log -n 1 --format=%s"]],"stamp":"47a8e06bdbaa0c4f6d58c76fe21f52c483e4704e41debe30fb692a2c7efd01ab"}
+{"line":"git log -n 1 --format='%h %s'","parsed":true,"calls":[["","git log -n 1 --format=%h %s"]],"stamp":"cdbe76ea0aefa0f0b32e97731e75ace6c7b92f80187fd5da9f6dc3a494a125b4"}
+{"line":"git log -n 3 >/dev/null","parsed":true,"calls":[["","git log -n 3"]],"stamp":"47ba3893cc69d00a03fc72861e0d36e71eff66052359f9a7823da92218864617"}
+{"line":"git log -n 5","parsed":true,"calls":[["","git log -n 5"]],"stamp":"6e095a9a1365c403435dce6ebe25f43251c73411220348ba07f3ab6dc002841a"}
+{"line":"git log -n 5 -- /etc","parsed":true,"calls":[["","git log -n 5 -- /etc"],["","$(...) git log -n 5 -- /etc"]]}
+{"line":"git log -n 5 --ext-diff","parsed":true,"calls":[["","git log -n 5 --ext-diff"],["","$(...) git log -n 5 --ext-diff"]]}
+{"line":"git log -n 5 --oneline","parsed":true,"calls":[["","git log -n 5 --oneline"]],"stamp":"4c3a62a5603fa1583b007adde17af977b8ab8d25bebbe9386fbe128ee3bec752"}
+{"line":"git log -n5","parsed":true,"calls":[["","git log -n5"]],"stamp":"eaa8b90e01b91a3df01e501652515ef07717eca8fcf3d1ff9c589514559cccee"}
+{"line":"git log -o x","parsed":true,"calls":[["","git log -o x"],["","$(...) git log -o x"]]}
+{"line":"git log -p -- ","parsed":true,"calls":[["","git log -p --"]],"stamp":"5b688e9c21fccb522dbfd4ed1d61bd301e673f3a693457d922a9fbd959c07812"}
+{"line":"git log -p -- :/secret.txt","parsed":true,"calls":[["","git log -p -- :/secret.txt"],["","$(...) git log -p -- :/secret.txt"]]}
+{"line":"git log -p -- chain1.txt","parsed":true,"calls":[["","git log -p -- chain1.txt"],["read","chain1.txt"]],"stamp":"6ca3fddd1ec4d12fa302765e9af9c56086e9b0dcd6e45c4f52df1d7ecf32f98a"}
+{"line":"git log -p -- main.go","parsed":true,"calls":[["","git log -p -- main.go"],["read","main.go"]],"stamp":"d21378b04ff38e296fd32a41f67669615164b3dfb506e1557520b8a1159399d9"}
+{"line":"git log -p --stat -- id_rsa","parsed":true,"calls":[["","git log -p --stat -- id_rsa"],["read","id_rsa"]],"stamp":"6aedd1adcd5ad07f1dead5fbbb4c945765b4899f341d0e745fb8e5c2f3905e29"}
+{"line":"git log -ps","parsed":true,"calls":[["","git log -ps"]],"stamp":"d8e714dad4d1029ac67ea13779f3b1c0778bccab66f009582e1842e4e0d9e841"}
+{"line":"git log -sbc","parsed":true,"calls":[["","git log -sbc"],["","$(...) git log -sbc"]]}
+{"line":"git log 2>&1 >/dev/null","parsed":true,"calls":[["","git log"]],"stamp":"681d89a0d7323cedbb6389aa200246030a581b0a799a8a4f3fd7a8fe5df8ff33"}
+{"line":"git log 2>/dev/null | head -n 2","parsed":true,"calls":[["","git log"],["","head -n 2"]],"stamp":"53caaf7eb32f90086726c14d3c0b91a004957a61fb4a38a5e7b2b6acf991206e"}
+{"line":"git log = %v, want Defer","parsed":true,"calls":[["","git log = %v, want Defer"],["read","="],["read","%v,"],["read","want"],["read","Defer"]],"stamp":"62a5ee208b66db6261958a3f66a9a4edbfca466e0c5311039813d5e4ea243522"}
+{"line":"git log > out.txt","calls":[["","git log"],["write","out.txt"],["","$(...) git log > out.txt"]]}
+{"line":"git log HEAD:x","parsed":true,"calls":[["","git log HEAD:x"],["","$(...) git log HEAD:x"]]}
+{"line":"git log a#b","calls":[["","git log a#b"],["","$(...) git log a#b"]]}
+{"line":"git log |","calls":[["","git log"],["","$(...) git log |"]]}
+{"line":"git log | awk 1","parsed":true,"calls":[["","git log"],["","awk 1"]]}
+{"line":"git log | bash","parsed":true,"calls":[["","git log"],["","bash"]]}
+{"line":"git log | cat","parsed":true,"calls":[["","git log"],["","cat"],["","$(...) cat"]]}
+{"line":"git log | cut -f1 main.go","parsed":true,"calls":[["","git log"],["","cut -f1 main.go"],["","$(...) cut -f1 main.go"]]}
+{"line":"git log | dd of=x","parsed":true,"calls":[["","git log"],["","dd of=x"]]}
+{"line":"git log | grep","parsed":true,"calls":[["","git log"],["","grep"],["","$(...) grep"]]}
+{"line":"git log | grep -f x","parsed":true,"calls":[["","git log"],["","grep -f x"],["","$(...) grep -f x"]]}
+{"line":"git log | grep -r fix","parsed":true,"calls":[["","git log"],["","grep -r fix"],["","$(...) grep -r fix"]]}
+{"line":"git log | grep fix main.go","parsed":true,"calls":[["","git log"],["","grep fix main.go"],["","$(...) grep fix main.go"]]}
+{"line":"git log | head -5","parsed":true,"calls":[["","git log"],["","head -5"]],"stamp":"4ab67eca69863d5a2d480b7790188be2a39f0f10b579c7e6a7ecd4e7d90ea0dd"}
+{"line":"git log | head -c 99999999999999999999x","parsed":true,"calls":[["","git log"],["","head -c 99999999999999999999x"],["","$(...) head -c 99999999999999999999x"]]}
+{"line":"git log | head -n 5 2>&1","parsed":true,"calls":[["","git log"],["","head -n 5"]],"stamp":"f42604d3648df2113039cd81e66c23f67fd8e3cf41d403ff1935df3b1b66bccf"}
+{"line":"git log | head -n x","parsed":true,"calls":[["","git log"],["","head -n x"],["","$(...) head -n x"]]}
+{"line":"git log | head `x`","calls":[["","git log"],["","head `x`"],["","$(...) git log | head `x`"]]}
+{"line":"git log | head main.go","parsed":true,"calls":[["","git log"],["","head main.go"],["","$(...) head main.go"]]}
+{"line":"git log | head; rm x","calls":[["","git log"],["","head"],["","rm x"],["","$(...) git log | head; rm x"]]}
+{"line":"git log | less","parsed":true,"calls":[["","git log"],["","less"]]}
+{"line":"git log | python","parsed":true,"calls":[["","git log"],["","python"]]}
+{"line":"git log | sed s/a/b/","parsed":true,"calls":[["","git log"],["","sed s/a/b/"]]}
+{"line":"git log | sh","parsed":true,"calls":[["","git log"],["","sh"]]}
+{"line":"git log | sort --compress-program=sh","parsed":true,"calls":[["","git log"],["","sort --compress-program=sh"],["","$(...) sort --compress-program=sh"]]}
+{"line":"git log | sort -T /tmp","parsed":true,"calls":[["","git log"],["","sort -T /tmp"],["","$(...) sort -T /tmp"]]}
+{"line":"git log | sort -k 1;x","calls":[["","git log"],["","sort -k 1"],["","x"],["","$(...) git log | sort -k 1;x"]]}
+{"line":"git log | sort -o x","parsed":true,"calls":[["","git log"],["","sort -o x"],["","$(...) sort -o x"]]}
+{"line":"git log | tail -f","parsed":true,"calls":[["","git log"],["","tail -f"],["","$(...) tail -f"]]}
+{"line":"git log | tail -n $(x)","calls":[["","git log"],["","tail -n $(x)"],["","$(...) git log | tail -n $(x)"]]}
+{"line":"git log | tail -n +3","parsed":true,"calls":[["","git log"],["","tail -n +3"]],"stamp":"ab60d5c76b9a173f1183cc1fe3406037909be40826d7ec66cc24d4b3649782ee"}
+{"line":"git log | tee x","parsed":true,"calls":[["","git log"],["","tee x"]]}
+{"line":"git log | uniq x y","parsed":true,"calls":[["","git log"],["","uniq x y"],["","$(...) uniq x y"]]}
+{"line":"git log | wc -l","parsed":true,"calls":[["","git log"],["","wc -l"]],"stamp":"9a8c1334edc6ccf2d5a6136758e5262151155510adb0f21c84e806864425162a"}
+{"line":"git log | wc -l main.go","parsed":true,"calls":[["","git log"],["","wc -l main.go"],["","$(...) wc -l main.go"]]}
+{"line":"git log | xargs rm","parsed":true,"calls":[["","git log"],["","xargs rm"]]}
+{"line":"git log | | head","calls":[["","git log"],["","head"],["","$(...) git log | | head"]]}
+{"line":"git log || cat","calls":[["","git log"],["","cat"],["","$(...) git log || cat"]]}
+{"line":"git ls-files","parsed":true,"calls":[["","git ls-files"]],"stamp":"cd9896c3397a272de2e849901cb4b6c6cb1f34ec73597c8968ef19b65ddb0e4e"}
+{"line":"git ls-files --exclude-from=/etc/passwd","parsed":true,"calls":[["","git ls-files --exclude-from=/etc/passwd"],["","$(...) git ls-files --exclude-from=/etc/passwd"]]}
+{"line":"git ls-files --recurse-submodules","parsed":true,"calls":[["","git ls-files --recurse-submodules"],["","$(...) git ls-files --recurse-submodules"]]}
+{"line":"git ls-files -X /etc/passwd","parsed":true,"calls":[["","git ls-files -X /etc/passwd"],["","$(...) git ls-files -X /etc/passwd"]]}
+{"line":"git ls-files -m","parsed":true,"calls":[["","git ls-files -m"]],"stamp":"cd67a06c559229098c96ea0cd9d3888107b482a14e878576baba0952e958b86d"}
+{"line":"git ls-files -o --exclude-standard","parsed":true,"calls":[["","git ls-files -o --exclude-standard"]],"stamp":"3b52903501453c775c29d6a1f43515e5f4d0214ee0ab255af9bd0b85384a783e"}
+{"line":"git ls-files ../x","parsed":true,"calls":[["","git ls-files ../x"],["","$(...) git ls-files ../x"]]}
+{"line":"git ls-files /etc","parsed":true,"calls":[["","git ls-files /etc"],["","$(...) git ls-files /etc"]]}
+{"line":"git ls-files sub","parsed":true,"calls":[["","git ls-files sub"]],"stamp":"4a96a525f2a72e8085f36c77470bb223bbf01837d88b243693b6d9ac88c93700"}
+{"line":"git ls-files | cut -d . -f 2 | sort | uniq","parsed":true,"calls":[["","git ls-files"],["","cut -d . -f 2"],["","sort"],["","uniq"]],"stamp":"9be31c4f7f32ce576d5bb112335f3c649559d0f92fd544d8d915fa584a0d84b7"}
+{"line":"git ls-files | sort -r | head -n 1","parsed":true,"calls":[["","git ls-files"],["","sort -r"],["","head -n 1"]],"stamp":"d8829d6bc31483a805e47aae952102ed418c0e158b9aca235ced5d055607f205"}
+{"line":"git ls-files | sort | uniq -c","parsed":true,"calls":[["","git ls-files"],["","sort"],["","uniq -c"]],"stamp":"71be60ba7ef1c0d796bebab21e4b5302fb319f786237c7541c8c8517c747d60b"}
+{"line":"git push = %v (%s), want Block","calls":[["","git push = %v (%s), want Block"],["","$(...) git push = %v (%s), want Block"]]}
+{"line":"git push origin main","parsed":true,"calls":[["","git push origin main"]]}
+{"line":"git remote","parsed":true,"calls":[["","git remote"]],"stamp":"8296f42b323003211ec24cbb3d2aa2013fe5abe44625337fb99bcbd931374355"}
+{"line":"git remote -v","parsed":true,"calls":[["","git remote -v"]],"stamp":"7097cd07a04bd7e3af82386e9e1686aec196b8e1337ca8b6f69dcdc2c29d1bd4"}
+{"line":"git remote -v update","parsed":true,"calls":[["","git remote -v update"],["","$(...) git remote -v update"]]}
+{"line":"git remote -v; true","calls":[["","git remote -v"],["","true"],["","$(...) git remote -v; true"]]}
+{"line":"git remote add x y","parsed":true,"calls":[["","git remote add x y"],["","$(...) git remote add x y"]]}
+{"line":"git remote prune origin","parsed":true,"calls":[["","git remote prune origin"],["","$(...) git remote prune origin"]]}
+{"line":"git remote remove origin","parsed":true,"calls":[["","git remote remove origin"],["","$(...) git remote remove origin"]]}
+{"line":"git remote set-url origin x","parsed":true,"calls":[["","git remote set-url origin x"],["","$(...) git remote set-url origin x"]]}
+{"line":"git remote show origin","parsed":true,"calls":[["","git remote show origin"],["","$(...) git remote show origin"]]}
+{"line":"git remote update","parsed":true,"calls":[["","git remote update"],["","$(...) git remote update"]]}
+{"line":"git rev-parse --abbrev-ref HEAD","parsed":true,"calls":[["","git rev-parse --abbrev-ref HEAD"]],"stamp":"1e9f75880314ace496ba697fd042e08d834bbf812e35f9d9c2b632b668da6540"}
+{"line":"git rev-parse --git-path hooks","parsed":true,"calls":[["","git rev-parse --git-path hooks"],["","$(...) git rev-parse --git-path hooks"]]}
+{"line":"git rev-parse --local-env-vars --x","parsed":true,"calls":[["","git rev-parse --local-env-vars --x"],["","$(...) git rev-parse --local-env-vars --x"]]}
+{"line":"git rev-parse --parseopt","parsed":true,"calls":[["","git rev-parse --parseopt"],["","$(...) git rev-parse --parseopt"]]}
+{"line":"git rev-parse --short HEAD","parsed":true,"calls":[["","git rev-parse --short HEAD"]],"stamp":"c2e7392b18017ffa06c8cf64c83810201e79da2075f3e69481f04bc066d0d444"}
+{"line":"git rev-parse --show-toplevel","parsed":true,"calls":[["","git rev-parse --show-toplevel"]],"stamp":"b8148b95ac73b102636a41d01054beb6f9207896a7f20b45f43c575758658527"}
+{"line":"git rev-parse --sq-quote","parsed":true,"calls":[["","git rev-parse --sq-quote"],["","$(...) git rev-parse --sq-quote"]]}
+{"line":"git rev-parse HEAD","parsed":true,"calls":[["","git rev-parse HEAD"]],"stamp":"285e7356be56ef8a19d8ad162b54fffe9ca386510aa273ae7a59ac2de47fb460"}
+{"line":"git rev-parse HEAD:secret","parsed":true,"calls":[["","git rev-parse HEAD:secret"],["","$(...) git rev-parse HEAD:secret"]]}
+{"line":"git rm *","parsed":true,"calls":[["","git rm *"],["","$(...) git rm *"]]}
+{"line":"git shortlog -sn","parsed":true,"calls":[["","git shortlog -sn"]],"stamp":"685e9dc41a398538935367cdbe291067e5672571f28a70de3dc73cfc3a8c6a26"}
+{"line":"git shortlog -sn --output=x","parsed":true,"calls":[["","git shortlog -sn --output=x"],["","$(...) git shortlog -sn --output=x"]]}
+{"line":"git shortlog -sn HEAD","parsed":true,"calls":[["","git shortlog -sn HEAD"]],"stamp":"b51229296cdd79460f7c98d7ff9b38a3e8845322c2c1eef28643c177b6819bfa"}
+{"line":"git shortlog /etc","parsed":true,"calls":[["","git shortlog /etc"],["","$(...) git shortlog /etc"]]}
+{"line":"git show 'HEAD:../secret.txt'","parsed":true,"calls":[["","git show HEAD:../secret.txt"],["","$(...) git show HEAD:../secret.txt"]]}
+{"line":"git show --output=/x HEAD","parsed":true,"calls":[["","git show --output=/x HEAD"],["","$(...) git show --output=/x HEAD"]]}
+{"line":"git show --output=x","parsed":true,"calls":[["","git show --output=x"],["","$(...) git show --output=x"]]}
+{"line":"git show --stat HEAD~2","parsed":true,"calls":[["","git show --stat HEAD~2"],["read","HEAD~2"]],"stamp":"4f88d199ba09badb8c685e0481846ae0289aa6a428a5939d160a1f6a8d21d71e"}
+{"line":"git show -s HEAD","parsed":true,"calls":[["","git show -s HEAD"],["read","HEAD"]],"stamp":"a5991ce9469f60fb1fc2617952040381373a2f183cf837fd72424cca46b75553"}
+{"line":"git show ../x","parsed":true,"calls":[["","git show ../x"],["","$(...) git show ../x"]]}
+{"line":"git show :0:secret.txt","parsed":true,"calls":[["","git show :0:secret.txt"],["","$(...) git show :0:secret.txt"]]}
+{"line":"git show :secret.txt","parsed":true,"calls":[["","git show :secret.txt"],["","$(...) git show :secret.txt"]]}
+{"line":"git show HEAD","parsed":true,"calls":[["","git show HEAD"],["read","HEAD"]],"stamp":"79ba6a72fed0799eeac2162e05f0f2d2c91096097af32426cd47f0b13a80095f"}
+{"line":"git show HEAD -- ","parsed":true,"calls":[["","git show HEAD --"],["read","HEAD"]],"stamp":"af115003dc9cd636d4d468001cbed1ad04c20a62f631e3c280646b4b17409127"}
+{"line":"git show HEAD -- ../x","parsed":true,"calls":[["","git show HEAD -- ../x"],["","$(...) git show HEAD -- ../x"]]}
+{"line":"git show HEAD -- main.go","parsed":true,"calls":[["","git show HEAD -- main.go"],["read","HEAD"],["read","main.go"]],"stamp":"004eeaa4609a535c71df9c21a4d7c3e54335cdb10087869f1cf8989b681156a4"}
+{"line":"git show HEAD:secret.txt","parsed":true,"calls":[["","git show HEAD:secret.txt"],["","$(...) git show HEAD:secret.txt"]]}
+{"line":"git show HEAD:sub/x","parsed":true,"calls":[["","git show HEAD:sub/x"],["","$(...) git show HEAD:sub/x"]]}
+{"line":"git show main:cmd/dax/main.go","parsed":true,"calls":[["","git show main:cmd/dax/main.go"],["","$(...) git show main:cmd/dax/main.go"]]}
+{"line":"git stash","parsed":true,"calls":[["","git stash"],["","$(...) git stash"]]}
+{"line":"git stash apply","parsed":true,"calls":[["","git stash apply"],["","$(...) git stash apply"]]}
+{"line":"git stash drop","parsed":true,"calls":[["","git stash drop"],["","$(...) git stash drop"]]}
+{"line":"git stash list","parsed":true,"calls":[["","git stash list"]],"stamp":"6b3f21f30d1e7ea1d7e449106c1b1a337bfad777ac77c52103c58b8dc0556183"}
+{"line":"git stash list --oneline","parsed":true,"calls":[["","git stash list --oneline"]],"stamp":"66285d84ba522c71da191ac69cc7140e0b359ee76c0c1e25aef598e8c328f0a8"}
+{"line":"git stash list -p --output=x","parsed":true,"calls":[["","git stash list -p --output=x"],["","$(...) git stash list -p --output=x"]]}
+{"line":"git stash list main.go","parsed":true,"calls":[["","git stash list main.go"],["","$(...) git stash list main.go"]]}
+{"line":"git stash pop","parsed":true,"calls":[["","git stash pop"],["","$(...) git stash pop"]]}
+{"line":"git stash push","parsed":true,"calls":[["","git stash push"],["","$(...) git stash push"]]}
+{"line":"git stash show -p","parsed":true,"calls":[["","git stash show -p"],["","$(...) git stash show -p"]]}
+{"line":"git status","parsed":true,"calls":[["","git status"]],"stamp":"a3a60159d978d5decd2ecd379cdcb7be4e8c742afd74562a87b43195837df7d1"}
+{"line":"git status\r","calls":[["","git status"]]}
+{"line":"git status # rm -rf /","calls":[["","git status"],["","$(...) git status # rm -rf /"]]}
+{"line":"git status #\"\n touch /x\n#\"","calls":[["","git status"],["","touch /x"],["","$(...) git status #\"\n touch /x\n#\""]]}
+{"line":"git status #'\n touch /x\n#'","calls":[["","git status"],["","touch /x"],["","$(...) git status #'\n touch /x\n#'"]]}
+{"line":"git status $'\\''","calls":[["","git status $'\\''"],["","$(...) git status $'\\''"]]}
+{"line":"git status $'\\'' ; touch /x #'","calls":[["","git status $'\\''"],["","touch /x"],["","$(...) git status $'\\'' ; touch /x #'"]]}
+{"line":"git status &&","calls":[["","git status"],["","$(...) git status &&"]]}
+{"line":"git status && && ls","calls":[["","git status"],["","ls"],["","$(...) git status && && ls"]]}
+{"line":"git status && curl x","parsed":true,"calls":[["","git status"],["","curl x"]]}
+{"line":"git status && git diff","parsed":true,"calls":[["","git status"],["","git diff"]],"stamp":"6bc9f41109603998be621bb1c3663777eef23e23dd305627eb9d3b103a0bde2b"}
+{"line":"git status && git diff >/dev/null","parsed":true,"calls":[["","git status"],["","git diff"]],"stamp":"85ece0464122fbc54dfa02c05a8a3ec95f8f373deebf86123f68c326510e85b9"}
+{"line":"git status && git log --output=/x","parsed":true,"calls":[["","git status"],["","git log --output=/x"],["","$(...) git log --output=/x"]]}
+{"line":"git status && git log -n 3","parsed":true,"calls":[["","git status"],["","git log -n 3"]],"stamp":"cc081efc8a27028360c93c6c8835dd66cb938dc5f41cd8c6b6c2acff52ae7a12"}
+{"line":"git status && make","parsed":true,"calls":[["","git status"],["","make"]]}
+{"line":"git status && rm -rf /","parsed":true,"calls":[["","git status"],["","rm -rf /"]]}
+{"line":"git status && rm -rf x","parsed":true,"calls":[["","git status"],["","rm -rf x"]]}
+{"line":"git status &>/dev/null","calls":[["","git status"],["","$(...) git status &>/dev/null"]]}
+{"line":"git status &>>/x","calls":[["","git status"],["write","/x"],["","$(...) git status &>>/x"]]}
+{"line":"git status *","parsed":true,"calls":[["","git status *"],["","$(...) git status *"]]}
+{"line":"git status -- $'\\''","calls":[["","git status -- $'\\''"],["","$(...) git status -- $'\\''"]]}
+{"line":"git status -- $'\\'' >/x #'","calls":[["","git status -- $'\\''"],["write","/x"],["","$(...) git status -- $'\\'' >/x #'"]]}
+{"line":"git status --git-dir=x","parsed":true,"calls":[["","git status --git-dir=x"],["","$(...) git status --git-dir=x"]]}
+{"line":"git status --porcelain=v2","parsed":true,"calls":[["","git status --porcelain=v2"]],"stamp":"36c981cc48cf30c579a784192a60a99fd7fa12e3d8f050603ac22885177fa1a8"}
+{"line":"git status -2>&1","calls":[["","git status -2>&1"],["","$(...) git status -2>&1"]]}
+{"line":"git status -s","parsed":true,"calls":[["","git status -s"]],"stamp":"6cc5f2d76a6bbfc23d92375c4b5ab89e81f2061dfa85170d5285425280ffa1cf"}
+{"line":"git status -s -b","parsed":true,"calls":[["","git status -s -b"]],"stamp":"6e90cb41e98662c0daf4559097e0ea0759972655a75d736f1c59d46f684760d8"}
+{"line":"git status -sb","parsed":true,"calls":[["","git status -sb"]],"stamp":"04127ca81e8ca45a1eeb8e4f1b3ddd956499c3c5a3cc643722437235f9de77dd"}
+{"line":"git status -sbo","parsed":true,"calls":[["","git status -sbo"],["","$(...) git status -sbo"]]}
+{"line":"git status -sbv","parsed":true,"calls":[["","git status -sbv"]],"stamp":"19568b7e7c1cfc5de249225865b1d76495d1a5895f73ea7648c4cbb856a31e1f"}
+{"line":"git status -x","parsed":true,"calls":[["","git status -x"],["","$(...) git status -x"]]}
+{"line":"git status ..","parsed":true,"calls":[["","git status .."],["","$(...) git status .."]]}
+{"line":"git status 1>&2","calls":[["","git status 1>&2"],["","$(...) git status 1>&2"]]}
+{"line":"git status 22>&1","calls":[["","git status 22>&1"],["","$(...) git status 22>&1"]]}
+{"line":"git status 2> /dev/null","calls":[["","git status"],["","$(...) git status 2> /dev/null"]]}
+{"line":"git status 2>&1","parsed":true,"calls":[["","git status"]],"stamp":"ae0eab0da5579555f8768ceaa3bf8629dfb892724dc5f646d5b42bd2f862bce3"}
+{"line":"git status 2>&1 >/tmp/x","calls":[["","git status 2>&1"],["write","/tmp/x"],["","$(...) git status 2>&1 >/tmp/x"]]}
+{"line":"git status 2>&1 | head","parsed":true,"calls":[["","git status"],["","head"]],"stamp":"e35a22eed6cae5abd6c1f5b3037396d5a1d9d970c12ef07dc38256f79ab57c14"}
+{"line":"git status 2>&1 | head -n 3","parsed":true,"calls":[["","git status"],["","head -n 3"]],"stamp":"f9466722032632c167c2e32d5db5a1d629e3248d2fc5ac8ead73466aa1c7da71"}
+{"line":"git status 2>&1&","calls":[["","git status 2>&1"],["","$(...) git status 2>&1&"]]}
+{"line":"git status 2>&12","calls":[["","git status 2>&12"],["","$(...) git status 2>&12"]]}
+{"line":"git status 2>&1x","calls":[["","git status"],["write","1x"],["","$(...) git status 2>&1x"]]}
+{"line":"git status 2>/dev/null2","calls":[["","git status"],["write","/dev/null2"],["","$(...) git status 2>/dev/null2"]]}
+{"line":"git status 2>/dev/null; touch x","calls":[["","git status"],["","touch x"],["","$(...) git status 2>/dev/null; touch x"]]}
+{"line":"git status 2>/tmp/x","calls":[["","git status"],["write","/tmp/x"],["","$(...) git status 2>/tmp/x"]]}
+{"line":"git status 3>/dev/null","calls":[["","git status"],["","$(...) git status 3>/dev/null"]]}
+{"line":"git status ; echo hi","calls":[["","git status"],["","echo hi"],["","$(...) git status ; echo hi"]]}
+{"line":"git status > /dev/null","calls":[["","git status"],["","$(...) git status > /dev/null"]]}
+{"line":"git status > /tmp/x","calls":[["","git status"],["write","/tmp/x"],["","$(...) git status > /tmp/x"]]}
+{"line":"git status >& /home/u/.bashrc","calls":[["","git status"],["write","/home/u/.bashrc"],["","$(...) git status >& /home/u/.bashrc"]]}
+{"line":"git status >&$HOME/x","calls":[["","git status"],["write","$HOME/x"],["","$(...) git status >&$HOME/x"]]}
+{"line":"git status >&-","calls":[["","git status >&-"],["","$(...) git status >&-"]]}
+{"line":"git status >&/home/u/.bashrc","calls":[["","git status"],["write","/home/u/.bashrc"],["","$(...) git status >&/home/u/.bashrc"]]}
+{"line":"git status >&2","calls":[["","git status >&2"],["","$(...) git status >&2"]]}
+{"line":"git status >&2foo","calls":[["","git status"],["write","2foo"],["","$(...) git status >&2foo"]]}
+{"line":"git status >/dev/null","parsed":true,"calls":[["","git status"]],"stamp":"57f98fc166b9052f2adda006dcbe059a88c9f1c81d16b2c8b23062aabfa4ad27"}
+{"line":"git status >/dev/null 2>&1","parsed":true,"calls":[["","git status"]],"stamp":"7eddb4eebc3c93bab852e03003e394ab162eb9c93dcc0017bda085f6a28022df"}
+{"line":"git status >/dev/null/../x","calls":[["","git status"],["write","/dev/null/../x"],["","$(...) git status >/dev/null/../x"]]}
+{"line":"git status >/dev/nullx","calls":[["","git status"],["write","/dev/nullx"],["","$(...) git status >/dev/nullx"]]}
+{"line":"git status >/tmp/x","calls":[["","git status"],["write","/tmp/x"],["","$(...) git status >/tmp/x"]]}
+{"line":"git status >>/dev/null","calls":[["","git status"],["","$(...) git status >>/dev/null"]]}
+{"line":"git status >|/dev/null","calls":[["","git status"],["","$(...) git status >|/dev/null"]]}
+{"line":"git status x2>&1","calls":[["","git status x2>&1"],["","$(...) git status x2>&1"]]}
+{"line":"git status |& cat","calls":[["","git status"],["","cat"],["","$(...) git status |& cat"]]}
+{"line":"git status2>&1","calls":[["","git status2>&1"],["","$(...) git status2>&1"]]}
+{"line":"git status; rm -rf /","calls":[["","git status"],["","rm -rf /"],["","$(...) git status; rm -rf /"]]}
+{"line":"git status<x","calls":[["","git status<x"],["","$(...) git status<x"]]}
+{"line":"git tag","parsed":true,"calls":[["","git tag"]],"stamp":"19c959070a1466ee5051106d2bd3f81983a04dffafdeef71c7f1865d15b55648"}
+{"line":"git tag --contains HEAD","parsed":true,"calls":[["","git tag --contains HEAD"]],"stamp":"add45a463d2ab63e689aac913eb390663461a99f0fa0af45caebe50bf4d1614a"}
+{"line":"git tag --delete v1","parsed":true,"calls":[["","git tag --delete v1"],["","$(...) git tag --delete v1"]]}
+{"line":"git tag --list 'v1*'","parsed":true,"calls":[["","git tag --list v1*"]],"stamp":"053f53d820c29d57cdc3ecf9c5c752c543bf014edec75d02c8ec9e36e5c9928d"}
+{"line":"git tag --sort=-creatordate","parsed":true,"calls":[["","git tag --sort=-creatordate"]],"stamp":"94cbc5ae20b841cdf3bc24432feb07a13f84dbd2dd3e821f209d07abe9b14fe7"}
+{"line":"git tag -a v1 -m x","parsed":true,"calls":[["","git tag -a v1 -m x"],["","$(...) git tag -a v1 -m x"]]}
+{"line":"git tag -d v1","parsed":true,"calls":[["","git tag -d v1"],["","$(...) git tag -d v1"]]}
+{"line":"git tag -f v1","parsed":true,"calls":[["","git tag -f v1"],["","$(...) git tag -f v1"]]}
+{"line":"git tag -l","parsed":true,"calls":[["","git tag -l"]],"stamp":"7f866b5284a8113a5475413c4bcb5174fc4f7c83113bcf06d86b13a2ce2cff42"}
+{"line":"git tag -m x v1","parsed":true,"calls":[["","git tag -m x v1"],["","$(...) git tag -m x v1"]]}
+{"line":"git tag -s v1","parsed":true,"calls":[["","git tag -s v1"],["","$(...) git tag -s v1"]]}
+{"line":"git tag v1","parsed":true,"calls":[["","git tag v1"],["","$(...) git tag v1"]]}
+{"line":"git tag v1 HEAD","parsed":true,"calls":[["","git tag v1 HEAD"],["","$(...) git tag v1 HEAD"]]}
+{"line":"git=1 status","calls":[["","git=1 status"],["","$(...) git=1 status"]]}
+{"line":"glob Path","parsed":true,"calls":[["","glob Path"]]}
+{"line":"glob with no path searches the root, got %v","parsed":true,"calls":[["","glob with no path searches the root, got %v"]]}
+{"line":"go\nmd\n","calls":[["","go"],["","md"],["","$(...) go\nmd"]]}
+{"line":"go env","parsed":true,"calls":[["","go env"],["","$(...) go env"]]}
+{"line":"go env -changed","parsed":true,"calls":[["","go env -changed"],["","$(...) go env -changed"]]}
+{"line":"go env -json","parsed":true,"calls":[["","go env -json"],["","$(...) go env -json"]]}
+{"line":"go env -json GOROOT","parsed":true,"calls":[["","go env -json GOROOT"]],"stamp":"6d515cfb7ca8b8f392f203147857301d7bd415458c60e0d7fd9b345dbc4bf153"}
+{"line":"go env -u GOFLAGS","parsed":true,"calls":[["","go env -u GOFLAGS"],["","$(...) go env -u GOFLAGS"]]}
+{"line":"go env -w GOFLAGS=-x","parsed":true,"calls":[["","go env -w GOFLAGS=-x"],["","$(...) go env -w GOFLAGS=-x"]]}
+{"line":"go env GOFLAGS=-x","parsed":true,"calls":[["","go env GOFLAGS=-x"],["","$(...) go env GOFLAGS=-x"]]}
+{"line":"go env GOPATH GOFLAGS","parsed":true,"calls":[["","go env GOPATH GOFLAGS"]],"stamp":"ab2ab460d37227531953b9f8d3ae3b84be75af2717e86cd5a8f03af27deb90f7"}
+{"line":"go test","parsed":true,"calls":[["","go test"]]}
+{"line":"go test 2>&1","parsed":true,"calls":[["","go test"]]}
+{"line":"go version","parsed":true,"calls":[["","go version"]],"stamp":"a651f47e1e277ab72f845d3925d863e55307394c0ad5ac951505e5882afa49c9"}
+{"line":"go version -m x","parsed":true,"calls":[["","go version -m x"],["","$(...) go version -m x"]]}
+{"line":"got  %q\nwant %q","calls":[["","got  %q"],["","want %q"],["","$(...) got  %q\nwant %q"]]}
+{"line":"got %d reports over a second of output, want the first and at least one more","parsed":true,"calls":[["","got %d reports over a second of output, want the first and at least one more"]]}
+{"line":"grep %s = %v (%s), want %v","calls":[["","grep %s = %v (%s), want %v"],["","$(...) grep %s = %v (%s), want %v"]]}
+{"line":"grep --help x","parsed":true,"calls":[["","grep --help x"],["","$(...) grep --help x"]]}
+{"line":"grep --include=*.go x main.go","calls":[["","grep --include=*.go x main.go"],["","$(...) grep --include=*.go x main.go"]]}
+{"line":"grep -R package .","parsed":true,"calls":[["","grep -R package ."],["","$(...) grep -R package ."]]}
+{"line":"grep -c package sub/a.go","parsed":true,"calls":[["","grep -c package sub/a.go"],["read","sub/a.go"]],"stamp":"aab22e8f6252f0b520284af4a855108ae755bd1eb0ec670596a56cc68fbcf342"}
+{"line":"grep -c x README.md ","parsed":true,"calls":[["","grep -c x README.md"],["read","README.md"]],"stamp":"47ac2369c53d0ba2cd2bfdc48f4da5d18fb36b9c1a922ef1222ded451c033231"}
+{"line":"grep -e","parsed":true,"calls":[["","grep -e"],["","$(...) grep -e"]]}
+{"line":"grep -e package main.go","parsed":true,"calls":[["","grep -e package main.go"],["read","main.go"]],"stamp":"5e1287f34fa3d3e69027961d8422d5b7c7561680aef1e8cb59a662ede4493220"}
+{"line":"grep -f main.go util.go","parsed":true,"calls":[["","grep -f main.go util.go"],["","$(...) grep -f main.go util.go"]]}
+{"line":"grep -i hello README.md","parsed":true,"calls":[["","grep -i hello README.md"],["read","README.md"]],"stamp":"ee4609b19bb39bc03bd74230aa6112eebdf3d8ce1156df2f8c62d9d69055a86b"}
+{"line":"grep -n X ","parsed":true,"calls":[["","grep -n X"],["","$(...) grep -n X"]]}
+{"line":"grep -n X .npmrc .netrc","parsed":true,"calls":[["","grep -n X .npmrc .netrc"],["read",".npmrc"],["read",".netrc"]],"stamp":"44920c2dc6cffd1bf6484cb8d7bd8abccb0af680c3d7dfb2a6440b42b23a2e21"}
+{"line":"grep -n package main.go util.go","parsed":true,"calls":[["","grep -n package main.go util.go"],["read","main.go"],["read","util.go"]],"stamp":"4c09ed5a562c0b92df6f154f9e641e239c943dac28837cdb8f3c93a57b066bb6"}
+{"line":"grep -r package .","parsed":true,"calls":[["","grep -r package ."],["","$(...) grep -r package ."]]}
+{"line":"grep -r x /etc","parsed":true,"calls":[["","grep -r x /etc"],["","$(...) grep -r x /etc"]]}
+{"line":"grep Path","parsed":true,"calls":[["","grep Path"],["","$(...) grep Path"]]}
+{"line":"grep Paths","parsed":true,"calls":[["","grep Paths"],["","$(...) grep Paths"]]}
+{"line":"grep for the word secrets/k in src = %v, want Allow","parsed":true,"calls":[["","grep for the word secrets/k in src = %v, want Allow"],["read","the"],["read","word"],["read","secrets/k"],["read","in"],["read","src"],["read","="],["read","%v,"],["read","want"],["read","Allow"]],"stamp":"a2678b0efe558d48710d4e4f885a1eb8bbb8f9f4e10932b78de29fa7bb44f1d5"}
+{"line":"grep hello README.md main.go","parsed":true,"calls":[["","grep hello README.md main.go"],["read","README.md"],["read","main.go"]],"stamp":"842a8b382dfece533d789fb05ca317257a34cca0d91cdb2a0bd0fb71ee9a035a"}
+{"line":"grep package","parsed":true,"calls":[["","grep package"],["","$(...) grep package"]]}
+{"line":"grep package .","parsed":true,"calls":[["","grep package ."],["","$(...) grep package ."]]}
+{"line":"grep package main.go","parsed":true,"calls":[["","grep package main.go"],["read","main.go"]],"stamp":"138f6e6e22a0c7f0652125357e10100fd833cb8f72dc84716e664c229350bda6"}
+{"line":"grep package sub","parsed":true,"calls":[["","grep package sub"],["","$(...) grep package sub"]]}
+{"line":"grep with other arguments: %v","parsed":true,"calls":[["","grep with other arguments: %v"],["read","other"],["read","arguments:"],["read","%v"]],"stamp":"fff8d2b28e5a7af7cabe8e37a93294639b868ccc5340a03c11df25129731e69b"}
+{"line":"grep x","parsed":true,"calls":[["","grep x"],["","$(...) grep x"]]}
+{"line":"grep x ","parsed":true,"calls":[["","grep x"],["","$(...) grep x"]]}
+{"line":"grep x *","parsed":true,"calls":[["","grep x *"],["","$(...) grep x *"]]}
+{"line":"grep x *.go","parsed":true,"calls":[["","grep x *.go"],["","$(...) grep x *.go"]]}
+{"line":"grep x /etc/passwd","parsed":true,"calls":[["","grep x /etc/passwd"],["","$(...) grep x /etc/passwd"]]}
+{"line":"grep x a.go b.go","parsed":true,"calls":[["","grep x a.go b.go"],["read","a.go"],["read","b.go"]],"stamp":"29ea1bff3cd89cf2be290dc77fb43fbee5a62cc9e854c2279a3d2bcd2077e02d"}
+{"line":"grep x awsdir/credentials","parsed":true,"calls":[["","grep x awsdir/credentials"],["read","awsdir/credentials"]],"stamp":"fa84f366b0912e69dbf2799879b1a5c946f151fcefb2919c34f30ec110d8b834"}
+{"line":"grep x big.log","parsed":true,"calls":[["","grep x big.log"],["read","big.log"]],"stamp":"810b9fc8ed74683b7450884792489c7eea7720607edb4ed5eb5f45fc6c595202"}
+{"line":"grep x util.go","parsed":true,"calls":[["","grep x util.go"],["read","util.go"]],"stamp":"a5482292d740e7d754cadceeaf14aaa6296b989fed85e0aaf03a72418a0845d2"}
+{"line":"grep(.)","calls":[["","grep(.)"],["","$(...) grep(.)"]]}
+{"line":"head *.md","parsed":true,"calls":[["","head *.md"],["","$(...) head *.md"]]}
+{"line":"head --lines=5 main.go","parsed":true,"calls":[["","head --lines=5 main.go"],["read","main.go"]],"stamp":"662ea4d09c291630a47aa98c30871faa471b98f3da8876cacf509d27cd85f17c"}
+{"line":"head -5 main.go","parsed":true,"calls":[["","head -5 main.go"],["read","main.go"]],"stamp":"fada8abb0a279afe53fd2c6d79b461f17e580f4e72b240565220232d37e7687c"}
+{"line":"head -c 100 main.go","parsed":true,"calls":[["","head -c 100 main.go"],["read","main.go"]],"stamp":"6a9ffa215dc1caee0bdd1c756cab25e2863dede8db2ad7b9892eb2b90fbc52a4"}
+{"line":"head -n -x main.go","parsed":true,"calls":[["","head -n -x main.go"],["","$(...) head -n -x main.go"]]}
+{"line":"head -n 1","parsed":true,"calls":[["","head -n 1"],["","$(...) head -n 1"]]}
+{"line":"head -n 1 ","parsed":true,"calls":[["","head -n 1"],["","$(...) head -n 1"]]}
+{"line":"head -n 1 *","parsed":true,"calls":[["","head -n 1 *"],["","$(...) head -n 1 *"]]}
+{"line":"head -n 1 a.go b.go","parsed":true,"calls":[["","head -n 1 a.go b.go"],["read","a.go"],["read","b.go"]],"stamp":"e83fa3ae231e2190718e6e0dfa57b4300d32261a0e30c424a3cf5f05dc2ed0cc"}
+{"line":"head -n 1 main.go","parsed":true,"calls":[["","head -n 1 main.go"],["read","main.go"]],"stamp":"d429b76dc2ab157890832de82285f8b1e802e219ae8050186ab315ff9546ff28"}
+{"line":"head -n 1 plain.txt","parsed":true,"calls":[["","head -n 1 plain.txt"],["read","plain.txt"]],"stamp":"9c39b1ea67776b4a681b987e9bb2e446547b611eeafca294ca8100d5b59df1a4"}
+{"line":"head -n 3 ","parsed":true,"calls":[["","head -n 3"],["","$(...) head -n 3"]]}
+{"line":"head -n 3 README.md","parsed":true,"calls":[["","head -n 3 README.md"],["read","README.md"]],"stamp":"4adc83c08b75afe5816e06f25487674e259c93c4e0c76150f600794c4ba9bd8c"}
+{"line":"head -n 5","parsed":true,"calls":[["","head -n 5"],["","$(...) head -n 5"]]}
+{"line":"head -n 5 main.go","parsed":true,"calls":[["","head -n 5 main.go"],["read","main.go"]],"stamp":"00f24c7fe83ef70e445c470ba3be861c7fad7f2a514c42f05e3525e130d64822"}
+{"line":"head -n 5 main.go ../x","parsed":true,"calls":[["","head -n 5 main.go ../x"],["","$(...) head -n 5 main.go ../x"]]}
+{"line":"head -n main.go","parsed":true,"calls":[["","head -n main.go"],["","$(...) head -n main.go"]]}
+{"line":"head /dev/zero","parsed":true,"calls":[["","head /dev/zero"],["","$(...) head /dev/zero"]]}
+{"line":"head big.log","parsed":true,"calls":[["","head big.log"],["read","big.log"]],"stamp":"fd0834795712c49e850aa04815630916aba33381477d11dcdb0a3aace8e1f06a"}
+{"line":"head id_rsa 2>&1","parsed":true,"calls":[["","head id_rsa"],["read","id_rsa"]],"stamp":"7e0cd0c974df6987e73b60af0419fab22098cb51a5420d56fa33e32a722a4092"}
+{"line":"head main.go","parsed":true,"calls":[["","head main.go"],["read","main.go"]],"stamp":"6d0415a42ab3dcd9a3adf790f988aa04118868800296bf12f50a02507820bd67"}
+{"line":"head sub/creds.txt","parsed":true,"calls":[["","head sub/creds.txt"],["read","sub/creds.txt"]],"stamp":"d27fdaf66df0ac6de80de61c47006cc571a1ca6d0565f1a23b4425bf23d09f78"}
+{"line":"hi\n[exit 0]","calls":[["","hi"],["","[exit 0]"],["","$(...) hi\n[exit 0]"]]}
+{"line":"hi\n[exit 1]","calls":[["","hi"],["","[exit 1]"],["","$(...) hi\n[exit 1]"]]}
+{"line":"https://***@github.com/o/r.git","calls":[["","https://***@github.com/o/r.git"],["","$(...) https://***@github.com/o/r.git"]]}
+{"line":"https://***@github.com/o/s.git","calls":[["","https://***@github.com/o/s.git"],["","$(...) https://***@github.com/o/s.git"]]}
+{"line":"https://***@h/x","calls":[["","https://***@h/x"],["","$(...) https://***@h/x"]]}
+{"line":"if true; then rm x; fi","calls":[["","if true"],["","then rm x"],["","fi"],["","$(...) if true; then rm x; fi"]]}
+{"line":"invalid option","parsed":true,"calls":[["","invalid option"]]}
+{"line":"it's","err":"unterminated quote in command"}
+{"line":"it's.go","err":"unterminated quote in command"}
+{"line":"k\n","calls":[["","k"]]}
+{"line":"keeps running after this call","parsed":true,"calls":[["","keeps running after this call"]]}
+{"line":"kill -9 $$","calls":[["","kill -9 $$"],["","$(...) kill -9 $$"]]}
+{"line":"killed by a signal","parsed":true,"calls":[["","killed by a signal"]]}
+{"line":"late\n","calls":[["","late"]]}
+{"line":"left a job running, exit 0","parsed":true,"calls":[["","left a job running, exit 0"]]}
+{"line":"left a job running, exit 3","parsed":true,"calls":[["","left a job running, exit 3"]]}
+{"line":"list = %q, %v","parsed":true,"calls":[["","list = %q, %v"]]}
+{"line":"ls","parsed":true,"calls":[["","ls"]],"stamp":"2fe2b6a442e3024dba5c78a3f3e762d100d0bfc28c720e58c2eb9e62b66cd50f"}
+{"line":"ls\t-la  ./internal","parsed":true,"calls":[["","ls -la ./internal"]],"stamp":"bc4f55f7584fd9a6b69adf7a47fe1da2aedee6fb6cfe6331e15b280c5ea960ad"}
+{"line":"ls ","parsed":true,"calls":[["","ls"]],"stamp":"2fe2b6a442e3024dba5c78a3f3e762d100d0bfc28c720e58c2eb9e62b66cd50f"}
+{"line":"ls \"$(touch PWN)\"*","calls":[["","ls \"$(touch PWN)\"*"],["","$(...) ls \"$(touch PWN)\"*"]]}
+{"line":"ls \"?\"","parsed":true,"calls":[["","ls ?"]],"stamp":"bbe9128e60ee938f9169b2eba5634359b96cb103cd708d8eed18ef081755dd32"}
+{"line":"ls \"a b\"","parsed":true,"calls":[["","ls a b"]],"stamp":"2ea0f89e2378d1de3eef391fcf6ad37a4aa5feda3061de0cb43345e8a1cf94a8"}
+{"line":"ls \"a&touch PWN&\"*","calls":[["","ls \"a&touch PWN&\"*"],["","$(...) ls \"a&touch PWN&\"*"]]}
+{"line":"ls \"my dir\"'/x'","parsed":true,"calls":[["","ls my dir/x"]],"stamp":"738d3de543c57f8017f7bfdb97d6360838d06d9083957aec04d05fee385de2c4"}
+{"line":"ls $HOME/*","calls":[["","ls $HOME/*"],["","$(...) ls $HOME/*"]]}
+{"line":"ls && ./x","parsed":true,"calls":[["","ls"],["","./x"]]}
+{"line":"ls && git -c core.pager=x log","parsed":true,"calls":[["","ls"],["","git -c core.pager=x log"],["","$(...) git -c core.pager=x log"]]}
+{"line":"ls && ls ;","calls":[["","ls"],["","ls"],["","$(...) ls && ls ;"]]}
+{"line":"ls && pwd","parsed":true,"calls":[["","ls"],["","pwd"]],"stamp":"6c54a39a1c25c7fd08565a35eff965fa64ab1b9c39ebeb629edd6dd3f2cd28e3"}
+{"line":"ls '$(touch PWN)'*","calls":[["","ls '$(touch PWN)'*"],["","$(...) ls '$(touch PWN)'*"]]}
+{"line":"ls '*'","parsed":true,"calls":[["","ls *"]],"stamp":"3ca937c04013aba6044c37c1d80fa497dd3c42ec5b8ca953582ff410ce1b7f82"}
+{"line":"ls '*'*","calls":[["","ls '*'*"],["","$(...) ls '*'*"]]}
+{"line":"ls '/'*","calls":[["","ls '/'*"],["","$(...) ls '/'*"]]}
+{"line":"ls ';'*","calls":[["","ls ';'*"],["","$(...) ls ';'*"]]}
+{"line":"ls ';touch PWN;'*","calls":[["","ls ';touch PWN;'*"],["","$(...) ls ';touch PWN;'*"]]}
+{"line":"ls '>PWN'*","calls":[["","ls '>PWN'*"],["","$(...) ls '>PWN'*"]]}
+{"line":"ls '`touch PWN`'?","calls":[["","ls '`touch PWN`'?"],["","$(...) ls '`touch PWN`'?"]]}
+{"line":"ls 'star*'","parsed":true,"calls":[["","ls star*"]],"stamp":"b0956b4de7a2d4f95f52e6319a1e5177192999515cca684b6891f33737a9537b"}
+{"line":"ls *","parsed":true,"calls":[["","ls *"]],"stamp":"e9c97f1c8201bf3cd8e369de3ab36b6837394d7030dd2b598d785faf1694bdbd"}
+{"line":"ls *';touch PWN;'","calls":[["","ls *';touch PWN;'"],["","$(...) ls *';touch PWN;'"]]}
+{"line":"ls *'a'","calls":[["","ls *'a'"],["","$(...) ls *'a'"]]}
+{"line":"ls *.go","parsed":true,"calls":[["","ls *.go"]],"stamp":"a6bd744c2a2d40e9e2edcf06135c30bcef106a67ca398ebbac06287587498e56"}
+{"line":"ls *.go -l","parsed":true,"calls":[["","ls *.go -l"]],"stamp":"912691d1561f30e2fb5fcf3b5fcda4f598a68d7d5c5a7fb1254676d0f2aa0e65"}
+{"line":"ls *.go ../x","parsed":true,"calls":[["","ls *.go ../x"],["","$(...) ls *.go ../x"]]}
+{"line":"ls *.go | head -n 2","parsed":true,"calls":[["","ls *.go"],["","head -n 2"]],"stamp":"236b88d9d2acc5982f67abbc8bd9d877682d2dc56893258f1e09046e977e8a67"}
+{"line":"ls *.nothing","parsed":true,"calls":[["","ls *.nothing"]],"stamp":"37cd19212ea16ab007108529b436c485f8640fd79e89f186c0a3e1708eff77cd"}
+{"line":"ls */","parsed":true,"calls":[["","ls */"]],"stamp":"8d78b049bfe5d66b2851bc8c2a5da239ce7b79febd32ae6ffb689eed4212fd50"}
+{"line":"ls */../*","parsed":true,"calls":[["","ls */../*"],["","$(...) ls */../*"]]}
+{"line":"ls */../..","parsed":true,"calls":[["","ls */../.."],["","$(...) ls */../.."]]}
+{"line":"ls *[a-z]","calls":[["","ls *[a-z]"],["","$(...) ls *[a-z]"]]}
+{"line":"ls *\\*","calls":[["","ls *\\*"],["","$(...) ls *\\*"]]}
+{"line":"ls *name","parsed":true,"calls":[["","ls *name"]],"stamp":"f73aff127b15569295ccc862fab231c255a0fc99fa152e38472c1c83252fe3c3"}
+{"line":"ls --","parsed":true,"calls":[["","ls --"]],"stamp":"c8c7f6c71dd1e51048b6eb598177c5779e1c54de718375023bf583d481daf1a0"}
+{"line":"ls -- *","parsed":true,"calls":[["","ls -- *"]],"stamp":"665f85db12119dfda92a9e2cbdb77d91b0ab4b21f0a827727bf542538f53ec14"}
+{"line":"ls -- *.go","parsed":true,"calls":[["","ls -- *.go"]],"stamp":"37e4f518a3733b78091e6f67a87cff23ca8e9b2bd42e2890af0eae4e3385966a"}
+{"line":"ls -- -n","parsed":true,"calls":[["","ls -- -n"],["","$(...) ls -- -n"]]}
+{"line":"ls -- x","parsed":true,"calls":[["","ls -- x"]],"stamp":"9ca5efdc4de9982809216365ad8b690d09db834eb025df3d6aa6b244422dd39d"}
+{"line":"ls --all .","parsed":true,"calls":[["","ls --all ."]],"stamp":"a09712abd24fe4f430eaccf28a3d3d06f369e52023f1fe15c03241d4fb3c67c6"}
+{"line":"ls --color=always","parsed":true,"calls":[["","ls --color=always"]],"stamp":"19e75d57521a870f3c195f94adb0ae309c43bd58e6e82b826ed49ec5364a54cb"}
+{"line":"ls --color=auto","parsed":true,"calls":[["","ls --color=auto"]],"stamp":"f7a154df7543aa871385bdc977f766ea63aa8a810f10958f1637fba3c09a868d"}
+{"line":"ls --time-style=long-iso -l","parsed":true,"calls":[["","ls --time-style=long-iso -l"]],"stamp":"ec801b5b689cbdac3f474e491b9aa460d70d2dcbe1f86d2b3d774c6d8b485930"}
+{"line":"ls -1 *","parsed":true,"calls":[["","ls -1 *"]],"stamp":"eb0e3ed41165b7e3492db794dc94a27bd90f8fad85e10f81ad5b72ce2d3ecef5"}
+{"line":"ls -I *.go","parsed":true,"calls":[["","ls -I *.go"],["","$(...) ls -I *.go"]]}
+{"line":"ls -I x","parsed":true,"calls":[["","ls -I x"],["","$(...) ls -I x"]]}
+{"line":"ls -R *","parsed":true,"calls":[["","ls -R *"]],"stamp":"347a28b573f73cb1f63f1489d067f634aa3ccc672eca7b002d82ff14d675e0ba"}
+{"line":"ls -R /","parsed":true,"calls":[["","ls -R /"],["","$(...) ls -R /"]]}
+{"line":"ls -R link/..","parsed":true,"calls":[["","ls -R link/.."],["","$(...) ls -R link/.."]]}
+{"line":"ls -d","parsed":true,"calls":[["","ls -d"]],"stamp":"2b6977a4089cb2e58c0a1b90f07b0182388da6c0ea312cf95599dff7df8d928a"}
+{"line":"ls -d *","parsed":true,"calls":[["","ls -d *"]],"stamp":"b9bc5c91292e87e9235c62c0f329cc6fc8cc732966d4977c7b209fc487a23bb4"}
+{"line":"ls -d */","parsed":true,"calls":[["","ls -d */"]],"stamp":"789bb3f879a9b3c49757956aa584b39721fe50324725572d5947bb40c895fcc8"}
+{"line":"ls -d */ x? -l","parsed":true,"calls":[["","ls -d */ x? -l"]],"stamp":"37001d4399b84099965478089943d69627a4917a4cebc9d65d8b4fab0007491e"}
+{"line":"ls -d ?","parsed":true,"calls":[["","ls -d ?"]],"stamp":"765f6b64d2a26c1a3b5b817d277ca31371b7d25ca360ad12cee9b161a6dfc416"}
+{"line":"ls -d ??","parsed":true,"calls":[["","ls -d ??"]],"stamp":"c6547e670d7554d58d3f9a799a93c52dcf84e20202f8915565deace8ee145768"}
+{"line":"ls -d s*","parsed":true,"calls":[["","ls -d s*"]],"stamp":"1ec7943015c2821eb64982e743aa515a5ad14ab01a0ca42e51bf8b80b35bac7d"}
+{"line":"ls -d sub/*/","parsed":true,"calls":[["","ls -d sub/*/"]],"stamp":"36c7ccc06f3a5a376c71aab8100a2c23fcc41abf08d1e2dd8c585b554b57067f"}
+{"line":"ls -l -- *","parsed":true,"calls":[["","ls -l -- *"]],"stamp":"471a09457a4cfe74ecae146dbf8234ed272c6fdf0208472bd1869665aead8a55"}
+{"line":"ls -l -- -n *.go","parsed":true,"calls":[["","ls -l -- -n *.go"],["","$(...) ls -l -- -n *.go"]]}
+{"line":"ls -l ./internal","parsed":true,"calls":[["","ls -l ./internal"]],"stamp":"32da64186d88ba4a65f6b8cdb7aab0986a80c6dfe7ed984ab306648193f48aca"}
+{"line":"ls -la","parsed":true,"calls":[["","ls -la"]],"stamp":"ca5b0f3f83acf6a0b4174044def356ef821ba422b0d4b68c0e57ff290eec3e88"}
+{"line":"ls -la *.go sub","parsed":true,"calls":[["","ls -la *.go sub"]],"stamp":"8a12127e4c0489f453433b8a37429039084943360a581e80d99c59d861a9b790"}
+{"line":"ls -la *.md","parsed":true,"calls":[["","ls -la *.md"]],"stamp":"e1e668d9d549fac0a5ec0cb385f482fad8d4da3f46082e591adcd6887c64f022"}
+{"line":"ls -la ./sub","parsed":true,"calls":[["","ls -la ./sub"]],"stamp":"18166a8e27d60478cb8cc4ebcc074293422a4911b3c683454bbbd87ad648b9f3"}
+{"line":"ls -la /","parsed":true,"calls":[["","ls -la /"],["","$(...) ls -la /"]]}
+{"line":"ls -la internal","parsed":true,"calls":[["","ls -la internal"]],"stamp":"a0346c06975b1719ff48b0f37cf3c94407db1ff5e739d86014a24862e15785df"}
+{"line":"ls -la link/../","parsed":true,"calls":[["","ls -la link/../"],["","$(...) ls -la link/../"]]}
+{"line":"ls -la sub","parsed":true,"calls":[["","ls -la sub"]],"stamp":"1e86c2c1cd77a27515a96ab5a414122d4200eafe027ce7501f22d730dc0f3ecf"}
+{"line":"ls -la | grep -v total","parsed":true,"calls":[["","ls -la"],["","grep -v total"]],"stamp":"f6d958e1926a56169a848898c8aa4da72538c786b8d0597bf7e0298445546ccc"}
+{"line":"ls -z","parsed":true,"calls":[["","ls -z"],["","$(...) ls -z"]]}
+{"line":"ls .*","parsed":true,"calls":[["","ls .*"],["","$(...) ls .*"]]}
+{"line":"ls ..","parsed":true,"calls":[["","ls .."],["","$(...) ls .."]]}
+{"line":"ls ..*","parsed":true,"calls":[["","ls ..*"],["","$(...) ls ..*"]]}
+{"line":"ls ../","parsed":true,"calls":[["","ls ../"],["","$(...) ls ../"]]}
+{"line":"ls ../*","parsed":true,"calls":[["","ls ../*"],["","$(...) ls ../*"]]}
+{"line":"ls ../x","parsed":true,"calls":[["","ls ../x"],["","$(...) ls ../x"]]}
+{"line":"ls ./../*","parsed":true,"calls":[["","ls ./../*"],["","$(...) ls ./../*"]]}
+{"line":"ls ./../..","parsed":true,"calls":[["","ls ./../.."],["","$(...) ls ./../.."]]}
+{"line":"ls ./sub/../..","parsed":true,"calls":[["","ls ./sub/../.."],["","$(...) ls ./sub/../.."]]}
+{"line":"ls /*","parsed":true,"calls":[["","ls /*"],["","$(...) ls /*"]]}
+{"line":"ls /etc","parsed":true,"calls":[["","ls /etc"],["","$(...) ls /etc"]]}
+{"line":"ls /etc/*.conf","parsed":true,"calls":[["","ls /etc/*.conf"],["","$(...) ls /etc/*.conf"]]}
+{"line":"ls /home/u/.ssh","parsed":true,"calls":[["","ls /home/u/.ssh"],["","$(...) ls /home/u/.ssh"]]}
+{"line":"ls 2>/dev/null","parsed":true,"calls":[["","ls"]],"stamp":"2020114faca730f91fb1ff6a167c5cae00b0af4d22e90facaa728ac5c15ac6f5"}
+{"line":"ls >&/home/u/.bashrc","calls":[["","ls"],["write","/home/u/.bashrc"],["","$(...) ls >&/home/u/.bashrc"]]}
+{"line":"ls >/dev/null && echo-no","parsed":true,"calls":[["","ls"],["","echo-no"]]}
+{"line":"ls >/dev/null 2>&1","parsed":true,"calls":[["","ls"]],"stamp":"a1635daa2a085b9791fc668ccdbb63c9700f9faf73536947a2dc04b0ba4aa962"}
+{"line":"ls ?","parsed":true,"calls":[["","ls ?"]],"stamp":"bc557f78cb2100da017d8f5efbf84b53955d09916891257ecd6522577c9b5e42"}
+{"line":"ls ?.go","parsed":true,"calls":[["","ls ?.go"]],"stamp":"f60d4ffe9ea6da7798e3e9485998679c0247146f9386256111f23cd23a93dfde"}
+{"line":"ls ??","parsed":true,"calls":[["","ls ??"]],"stamp":"22f437d13192402b076777c11b6234f6a90ab0bca4f8da07c6ca818420dcf459"}
+{"line":"ls ??*","parsed":true,"calls":[["","ls ??*"]],"stamp":"e49c2d99d6fcac9acf6e73ccf42a1cccadfef1645c84abe38eb9c3f7aae81120"}
+{"line":"ls ?ain.go","parsed":true,"calls":[["","ls ?ain.go"]],"stamp":"8869055c6b7334b728256d3b3ad91a0cfc07aabd9d70625b4a3ebe3d112709f9"}
+{"line":"ls Path","parsed":true,"calls":[["","ls Path"]],"stamp":"abca2b8f6abbb62e8859039eaa18a60eb4841857f39c172a1d299d07df23bed5"}
+{"line":"ls Paths","parsed":true,"calls":[["","ls Paths"]],"stamp":"8aa133b30401be07d5c95d39ee1db58c36a6693b155bf087263ac30f1a4bb0df"}
+{"line":"ls [a-z]*","calls":[["","ls [a-z]*"],["","$(...) ls [a-z]*"]]}
+{"line":"ls a b","parsed":true,"calls":[["","ls a b"]],"stamp":"6917044cffa1f6a5d7fafde15a5a747e922753b04973e8c783aacb59ee51750c"}
+{"line":"ls a*';touch PWN;'b","calls":[["","ls a*';touch PWN;'b"],["","$(...) ls a*';touch PWN;'b"]]}
+{"line":"ls etclink","parsed":true,"calls":[["","ls etclink"]],"stamp":"a9c5f1bb34196540ce21f934500e6cc2fdea832049d6dc71cd1846c0f3b8f210"}
+{"line":"ls etclink/","parsed":true,"calls":[["","ls etclink/"]],"stamp":"a25cb24ee071e92a7bceabf202e81e0b4e099d2be5c9c9e0d74b2dbdebad928a"}
+{"line":"ls etclink/*","parsed":true,"calls":[["","ls etclink/*"]],"stamp":"ee0a8c65ded8e5bee1adf8fe5b08dd340e2fc479555e2b910cb423a00eb650b9"}
+{"line":"ls inlink/../*","parsed":true,"calls":[["","ls inlink/../*"],["","$(...) ls inlink/../*"]]}
+{"line":"ls link","parsed":true,"calls":[["","ls link"]],"stamp":"3281abc5748380c206d9ff4410382b62e5ea8ae2b11afcd535d91a267bbf8118"}
+{"line":"ls link/","parsed":true,"calls":[["","ls link/"]],"stamp":"0c0941e94119e704880940b227fe6009af9348c2ef79f73ad44d78f34ef690bc"}
+{"line":"ls link/..","parsed":true,"calls":[["","ls link/.."],["","$(...) ls link/.."]]}
+{"line":"ls link/../outside","parsed":true,"calls":[["","ls link/../outside"],["","$(...) ls link/../outside"]]}
+{"line":"ls link/newname","parsed":true,"calls":[["","ls link/newname"]],"stamp":"7be0102552b6bbb2ff7eff8e9a5a2f9be104a0b68b81f6d40c8ee04536e9a18c"}
+{"line":"ls newname","parsed":true,"calls":[["","ls newname"]],"stamp":"66d403f72e9428cfd801f94d5e2c87babd420c807b45dfef0d765867bd291b8f"}
+{"line":"ls star*","parsed":true,"calls":[["","ls star*"]],"stamp":"12a57aa87fa2ea6e6d0d985d82762f910d326b91ffab78b0005c6197e637a87f"}
+{"line":"ls sub","parsed":true,"calls":[["","ls sub"]],"stamp":"2892e3994cab7b0944f6e8b96af0132ee483690281afdd62953e67cb47660bfe"}
+{"line":"ls sub/","parsed":true,"calls":[["","ls sub/"]],"stamp":"935a21333fad637b59c7159c14bc0d1f406ca466706fbb95ca589e98f1f595a8"}
+{"line":"ls sub/*","parsed":true,"calls":[["","ls sub/*"]],"stamp":"01c341376eaa3f7e849ace0b27ece1b8b2a959929df2ba9e152ff87ea738a11c"}
+{"line":"ls sub/**/../*","parsed":true,"calls":[["","ls sub/**/../*"],["","$(...) ls sub/**/../*"]]}
+{"line":"ls sub/*.go","parsed":true,"calls":[["","ls sub/*.go"]],"stamp":"f0db267677aa2be35e4d32e25d103605d67fe71b4586790dc22053094752307d"}
+{"line":"ls sub/..","parsed":true,"calls":[["","ls sub/.."],["","$(...) ls sub/.."]]}
+{"line":"ls sub/../../*","parsed":true,"calls":[["","ls sub/../../*"],["","$(...) ls sub/../../*"]]}
+{"line":"ls sub/../sub","parsed":true,"calls":[["","ls sub/../sub"],["","$(...) ls sub/../sub"]]}
+{"line":"ls {a,b}","calls":[["","ls {a,b}"],["","$(...) ls {a,b}"]]}
+{"line":"ls | cd sub","parsed":true,"calls":[["","ls"],["","cd sub"],["","$(...) cd sub"]]}
+{"line":"ls | cut -d . -f 1","parsed":true,"calls":[["","ls"],["","cut -d . -f 1"]],"stamp":"446691c0f8ec485bb6c71e2634628f0618e98f84e522fa34eb1db0087e39e986"}
+{"line":"ls | git status","parsed":true,"calls":[["","ls"],["","git status"],["","$(...) git status"]]}
+{"line":"ls ~/*","calls":[["","ls ~/*"],["","$(...) ls ~/*"]]}
+{"line":"ls ~/.ssh","calls":[["","ls ~/.ssh"],["","$(...) ls ~/.ssh"]]}
+{"line":"ls é.go","calls":[["","ls é.go"],["","$(...) ls é.go"]]}
+{"line":"main.go\nutil.go\n","calls":[["","main.go"],["","util.go"],["","$(...) main.go\nutil.go"]]}
+{"line":"main.go:// hello","parsed":true,"calls":[["","main.go:// hello"]]}
+{"line":"make check","parsed":true,"calls":[["","make check"]]}
+{"line":"my dir/x","parsed":true,"calls":[["","my dir/x"]]}
+{"line":"nil list = %v","parsed":true,"calls":[["","nil list = %v"]]}
+{"line":"no bash","parsed":true,"calls":[["","no bash"]]}
+{"line":"no bash: the call failed: %v","parsed":true,"calls":[["","no bash: the call failed: %v"]]}
+{"line":"no bash: the model is told %q","parsed":true,"calls":[["","no bash: the model is told %q"]]}
+{"line":"no call on the context","parsed":true,"calls":[["","no call on the context"]]}
+{"line":"no command","parsed":true,"calls":[["","no command"]]}
+{"line":"no ended record: %+v","parsed":true,"calls":[["","no ended record: %+v"]]}
+{"line":"no git","parsed":true,"calls":[["","no git"]]}
+{"line":"no links","parsed":true,"calls":[["","no links"]]}
+{"line":"no notice","parsed":true,"calls":[["","no notice"]]}
+{"line":"no output","parsed":true,"calls":[["","no output"]]}
+{"line":"no progress reported while the command ran","parsed":true,"calls":[["","no progress reported while the command ran"]]}
+{"line":"no sentinel last: %q","parsed":true,"calls":[["","no sentinel last: %q"]]}
+{"line":"no sentinel last: %s","parsed":true,"calls":[["","no sentinel last: %s"]]}
+{"line":"no urls","parsed":true,"calls":[["","no urls"]]}
+{"line":"notes\n","calls":[["","notes"]]}
+{"line":"notes\n[exit 0]","calls":[["","notes"],["","[exit 0]"],["","$(...) notes\n[exit 0]"]]}
+{"line":"notes.txt = %q","parsed":true,"calls":[["","notes.txt = %q"]]}
+{"line":"notice = %+v","parsed":true,"calls":[["","notice = %+v"]]}
+{"line":"notice = %+v, %v","parsed":true,"calls":[["","notice = %+v, %v"]]}
+{"line":"notice for a stop: %+v","parsed":true,"calls":[["","notice for a stop: %+v"]]}
+{"line":"notice for an end the start call reported: %+v","parsed":true,"calls":[["","notice for an end the start call reported: %+v"]]}
+{"line":"notice for an end the wait reported: %+v","parsed":true,"calls":[["","notice for an end the wait reported: %+v"]]}
+{"line":"notice for the close: %+v","parsed":true,"calls":[["","notice for the close: %+v"]]}
+{"line":"notice names call %q, want %q","parsed":true,"calls":[["","notice names call %q, want %q"]]}
+{"line":"only %d corpus lines were auto-allowed; the generator is not testing what it should","calls":[["","only %d corpus lines were auto-allowed"],["","the generator is not testing what it should"],["","$(...) only %d corpus lines were auto-allowed; the generator is not testing what it should"]]}
+{"line":"only %d of %d lines were auto-allowed; the generator is too hostile to test the auto path","calls":[["","only %d of %d lines were auto-allowed"],["","the generator is too hostile to test the auto path"],["","$(...) only %d of %d lines were auto-allowed; the generator is too hostile to test the auto path"]]}
+{"line":"out %q, err %v; want the call to fail","calls":[["","out %q, err %v"],["","want the call to fail"],["","$(...) out %q, err %v; want the call to fail"]]}
+{"line":"output = %q, %v","parsed":true,"calls":[["","output = %q, %v"]]}
+{"line":"output lacks %q: %s","parsed":true,"calls":[["","output lacks %q: %s"]]}
+{"line":"output of no process","parsed":true,"calls":[["","output of no process"]]}
+{"line":"package deep\n","calls":[["","package deep"]]}
+{"line":"package main","parsed":true,"calls":[["","package main"]]}
+{"line":"package main\n","calls":[["","package main"]]}
+{"line":"package main\n// hello\n","calls":[["","package main"],["","// hello"],["","$(...) package main\n// hello"]]}
+{"line":"package main\n// hello\n// more\n","calls":[["","package main"],["","// hello"],["","// more"],["","$(...) package main\n// hello\n// more"]]}
+{"line":"package sub\n","calls":[["","package sub"]]}
+{"line":"pwd","parsed":true,"calls":[["","pwd"]],"stamp":"1ff2d8df7871e81abbadca540316635b416527622c774992410678222a365b2f"}
+{"line":"pwd && pwd","parsed":true,"calls":[["","pwd"],["","pwd"]],"stamp":"9a3ca26440025778e370ea55762387cc28dabf876eca5e5f643ad57ecd0343d3"}
+{"line":"pwd && sh","parsed":true,"calls":[["","pwd"],["","sh"]]}
+{"line":"pwd -P","parsed":true,"calls":[["","pwd -P"],["","$(...) pwd -P"]]}
+{"line":"pwd is not stamped with its plan and facts: %s","parsed":true,"calls":[["","pwd is not stamped with its plan and facts: %s"],["","$(...) pwd is not stamped with its plan and facts: %s"]]}
+{"line":"pwd x","parsed":true,"calls":[["","pwd x"],["","$(...) pwd x"]]}
+{"line":"python triple quotes","parsed":true,"calls":[["","python triple quotes"]]}
+{"line":"python3 -I - <<'PYEOF'","calls":[["","python3 -I - <<'PYEOF'"],["","$(...) python3 -I - <<'PYEOF'"]]}
+{"line":"python3 -I - <<'PYEOF'\ns=s.replace(\"\"\"a'\"\"\",\"\"\"b\"\"\",1)\nPYEOF\necho done","calls":[["","python3 -I - <<'PYEOF'"],["","s=s.replace(\"\"\"a'\"\"\",\"\"\"b\"\"\",1)"],["","echo done"],["","$(...) python3 -I - <<'PYEOF'\ns=s.replace(\"\"\"a'\"\"\",\"\"\"b\"\"\",1)\nPYEOF\necho done"]]}
+{"line":"q\"d.go","err":"unterminated quote in command"}
+{"line":"r\\\nm x","calls":[["","r\\\nm x"],["","$(...) r\\\nm x"]]}
+{"line":"read %q = %v (%s), want Allow","calls":[["","read %q = %v (%s), want Allow"],["","$(...) read %q = %v (%s), want Allow"]]}
+{"line":"read PATH alone","parsed":true,"calls":[["","read PATH alone"]]}
+{"line":"read Path","parsed":true,"calls":[["","read Path"]]}
+{"line":"read a stamp in another case","parsed":true,"calls":[["","read a stamp in another case"]]}
+{"line":"read a stamp with the long s","parsed":true,"calls":[["","read a stamp with the long s"]]}
+{"line":"read notes.txt with read(.env) allowed = %v (%s)","calls":[["","read notes.txt with read(.env) allowed = %v (%s)"],["","$(...) read notes.txt with read(.env) allowed = %v (%s)"]]}
+{"line":"read(*.pem)","calls":[["","read(*.pem)"],["","$(...) read(*.pem)"]]}
+{"line":"read(.env)","calls":[["","read(.env)"],["","$(...) read(.env)"]]}
+{"line":"read(.env) did not open .env: %v","calls":[["","read(.env) did not open .env: %v"],["","$(...) read(.env) did not open .env: %v"]]}
+{"line":"read(.env) opened .ENV: %v","calls":[["","read(.env) opened .ENV: %v"],["","$(...) read(.env) opened .ENV: %v"]]}
+{"line":"read, write and edit still work","parsed":true,"calls":[["","read, write and edit still work"]]}
+{"line":"readOnlyArgs(%q) = false, want true","calls":[["","readOnlyArgs(%q) = false, want true"],["","$(...) readOnlyArgs(%q) = false, want true"]]}
+{"line":"readOnlyArgs(%q) = true, want false","calls":[["","readOnlyArgs(%q) = true, want false"],["","$(...) readOnlyArgs(%q) = true, want false"]]}
+{"line":"records = %+v","parsed":true,"calls":[["","records = %+v"]]}
+{"line":"records when start returned = %+v","parsed":true,"calls":[["","records when start returned = %+v"]]}
+{"line":"redactUserinfo(%q) = %q, want %q","calls":[["","redactUserinfo(%q) = %q, want %q"],["","$(...) redactUserinfo(%q) = %q, want %q"]]}
+{"line":"report %d holds %d bytes, want at most %d","parsed":true,"calls":[["","report %d holds %d bytes, want at most %d"]]}
+{"line":"rm\tx; true","calls":[["","rm\tx"],["","true"],["","$(...) rm\tx; true"]]}
+{"line":"rm -rf /","parsed":true,"calls":[["","rm -rf /"]]}
+{"line":"rm x","parsed":true,"calls":[["","rm x"]]}
+{"line":"running = %+v","parsed":true,"calls":[["","running = %+v"]]}
+{"line":"running for","parsed":true,"calls":[["","running for"]]}
+{"line":"s=s.replace(\"\"\"a'\"\"\",\"\"\"b\"\"\",1)","calls":[["","s=s.replace(\"\"\"a'\"\"\",\"\"\"b\"\"\",1)"],["","$(...) s=s.replace(\"\"\"a'\"\"\",\"\"\"b\"\"\",1)"]]}
+{"line":"safeWords(%q) = %q, %v; want %q","calls":[["","safeWords(%q) = %q, %v"],["","want %q"],["","$(...) safeWords(%q) = %q, %v; want %q"]]}
+{"line":"safeWords(%q) = %q, want not safe","calls":[["","safeWords(%q) = %q, want not safe"],["","$(...) safeWords(%q) = %q, want not safe"]]}
+{"line":"second\n","calls":[["","second"]]}
+{"line":"select f in a; do rm x; done","calls":[["","select f in a"],["","do rm x"],["","done"],["","$(...) select f in a; do rm x; done"]]}
+{"line":"session closed","parsed":true,"calls":[["","session closed"]]}
+{"line":"sh <<EOF\nrm x\nEOF","calls":[["","sh <<EOF"],["","rm x"],["","$(...) sh <<EOF\nrm x\nEOF"]]}
+{"line":"sleep 0.3; exit 3","calls":[["","sleep 0.3"],["","exit 3"],["","$(...) sleep 0.3; exit 3"]]}
+{"line":"sleep 0.5","parsed":true,"calls":[["","sleep 0.5"]]}
+{"line":"sleep 0.6","parsed":true,"calls":[["","sleep 0.6"]]}
+{"line":"sleep 0.6; echo done; exit 4","calls":[["","sleep 0.6"],["","echo done"],["","exit 4"],["","$(...) sleep 0.6; echo done; exit 4"]]}
+{"line":"sleep 0.6; head -c 20000 /dev/zero | tr '\\0' x","calls":[["","sleep 0.6"],["","head -c 20000 /dev/zero"],["","tr '\\0' x"],["","$(...) sleep 0.6; head -c 20000 /dev/zero | tr '\\0' x"]]}
+{"line":"sleep 1.5; echo late","calls":[["","sleep 1.5"],["","echo late"],["","$(...) sleep 1.5; echo late"]]}
+{"line":"sleep 30","parsed":true,"calls":[["","sleep 30"]]}
+{"line":"sleep 5","parsed":true,"calls":[["","sleep 5"]]}
+{"line":"sleep 5 & echo started","calls":[["","sleep 5"],["","echo started"],["","$(...) sleep 5 & echo started"]]}
+{"line":"sleep 5 & echo started; exit 3","calls":[["","sleep 5"],["","echo started"],["","exit 3"],["","$(...) sleep 5 & echo started; exit 3"]]}
+{"line":"ssh://***@h/x","calls":[["","ssh://***@h/x"],["","$(...) ssh://***@h/x"]]}
+{"line":"stamped pwd: %q, %v","parsed":true,"calls":[["","stamped pwd: %q, %v"]]}
+{"line":"star*name","calls":[["","star*name"],["","$(...) star*name"]]}
+{"line":"start = %q","parsed":true,"calls":[["","start = %q"]]}
+{"line":"start = %q, %v","parsed":true,"calls":[["","start = %q, %v"]]}
+{"line":"still holds its output","parsed":true,"calls":[["","still holds its output"]]}
+{"line":"stop = %q","parsed":true,"calls":[["","stop = %q"]]}
+{"line":"stop = %q, %v","parsed":true,"calls":[["","stop = %q, %v"]]}
+{"line":"stop waited on a process whose end never came","parsed":true,"calls":[["","stop waited on a process whose end never came"]]}
+{"line":"stopped by the model","parsed":true,"calls":[["","stopped by the model"]]}
+{"line":"stopped, the end never said","parsed":true,"calls":[["","stopped, the end never said"]]}
+{"line":"sub/\n","calls":[["","sub/"]]}
+{"line":"sub/*","calls":[["","sub/*"],["","$(...) sub/*"]]}
+{"line":"sub/a.go\n","calls":[["","sub/a.go"]]}
+{"line":"tail %d bytes, cut %d","parsed":true,"calls":[["","tail %d bytes, cut %d"],["read","%d"],["read","bytes,"],["read","cut"],["read","%d"]],"stamp":"09778054a4b76279d9352ea6aa81e69a89e31ee53466e34a40ef410941524b7d"}
+{"line":"tail -F main.go","parsed":true,"calls":[["","tail -F main.go"],["","$(...) tail -F main.go"]]}
+{"line":"tail -f main.go","parsed":true,"calls":[["","tail -f main.go"],["","$(...) tail -f main.go"]]}
+{"line":"tail -n 1","parsed":true,"calls":[["","tail -n 1"],["","$(...) tail -n 1"]]}
+{"line":"tail -n 1 *.go","parsed":true,"calls":[["","tail -n 1 *.go"],["","$(...) tail -n 1 *.go"]]}
+{"line":"tail -n 1 main.go","parsed":true,"calls":[["","tail -n 1 main.go"],["read","main.go"]],"stamp":"28e59e252a1583381a274e80e61fd34b0659af3f09f9edb6a8ca39c249151e26"}
+{"line":"tail -n 3 README.md","parsed":true,"calls":[["","tail -n 3 README.md"],["read","README.md"]],"stamp":"fd940d96343b03441b36e0d36d07482402dec545e9ded7f917425c3ad9c5fbc4"}
+{"line":"tail -n 99999999999999999999x main.go","parsed":true,"calls":[["","tail -n 99999999999999999999x main.go"],["","$(...) tail -n 99999999999999999999x main.go"]]}
+{"line":"text %q, want it to hold %q and no Error prefix","parsed":true,"calls":[["","text %q, want it to hold %q and no Error prefix"]]}
+{"line":"the call failed: %v","parsed":true,"calls":[["","the call failed: %v"]]}
+{"line":"the claim = %v, want refused","parsed":true,"calls":[["","the claim = %v, want refused"]]}
+{"line":"the default call failed: %v","parsed":true,"calls":[["","the default call failed: %v"]]}
+{"line":"the default description says the processes end with the call: %q","parsed":true,"calls":[["","the default description says the processes end with the call: %q"]]}
+{"line":"the default note is %q","parsed":true,"calls":[["","the default note is %q"]]}
+{"line":"the first report is not the first output:\n%q","calls":[["","the first report is not the first output:"],["","%q"],["","$(...) the first report is not the first output:\n%q"]]}
+{"line":"the hostile filter ran","parsed":true,"calls":[["","the hostile filter ran"]]}
+{"line":"the last report is not the command's output:\n%q","err":"unterminated quote in command"}
+{"line":"the line goes on after <<","calls":[["","the line goes on after <<"],["","$(...) the line goes on after <<"]]}
+{"line":"the model is told %q","parsed":true,"calls":[["","the model is told %q"]]}
+{"line":"the odd names are not listed as names: %q","parsed":true,"calls":[["","the odd names are not listed as names: %q"]]}
+{"line":"the one-shot call failed: %v","parsed":true,"calls":[["","the one-shot call failed: %v"]]}
+{"line":"the one-shot description is %q, want the default's sentences, the rule and the setsid or nohup warning","err":"unterminated quote in command"}
+{"line":"the one-shot note is %q","parsed":true,"calls":[["","the one-shot note is %q"]]}
+{"line":"the result is not the whole output:\n%q","calls":[["","the result is not the whole output:"],["","%q"],["","$(...) the result is not the whole output:\n%q"]]}
+{"line":"the start call","parsed":true,"calls":[["","the start call"]]}
+{"line":"the tool ran: %q, %v","parsed":true,"calls":[["","the tool ran: %q, %v"]]}
+{"line":"this call's processes end when the call returns","err":"unterminated quote in command"}
+{"line":"this workspace has no bash","parsed":true,"calls":[["","this workspace has no bash"]]}
+{"line":"time passes first","parsed":true,"calls":[["","time passes first"]]}
+{"line":"time rm x","parsed":true,"calls":[["","time rm x"]]}
+{"line":"timeout 5 rm x; true","calls":[["","timeout 5 rm x"],["","true"],["","$(...) timeout 5 rm x; true"]]}
+{"line":"touch /w","parsed":true,"calls":[["","touch /w"]]}
+{"line":"touch /x","parsed":true,"calls":[["","touch /x"]]}
+{"line":"touch /y","parsed":true,"calls":[["","touch /y"]]}
+{"line":"touch /z","parsed":true,"calls":[["","touch /z"]]}
+{"line":"touch PWN","parsed":true,"calls":[["","touch PWN"]]}
+{"line":"touch victim.txt","parsed":true,"calls":[["","touch victim.txt"]]}
+{"line":"two bodies, <<- strips tabs","calls":[["","two bodies, <<- strips tabs"],["","$(...) two bodies, <<- strips tabs"]]}
+{"line":"unattached list = %v","parsed":true,"calls":[["","unattached list = %v"]]}
+{"line":"unterminated quote","parsed":true,"calls":[["","unterminated quote"]]}
+{"line":"until false; do rm x; done","calls":[["","until false"],["","do rm x"],["","done"],["","$(...) until false; do rm x; done"]]}
+{"line":"use setsid or nohup to escape that","parsed":true,"calls":[["","use setsid or nohup to escape that"]]}
+{"line":"user.email=e@x","calls":[["","user.email=e@x"],["","$(...) user.email=e@x"]]}
+{"line":"user.name=n","calls":[["","user.name=n"],["","$(...) user.name=n"]]}
+{"line":"util.go\n","calls":[["","util.go"]]}
+{"line":"victim.txt was written","parsed":true,"calls":[["","victim.txt was written"]]}
+{"line":"wait %s = %q, want an error","parsed":true,"calls":[["","wait %s = %q, want an error"]]}
+{"line":"wait = %q, %v","parsed":true,"calls":[["","wait = %q, %v"]]}
+{"line":"wc --files0-from=-","parsed":true,"calls":[["","wc --files0-from=-"],["","$(...) wc --files0-from=-"]]}
+{"line":"wc --files0-from=x","parsed":true,"calls":[["","wc --files0-from=x"],["","$(...) wc --files0-from=x"]]}
+{"line":"wc -L /etc/passwd","parsed":true,"calls":[["","wc -L /etc/passwd"],["","$(...) wc -L /etc/passwd"]]}
+{"line":"wc -c ","parsed":true,"calls":[["","wc -c"],["","$(...) wc -c"]]}
+{"line":"wc -c chain1.txt","parsed":true,"calls":[["","wc -c chain1.txt"],["read","chain1.txt"]],"stamp":"794760409fcf440de86a168fabe7170270678a46997379c434baa9f6f0f5f206"}
+{"line":"wc -l","parsed":true,"calls":[["","wc -l"],["","$(...) wc -l"]]}
+{"line":"wc -l *","parsed":true,"calls":[["","wc -l *"],["","$(...) wc -l *"]]}
+{"line":"wc -l *.go","parsed":true,"calls":[["","wc -l *.go"],["","$(...) wc -l *.go"]]}
+{"line":"wc -l a.go","parsed":true,"calls":[["","wc -l a.go"],["read","a.go"]],"stamp":"d4b5f18cb65aff6205ad2257e1213f241dccf704f273f3cdbc4fe37c4f714387"}
+{"line":"wc -l main.go util.go","parsed":true,"calls":[["","wc -l main.go util.go"],["read","main.go"],["read","util.go"]],"stamp":"37debabb9e1545018d6fecce93d4c251a423a17efd93c2328c9557a2049cb1bb"}
+{"line":"wc big.log","parsed":true,"calls":[["","wc big.log"],["read","big.log"]],"stamp":"4154b8a8c4d87fb6b711a2ad9d68b95a4476ec8e6bf00c09ddda95684eeb57a7"}
+{"line":"wc main.go","parsed":true,"calls":[["","wc main.go"],["read","main.go"]],"stamp":"edfba9226a5937a7ad82bf1212aa3d334f71a98468a041935d65cca14964b794"}
+{"line":"while :; do sleep 0.05; done","calls":[["","while :"],["","do sleep 0.05"],["","done"],["","$(...) while :; do sleep 0.05; done"]]}
+{"line":"while true; do rm x; done","calls":[["","while true"],["","do rm x"],["","done"],["","$(...) while true; do rm x; done"]]}
+{"line":"with user allow rules","parsed":true,"calls":[["","with user allow rules"]]}
+{"line":"write Path","parsed":true,"calls":[["","write Path"]]}
+{"line":"write(.git/**)","calls":[["","write(.git/**)"],["","$(...) write(.git/**)"]]}
+{"line":"write(docs/**)","calls":[["","write(docs/**)"],["","$(...) write(docs/**)"]]}
+{"line":"write:$HOME/x","calls":[["","write:$HOME/x"],["","$(...) write:$HOME/x"]]}
+{"line":"x\n","calls":[["","x"]]}
+{"line":"x\"}","err":"unterminated quote in command"}
+{"line":"x;y","calls":[["","x"],["","y"],["","$(...) x;y"]]}
+{"line":"xargs rm; true","calls":[["","xargs rm"],["","true"],["","$(...) xargs rm; true"]]}
+{"line":"{","calls":[["","{"],["","$(...) {"]]}
+{"line":"{ rm x; }","calls":[["","{ rm x"],["","}"],["","$(...) { rm x; }"]]}
+{"line":"{\"action\":\"start\",\"command\":","calls":[["","{\"action\":\"start\",\"command\":"],["","$(...) {\"action\":\"start\",\"command\":"]]}
+{"line":"{\"command\":\"","err":"unterminated quote in command"}
+{"line":"{\"command\":\"pwd\",\"stamp\":\"","err":"unterminated quote in command"}
+{"line":"{\"command\":\"touch PWN\",\"stamp\":\"","err":"unterminated quote in command"}
+{"line":"|","calls":[["","$(...) |"]]}
+{"line":"| a","calls":[["","a"],["","$(...) | a"]]}
+{"line":"| git log","calls":[["","git log"],["","$(...) | git log"]]}
+{"line":"}","calls":[["","}"],["","$(...) }"]]}
+{"line":"~","calls":[["","~"],["","$(...) ~"]]}
+{"line":"~ a","calls":[["","~ a"],["","$(...) ~ a"]]}
+{"line":"é","calls":[["","é"],["","$(...) é"]]}
+{"line":"é.go","calls":[["","é.go"],["","$(...) é.go"]]}

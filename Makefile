@@ -29,6 +29,10 @@ build:
 # agentredact's secrets module, which unit filters a unit's output with,
 # is allowed as that one module and not the rest of agentredact: it
 # imports the standard library alone.
+#
+# mvdan.cc/sh, the parser of bash's grammar tools reads a command line
+# with, is allowed as its syntax package and the fileutil package that
+# one imports, and nothing else of it.
 deps:
 	@deps=$$($(GO) list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./... \
 	  | grep -v '^github.com/ChristopherDavenport/workspace-mcp' \
@@ -57,6 +61,8 @@ deps:
 	  | grep -v '^golang.org/x/sync' \
 	  | grep -v '^golang.org/x/sys/cpu$$' \
 	  | grep -v '^golang.org/x/time' \
+	  | grep -v '^mvdan.cc/sh/v3/syntax$$' \
+	  | grep -v '^mvdan.cc/sh/v3/fileutil$$' \
 	  || true); \
 	  test -z "$$deps" || { echo "module depends on: $$deps"; exit 1; }
 
