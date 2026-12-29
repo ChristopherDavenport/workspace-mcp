@@ -356,7 +356,9 @@ const staleRun = 24 * time.Hour
 // directory shares the state directory, so the number is taken by making the
 // directory, and a number that is taken (the directory exists) is passed over. So
 // is one below the highest there is: the other may have had it and evicted it, and
-// a run's number must not come to name another run. Eviction leaves the highest.
+// a run's number must not come to name another run. Eviction leaves the highest; a
+// cancelled run takes its own away, which only a third process started then can
+// see as free.
 func (p *InPlace) newRunDir() (string, error) {
 	runs := filepath.Join(p.stateDir, "runs")
 	for range 1000 {
@@ -384,48 +386,53 @@ func (p *InPlace) newRunDir() (string, error) {
 	return "", errors.New("check: no free run number")
 }
 
-// lastRun is the highest number of a run in runs, 0 when there is none.
-func lastRun(runs string) (int, error) {
+// runNumbers is the runs in runs, lowest first.
+func runNumbers(runs string) ([]int, error) {
 	ents, err := os.ReadDir(runs)
 	if err != nil {
-		return 0, err
-	}
-	last := 0
-	for _, e := range ents {
-		if n, err := strconv.Atoi(e.Name()); err == nil {
-			last = max(last, n)
-		}
-	}
-	return last, nil
-}
-
-// evict removes the output of the runs older than the last kept, but only the runs
-// this process made and those that nothing has written to for a day: a run of
-// another process on this directory that may still be writing is never removed.
-func (p *InPlace) evict() {
-	runs := filepath.Join(p.stateDir, "runs")
-	ents, err := os.ReadDir(runs)
-	if err != nil {
-		return
+		return nil, err
 	}
 	var nums []int
 	for _, e := range ents {
-		if n, err := strconv.Atoi(e.Name()); err == nil {
+		if n, err := strconv.Atoi(e.Name()); err == nil && strconv.Itoa(n) == e.Name() {
 			nums = append(nums, n)
 		}
 	}
 	slices.Sort(nums)
-	for len(nums) > p.kept {
-		n := nums[0]
-		nums = nums[1:]
-		dir := filepath.Join(runs, strconv.Itoa(n))
-		if !p.mine[n] {
-			if info, err := os.Stat(dir); err != nil || time.Since(newest(dir, info.ModTime())) < staleRun {
-				continue
-			}
+	return nums, nil
+}
+
+// lastRun is the highest number of a run in runs, 0 when there is none.
+func lastRun(runs string) (int, error) {
+	nums, err := runNumbers(runs)
+	if len(nums) == 0 {
+		return 0, err
+	}
+	return nums[len(nums)-1], err
+}
+
+// evict removes the output of the runs older than the last kept, of the runs this
+// process made and those that nothing has written to for a day. A run of another
+// process that may still be writing is not removed, nor counted: it would push out
+// the run this process has just made.
+func (p *InPlace) evict() {
+	runs := filepath.Join(p.stateDir, "runs")
+	nums, err := runNumbers(runs)
+	if err != nil {
+		return
+	}
+	at := func(n int) string { return filepath.Join(runs, strconv.Itoa(n)) }
+	nums = slices.DeleteFunc(nums, func(n int) bool {
+		if p.mine[n] {
+			return false
 		}
-		_ = os.RemoveAll(dir)
-		delete(p.mine, n)
+		info, err := os.Stat(at(n))
+		return err != nil || time.Since(newest(at(n), info.ModTime())) < staleRun
+	})
+	for len(nums) > p.kept {
+		_ = os.RemoveAll(at(nums[0]))
+		delete(p.mine, nums[0])
+		nums = nums[1:]
 	}
 }
 
