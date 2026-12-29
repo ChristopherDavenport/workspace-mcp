@@ -25,8 +25,9 @@ until it is switched to this one.
   package (with the `fileutil` it imports; `tools/shell.go` reads a bash line
   outside the safe subset with it) and the standard library.
   `agentturn` is required directly, by `internal/bind`'s binding of sets to
-  agenttool tools, which `connect` and `offer` share, and comes in through
-  `agentpolicy` too. `command` also imports agentworkspace's
+  agenttool tools, which `connect` and `offer` share, and by `tools`, whose
+  background tool names the task tools in its `tools/tasks`' words, and comes
+  in through `agentpolicy` too. `command` also imports agentworkspace's
   `checkout` and `container` (the box command's docker maker and its egress proxy) and
   `compose` (the nested module that reads a services file), with `box` and `unit`. `unit`
   imports agentworkspace's root and `container`. `internal/redact` alone
@@ -58,8 +59,6 @@ until it is switched to this one.
   read-only git queries a harness runs in a workspace for snapshots,
   status and checkout following (`checkout.go`, `gitdiff.go`,
   `gitstatus.go`).
-- `tools/taskguide`: the names and the guidance the harness gives the
-  model about work that runs as a task (the background tool's results).
 - `toolset`: what a set of tools is, apart from any harness: `Env` (what
   a set is built for), `Set` and `Builder`, and `Standard`, the standard
   set (`StandardID`, `StandardVersion`). A `Set` may carry a `Close`, which the

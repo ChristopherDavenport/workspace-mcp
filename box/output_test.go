@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/ChristopherDavenport/agenttool"
+	tasktools "github.com/ChristopherDavenport/agentturn/tools/tasks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
 	"github.com/ChristopherDavenport/workspace-mcp/tools"
-	"github.com/ChristopherDavenport/workspace-mcp/tools/taskguide"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
@@ -127,8 +127,8 @@ func TestARunningTasksOutputIsReadThroughTheBox(t *testing.T) {
 	t.Run("read on while it runs", func(t *testing.T) {
 		m := newFakeMaker(t)
 		dir, res := m.dir, start(t, m, "while [ ! -e start ]; do sleep 0.05; done; echo one; while [ ! -e go ]; do sleep 0.05; done; echo two; while [ ! -e end ]; do sleep 0.05; done")
-		if !strings.Contains(res.Output.String(), taskguide.OutputTool) {
-			t.Errorf("the first result names no %s: %q", taskguide.OutputTool, res.Output.String())
+		if !strings.Contains(res.Output.String(), tasktools.OutputTool) {
+			t.Errorf("the first result names no %s: %q", tasktools.OutputTool, res.Output.String())
 		}
 		release(t, dir, "start")
 		first, next := printed(t, res.Task, 0, 1)

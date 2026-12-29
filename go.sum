@@ -14,8 +14,8 @@ github.com/ChristopherDavenport/agenttool/mcpclient v0.0.53-0.20261229175342-49e
 github.com/ChristopherDavenport/agenttool/mcpclient v0.0.53-0.20261229175342-49e57191580b/go.mod h1:d3nN7ZYO+NKolw0MsIj3lKI+CBRSyh/wmW9vOngvJ9U=
 github.com/ChristopherDavenport/agenttool/mcpserver v0.0.53-0.20261229175342-49e57191580b h1:e3eE8mP4qJABe+UYJ5WP11JHje3MbvCdBL479u7VrhI=
 github.com/ChristopherDavenport/agenttool/mcpserver v0.0.53-0.20261229175342-49e57191580b/go.mod h1:9GanF5KRsQpydp1/PIkSeZ2V2xeENEiUtQjtV9+W8fA=
-github.com/ChristopherDavenport/agentturn v0.0.68 h1:ZCCgTK+Q0YWS9cNfwqb85izsa4jNisQ0g1Ig0tjBu9Y=
-github.com/ChristopherDavenport/agentturn v0.0.68/go.mod h1:yT6NTmuxCXjf40I2f7WHkug2lMXiBRT12bnq4HMq9gY=
+github.com/ChristopherDavenport/agentturn v0.0.69-0.20261229100834-9b181847bc7a h1:hchb9GQT4bXTPhX8OptGIde3mQGkeeZ/lzozPEBwMOA=
+github.com/ChristopherDavenport/agentturn v0.0.69-0.20261229100834-9b181847bc7a/go.mod h1:s3OiKsBQ8+xJ164AYuB6mwXhe3y3tuV5xYtfFMTNR5Q=
 github.com/ChristopherDavenport/agentworkspace v0.0.35-0.20261229102019-0950d48579b1 h1:W6xfU4x3LU/DBXA6nl2Cc/Lw9zT7sw5/gSMOO51jDNY=
 github.com/ChristopherDavenport/agentworkspace v0.0.35-0.20261229102019-0950d48579b1/go.mod h1:SvUSPNOIoOBhmtDKnGn1QBdgaDXTUwutX49JKjIkpQs=
 github.com/ChristopherDavenport/agentworkspace/compose v0.0.35-0.20261229102019-0950d48579b1 h1:flKW1LXEdW1JyavvyaXGF9TXy6bMnZO56hf+HC/SWXc=

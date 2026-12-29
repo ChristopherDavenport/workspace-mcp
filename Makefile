@@ -50,7 +50,7 @@ deps:
 	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/internal/' \
 	  | grep -v '^github.com/ChristopherDavenport/agentpolicy' \
 	  | grep -v '^github.com/ChristopherDavenport/openresponses' \
-	  | grep -v '^github.com/ChristopherDavenport/agentturn$$' \
+	  | grep -v '^github.com/ChristopherDavenport/agentturn\(/tools/tasks\)\?$$' \
 	  | grep -v '^github.com/ChristopherDavenport/agentredact/secrets$$' \
 	  | grep -v '^github.com/modelcontextprotocol/go-sdk' \
 	  | grep -v '^github.com/google/jsonschema-go' \

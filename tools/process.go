@@ -24,9 +24,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/ChristopherDavenport/agenttool"
+	tasktools "github.com/ChristopherDavenport/agentturn/tools/tasks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
-
-	"github.com/ChristopherDavenport/workspace-mcp/tools/taskguide"
 )
 
 // ProcessTool is the background tool's name.
@@ -231,8 +230,8 @@ func Process(f *Files, maxFile int64, opts ...ProcessOption) agenttool.Tool {
 	desc := "Run a long-lived command in the background in the working directory: a dev server, a watcher, or a long build, test run or release. " +
 		"Use it instead of `cmd &` in bash. A command that ends within a second answers here; one still running becomes a task: " +
 		"its end, with its exit status and the output you have not read, comes to you by itself as a message, so never sleep in bash to poll it. " +
-		"To wait for it, end your turn: its end wakes you. Look at its output early with " + taskguide.OutputTool + ", " +
-		"stop it with " + taskguide.CancelTool + ", and list it with " + taskguide.ListTool + ". Processes end with the session."
+		"To wait for it, end your turn: its end wakes you. Look at its output early with " + tasktools.OutputTool + ", " +
+		"stop it with " + tasktools.CancelTool + ", and list it with " + tasktools.ListTool + ". Processes end with the session."
 	claims := []agenttool.Option{agenttool.WithFacts(p.facts), agenttool.WithBarrier(), agenttool.WithCloser(p.close),
 		agenttool.WithTaskResumer(p.resume)}
 	t := agenttool.New(ProcessTool, desc,
@@ -259,7 +258,7 @@ func Process(f *Files, maxFile int64, opts ...ProcessOption) agenttool.Tool {
 		// (WithoutTasks) or not.
 		if p.makesTasks(ctx) {
 			return agenttool.Result{}, fmt.Errorf("action %q: the background tool only starts; a process still running is a task: "+
-				"%s lists it, %s reads it, %s stops it, and ending your turn waits for it", in.Action, taskguide.ListTool, taskguide.OutputTool, taskguide.CancelTool)
+				"%s lists it, %s reads it, %s stops it, and ending your turn waits for it", in.Action, tasktools.ListTool, tasktools.OutputTool, tasktools.CancelTool)
 		}
 		return p.run(ctx, in)
 	})
@@ -683,7 +682,7 @@ func (p *processes) startTask(ctx context.Context, r *proc) (agenttool.Result, e
 		}
 		return r.endResult(r.lateResult()), nil
 	}, func(t agenttool.Task) agenttool.Result {
-		return agenttool.Text(r.report(true) + "\n" + taskguide.Started(fmt.Sprintf("Background process [%d]", r.id), t.ID()))
+		return agenttool.Text(r.report(true) + "\n" + tasktools.Started(fmt.Sprintf("Background process [%d]", r.id), t.ID()))
 	})
 }
 

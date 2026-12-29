@@ -10,7 +10,7 @@ require (
 	github.com/ChristopherDavenport/agenttool v0.0.53-0.20261229175342-49e57191580b
 	github.com/ChristopherDavenport/agenttool/mcpclient v0.0.53-0.20261229175342-49e57191580b
 	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.53-0.20261229175342-49e57191580b
-	github.com/ChristopherDavenport/agentturn v0.0.68
+	github.com/ChristopherDavenport/agentturn v0.0.69-0.20261229100834-9b181847bc7a
 	github.com/ChristopherDavenport/agentworkspace v0.0.35-0.20261229102019-0950d48579b1
 	github.com/ChristopherDavenport/agentworkspace/compose v0.0.35-0.20261229102019-0950d48579b1
 	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.35-0.20261229102019-0950d48579b1

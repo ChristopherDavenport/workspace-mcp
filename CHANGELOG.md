@@ -70,6 +70,8 @@ versions may break the API.
 - Changed, through agentecosystem: a `fetch` below the root is given the lockfiles of its directory and of those above it; a Go fetch downloads for nested modules too, 64 at most; a uv fetch brings what the project's build asks for and refuses a `.python-version` that holds a path; a pnpm project is no longer also an npm one.
 - Fixed, through agentecosystem: a Node check that runs the package manager's `test` sets `CI=true`, so a script such as `react-scripts test` no longer watches until the check times out. Under it new snapshots are not written and a build in the script may take warnings for errors.
 - Dependencies: agentecosystem and agentecosystem/workspacemd v0.0.13-0.20261229102026-f2564fda00a0, which is not tagged yet.
+- Removed (breaking): package `tools/taskguide`. The names and the guidance are agentturn's `tools/tasks` (`ListTool`, `OutputTool`, `CancelTool`, `Started`, and the descriptions), beside the task tools themselves. The words are the same.
+- Dependencies: agentturn v0.0.69-0.20261229100834-9b181847bc7a, which is not tagged yet.
 - Dependencies: agenttool, `mcpclient` and `mcpserver` v0.0.53-0.20261229175342-49e57191580b, which is not tagged yet.
 
 ## v0.0.35 - 2026-12-29
