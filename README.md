@@ -74,7 +74,9 @@ A client that takes no tasks, as any over HTTP, is offered the tool with more
 actions: `list`, `output` (what the command printed since the last read), `wait`
 (at most 120 seconds) and `stop`, beside `start`. No message comes when the
 command ends. A client that takes tasks is offered `start` alone, since its task
-tools do the rest.
+tools do the rest. Which it is, the server reads from the session's first
+request, so a client that takes tasks declares them there (on `server/discover`)
+as well as on its calls.
 
 These flags say what a client's session records of the workspace. `--kind` is
 `local` (the default), `container` or `remote`. `--ref` is what the workspace
