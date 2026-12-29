@@ -34,6 +34,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ChristopherDavenport/agentecosystem/checks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
@@ -224,18 +225,43 @@ func (c BoxConfig) copied() (out BoxConfig, err error) {
 	if err := c.EcosystemChecks.check(); err != nil {
 		return out, err
 	}
+	if !isText(reflect.ValueOf(c)) {
+		return out, errors.New("every string of the config must be UTF-8")
+	}
 	data, err := json.Marshal(c)
 	if err != nil {
 		return out, err
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return out, err
+	return out, json.Unmarshal(data, &out)
+}
+
+// isText reports whether every string v holds is UTF-8, which JSON alone keeps.
+func isText(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.String:
+		return utf8.ValidString(v.String())
+	case reflect.Pointer, reflect.Interface:
+		return isText(v.Elem())
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if !isText(v.Field(i)) {
+				return false
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			if !isText(v.Index(i)) {
+				return false
+			}
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			if !isText(it.Key()) || !isText(it.Value()) {
+				return false
+			}
+		}
 	}
-	again, err := json.Marshal(out)
-	if err == nil && !bytes.Equal(data, again) {
-		err = errors.New("every string of the config must be UTF-8")
-	}
-	return out, err
+	return true
 }
 
 // allow adds what the command's flags allow a make to choose.
