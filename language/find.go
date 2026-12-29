@@ -166,7 +166,7 @@ func search(ctx context.Context, m *lsp.Manager, query string, name []string) (l
 	if err == nil && last.Answered && (len(res.Symbols) == 0 || len(named(last.Symbols, name)) > 0) {
 		return last, nil
 	}
-	return res, err
+	return res, nil // what the first asking found stands, though the second failed
 }
 
 // under are the symbols of the directory rel, and those outside the workspace.

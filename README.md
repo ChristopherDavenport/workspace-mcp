@@ -1047,7 +1047,7 @@ servers at most.
 - `diagnostics {file?}`: a file's, or with none those of every running server. A file
   the server has not answered for since its last change is listed as `unsettled`. With no
   file it waits until the servers have looked at what changed, a command's changes among
-  them, for 5 seconds at most (the manager's `SettleTimeout`), and says then what is
+  them, for 5 seconds at most each (the manager's `SettleTimeout`), and says then what is
   unsettled. gopls judges its whole project; the Python, TypeScript and Rust servers judge
   the files that changed or that a call named. Of an unchanged file that a change broke
   they say nothing, here or after an edit, until a call names it, and an answer with no error

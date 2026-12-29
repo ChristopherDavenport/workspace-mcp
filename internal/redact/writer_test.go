@@ -57,6 +57,7 @@ func TestPEMArmourIsNoPart(t *testing.T) {
 		{"a word of a line", account, "no service_account here", "no service_account here"},
 		{"an account's key line", account, strings.Split(account, "\n")[2], "[REDACTED S]"},
 		{"the armour of the key in it", account, "-----BEGIN PRIVATE KEY-----\n", "-----BEGIN PRIVATE KEY-----\n"},
+		{"a secret where the label stands", "-----BEGIN hunter2-----\n" + body, "-----BEGIN hunter2-----\n", "[REDACTED S]\n"},
 		{"the whole of it", account, account + ".", "[REDACTED S]."},
 	} {
 		var out sink

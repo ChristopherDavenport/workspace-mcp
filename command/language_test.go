@@ -260,6 +260,7 @@ func TestServeRealGopls(t *testing.T) {
 		t.Fatal(err)
 	}
 	for text = call("diagnostics", `{}`); strings.Contains(text, "unsettled: "); text = call("diagnostics", `{}`) {
+		time.Sleep(50 * time.Millisecond)
 	}
 	if !strings.Contains(text, "sub/new.go:3:") {
 		t.Errorf("diagnostics after a command made a file with an error: %q", text)

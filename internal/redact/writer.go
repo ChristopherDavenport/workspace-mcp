@@ -18,9 +18,10 @@ import (
 // shorter one would be found inside the server's own messages.
 const MinSecretBytes = 8
 
-// armourLine is a PEM block's first or last line. It takes no dash in the label, so
-// that a block written into one line, its newlines escaped, is not one.
-var armourLine = regexp.MustCompile(`^-----(BEGIN|END) [^-]*-----$`)
+// armourLine is a PEM block's first or last line. Its label is of
+// capitals, digits and spaces, as PEM's are: any other text there may be a secret.
+// So a block written into one line, its newlines escaped, is not one either.
+var armourLine = regexp.MustCompile(`^-----(BEGIN|END) [A-Z0-9 ]+-----$`)
 
 // lines are the lines of value that may be replaced by themselves: all but a PEM
 // block's first and last, which are no secret and which every server that reads a
