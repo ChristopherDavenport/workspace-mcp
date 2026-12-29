@@ -12,6 +12,7 @@ versions may break the API.
 - Added: the box config's `fetch_allow`, hosts by ecosystem that a `fetch` may reach beside those the ecosystem ships with, such as `{"go": ["storage.example.com"]}`. It is empty by default, so nothing widens by itself. A host is one plain name; a wildcard, scheme, port, path, IP address, a name ending in `localhost`, `localdomain`, `local`, `internal` or `svc`, or an ecosystem that is not a shipped one is an error at start. An entry opens ports 80 and 443 of the host. A config that sets it must be a file of your own outside `--dir`, as one with `servers` must. For a program of its own: `place.Ecosystems` and `place.CheckFetchHost`.
 - Added: a failed `fetch` names the hosts at which the fetch proxy may have refused it, at most five, and `fetch_allow`, where go said only `Forbidden`. They are read from what go, npm, pnpm, cargo and uv print, which a project can shape: allow only a host you know. A program that serves a box itself gives its maker's ecosystems in `box.Options.Ecosystems`.
 - Security: a file that must be your own (a config with `servers` or `fetch_allow`, `--servers`, the services file, the token file) is refused when it has a second hard link, by which it could be changed from inside the directory.
+- Fixed: when the program on an ssh remote ended before it answered, the dial could fail with `client is closing: EOF` or `file already closed`, depending on the moment. It now always says why the program ended, with its exit status and what it wrote to standard error.
 
 ## v0.0.35 - 2026-12-29
 

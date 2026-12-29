@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -359,6 +360,11 @@ func connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*conn, sha
 		opts = append(opts, mcpclient.WithRecords(handshake.MakerRecordNS))
 	}
 	c, err := mcpclient.Connect(ctx, t, opts...)
+	if st, ok := t.(*sshTransport); ok && err != nil && ctx.Err() == nil {
+		// The client asks twice, and tells of the second call alone, which
+		// finds the connection closed.
+		err = cmp.Or(st.s.lost(), err)
+	}
 	if err != nil {
 		return nil, shape{}, fmt.Errorf("executor: %w", err)
 	}

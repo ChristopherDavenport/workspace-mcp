@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeRemote is a remote of the fake ssh.
@@ -21,6 +22,8 @@ type fakeRemote struct {
 	// failure, its standard error), "banner" (what the login shell prints
 	// first) and "shell" (the login shell).
 	dir, home, bin, ssh string
+	// grace is the options', the default when zero.
+	grace time.Duration
 
 	mu   sync.Mutex
 	logs []string
@@ -147,7 +150,9 @@ func (f *fakeRemote) cached() []string {
 	return out
 }
 
-func (f *fakeRemote) options() SSHOptions { return SSHOptions{Program: f.ssh, Log: f.log} }
+func (f *fakeRemote) options() SSHOptions {
+	return SSHOptions{Program: f.ssh, Log: f.log, grace: f.grace}
+}
 
 // programFile is a local program file to copy, of this machine's platform,
 // and the provision of it.

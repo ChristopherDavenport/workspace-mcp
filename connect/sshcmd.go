@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -64,6 +65,9 @@ type SSHOptions struct {
 	// Log, when set, is told in a line of a copy of the program and of
 	// which program on the remote runs.
 	Log func(string)
+
+	// grace is sshCloseGrace when zero, and less in tests.
+	grace time.Duration
 }
 
 // sshSettings are the options every ssh of a dial takes. They keep the
