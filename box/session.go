@@ -206,13 +206,17 @@ func (s *session) start(ctx context.Context, m workspace.Made) (*connect.Remote,
 	// Without QuestionsAsResults: the box is a relay, so a question passes through to its own
 	// client, and sameListing compares the definitions exactly. And without Sets: the program
 	// in the place is the model's to reach, so no failure record of its is taken for the box's.
+	// With tasks exactly when the session's own client takes them, so that the place serves
+	// the listing the session was served.
+	noTasks := s.l.takesNoTasks()
 	r, err := connect.Connect(context.WithoutCancel(ctx), t, connect.ConnectOptions{
 		Name: o.Name, Version: o.Version, MaxReadBytes: o.MaxReadBytes,
+		NoTasks: noTasks,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("box: the place's offering: %w", err)
 	}
-	missing, err := sameListing(s.srv.rel, r, len(s.srv.o.Language.Servers) > 0)
+	missing, err := sameListing(s.srv.rel, noTasks, r, len(s.srv.o.Language.Servers) > 0)
 	if err != nil {
 		r.Close()
 		return nil, err
@@ -228,16 +232,17 @@ func (s *session) start(ctx context.Context, m workspace.Made) (*connect.Remote,
 }
 
 // sameListing says whether the place's offering x serves the sets and tools
-// the relay relays: the same sets in order, and the same tools in order, each
-// with the same definition and claims. It names the first difference.
+// the relay relays to a client that takes tasks, or to one that takes none
+// (noTasks): the same sets in order, and the same tools in order, each with the
+// same definition and claims. It names the first difference.
 //
 // With tolerant set (language servers are configured), a place whose program
 // serves no language set at all (an older program) is not an error: the
 // listing is compared without that set, and missing says the language tools
 // cannot be served from this place. A language set that is there must be the
 // same as the relay's.
-func sameListing(rel *relay, x *connect.Remote, tolerant bool) (missing bool, err error) {
-	wantSets, wantTools := rel.sets, rel.tools
+func sameListing(rel *relay, noTasks bool, x *connect.Remote, tolerant bool) (missing bool, err error) {
+	wantSets, wantTools := rel.sets, rel.tooling(noTasks)
 	sets := x.Sets()
 	if tolerant && !slices.ContainsFunc(sets, func(s handshake.SetID) bool { return s.ID == language.ID }) &&
 		slices.ContainsFunc(wantSets, func(s handshake.SetID) bool { return s.ID == language.ID }) {

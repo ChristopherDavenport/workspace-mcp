@@ -258,8 +258,7 @@ func readLimit(ceiling, asked int64, ok bool) int64 {
 
 // build builds the tools at the read limit maxRead, and the offering that
 // says them. tasks says the session takes MCP Tasks, which decides what
-// the tools say of their task's end and output (toolset.Env's Served and
-// NoTasks).
+// the background tool offers (toolset.Env's NoTasks).
 func (s *Server) build(maxRead int64, tasks bool, asked []string) (*bind.Local, handshake.Offering, error) {
 	env := s.env
 	env.MaxReadBytes = maxRead
@@ -713,7 +712,7 @@ func (b *builder) build(ss *sdk.ServerSession, req sdk.Request) (handshake.Offer
 	if err != nil {
 		return handshake.Offering{}, err
 	}
-	x, o, err := s.build(readLimit(s.ceiling, asked.MaxReadBytes, ok), takesTasks(clientCapabilities(ss, req)), asked.Sets)
+	x, o, err := s.build(readLimit(s.ceiling, asked.MaxReadBytes, ok), takesTasks(ss, req), asked.Sets)
 	if err != nil {
 		return handshake.Offering{}, err
 	}
@@ -792,10 +791,32 @@ func clientCapabilities(ss *sdk.ServerSession, req sdk.Request) *sdk.ClientCapab
 	return nil
 }
 
-// takesTasks says caps declare MCP Tasks, as mcpserver reads the
-// extension: the request's, or the session's at initialize.
-func takesTasks(caps *sdk.ClientCapabilities) bool {
-	if caps == nil {
+// tasksProtocol is the first protocol revision that has MCP Tasks,
+// mcpserver's.
+const tasksProtocol = "2026-07-28"
+
+// takesTasks says the calls of the session req starts may be made tasks, as
+// mcpserver decides it for each call: the request is of a revision that has
+// tasks and declares the extension. A client of such a revision starts a
+// session with server/discover, or with any request that names its revision and
+// capabilities, and names them on every request after; what it declares first is
+// taken for what it will. An initialize starts a session of an older revision,
+// where no call is a task whatever the client declared.
+func takesTasks(ss *sdk.ServerSession, req sdk.Request) bool {
+	var version string
+	switch r := req.(type) {
+	case *sdk.ServerRequest[*sdk.InitializeParams]:
+		return false
+	case *sdk.ServerRequest[*sdk.DiscoverParams]:
+		version = r.ProtocolVersion()
+	default:
+		// The SDK keeps those of the request that started the session.
+		if p := ss.InitializeParams(); p != nil {
+			version = p.ProtocolVersion
+		}
+	}
+	caps := clientCapabilities(ss, req)
+	if caps == nil || version < tasksProtocol {
 		return false
 	}
 	_, ok := caps.Extensions[mcpserver.TasksExtension]

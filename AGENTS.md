@@ -157,6 +157,7 @@ until it is switched to this one.
   names servers: the place's own program runs them (`serve --language-servers`),
   and a place whose program lacks the set is tolerated by `sameListing`, with the
   language tools refused by name (`guardLanguage`).
+  The relay keeps two listings (`relay.tooling`), for a session whose client takes tasks and for one whose client does not; the place is connected to with the same (`ConnectOptions.NoTasks`).
   The relay refuses (`relay.refused`, noted in the statement) a tool of the place's program named as any of the box's own tools (`ownTools`, harness sets included).
   No place belongs to another session or place (`places.go`): a session has one, by `make`, `derive {from}`
   (the maker's `Deriver`, from a place a session holds) or `reopen {place}` (`PeerPlaces`), all three through

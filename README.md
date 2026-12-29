@@ -70,6 +70,12 @@ left out. A model that wants all of a long output writes it to a file. A command
 the policy auto-allowed has a URL's credentials removed from both. A task is kept as long as it
 runs, and then ten minutes for the client to fetch its result.
 
+A client that takes no tasks, as any over HTTP, is offered the tool with more
+actions: `list`, `output` (what the command printed since the last read), `wait`
+(at most 120 seconds) and `stop`, beside `start`. No message comes when the
+command ends. A client that takes tasks is offered `start` alone, since its task
+tools do the rest.
+
 These flags say what a client's session records of the workspace. `--kind` is
 `local` (the default), `container` or `remote`. `--ref` is what the workspace
 was made from: for `container` the image's digest (`sha256:<64 hex>`), which is
@@ -608,7 +614,10 @@ process holds them all, so a place one connection holds can be derived from by a
 - **When a connection ends.** A session ends when its client deletes it, or is idle for
   `--session-idle`. A session is active, and its idle clock stops, while any holds: a request of it
   is in flight (a POST, a DELETE, or its open GET event stream), a task it started still runs (a
-  `check`, a `background` process, a return), or a process started through it is alive. The clock
+  `check`, a `background` process, a return), or a process started through it with the process
+  methods is alive. Only a client that takes tasks has tasks, and over HTTP none does: there a `check`
+  or a return is a request in flight until it ends, but a `background` process does not keep the
+  session active, and it ends with the session. The clock
   starts when none holds and again at any new activity; a session that only sent `initialize` is
   idle from then. Note that an SDK client keeps a GET stream open while it is connected, which is
   activity: a client that stays connected is not idle. At the bound a **persistent** place is *left* (no return, no

@@ -84,6 +84,12 @@ type ConnectOptions struct {
 	// trust, as box is to the program in its place, names none, and so passes
 	// no record of that server's on.
 	Sets []string
+	// NoTasks has the session take no MCP Tasks, which it does not declare: no
+	// call comes back as a task, whatever its context takes, and the executor's
+	// background tool offers its own list, output, wait and stop
+	// (tools.WithoutTasks). It is for a caller whose harness takes none, or a
+	// relay whose own client does not. Over HTTP a session takes none either way.
+	NoTasks bool
 	// RedialTimeout bounds one reconnection a Remote that Dial made
 	// makes: the Dialer's transport, the initialize and the listing. Zero
 	// is 30 seconds. A Dialer that may have much to do, as SSH's has when
@@ -339,13 +345,12 @@ func connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*conn, sha
 	}
 	// MCP Tasks (agenttool RFC 0002): a call the session takes as a task
 	// may come back as one from the executor, and its end is read over
-	// tasks/get. Not over HTTP: a server on a protocol before 2026-07-28
-	// reads the session's capabilities, not the request's, so a session
-	// that declared tasks at initialize has every call made a task, and a
-	// caller that takes none waits in the call until the process ends.
+	// tasks/get. Not over HTTP: a server that keeps sessions there, as
+	// offer's does, speaks a protocol before 2026-07-28, which has no tasks,
+	// and mcpclient would leave the extension out of its initialize.
 	// WithTasks merges the extension into the client options above, so
 	// it comes after them.
-	if !overHTTP(t) {
+	if !overHTTP(t) && !o.NoTasks {
 		opts = append(opts, mcpclient.WithTasks())
 	}
 	// What serves a harness set is the harness's own server, whose word on its
