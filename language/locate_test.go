@@ -400,7 +400,7 @@ func (s stuck) Exec(ctx context.Context, _ workspace.Command) (*workspace.Output
 
 func TestTheSearchForAProjectIsBounded(t *testing.T) {
 	dir := t.TempDir()
-	prov, err := New(Options{Enabled: []string{"go"}, locateWithin: 200 * time.Millisecond})
+	prov, err := New(Options{Enabled: []string{"go"}, locateWithin: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

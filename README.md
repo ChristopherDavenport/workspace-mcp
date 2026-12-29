@@ -915,20 +915,34 @@ servers at most.
 - At most `--language-servers-max` servers run at once (default 4, the library's; the Go
   option is `MaxRunning`): a start past it stops the one idle longest, and the result
   says so with a `stopped:` line, and `status` shows what it was stopped for.
-- `definition`, `references {include_declaration?}`, `hover`, each
-  `{file, line, column | symbol, occurrence?}`: the line is 1-based and the column
-  is in characters; `symbol` is text to find on the line.
-- `symbols {file | query}`: a file's symbols, or a search of the workspace's, across
-  the servers that are running.
-- `rename {file, line, column | symbol, new_name}`: returns the edits and applies
-  nothing; the model applies each with `edit`.
-- `diagnostics {file?}`: a file's, or with none those of every running server.
-  Nothing is pushed: no event, and nothing is attached to the result of `write`,
-  `edit` or `bash`. A file the server has not answered for since its last change is
-  listed as `unsettled`.
+- `definition`, `references {include_declaration?}`, `hover`, each `{symbol}`: a
+  name alone (`Name`, `Type.Method`, `pkg.Name`), looked for in the workspace. A
+  name several symbols have is answered with the list of them, a line each. `file`
+  narrows it to a file (which also finds a local variable) or a directory's project;
+  `line` with `symbol`, or with `column` (1-based, in characters) in its place, is a
+  position. `definition` shows the declaration's source with the comment above it, and
+  `references` the function each use is in.
+- `symbols {file | query}`: a file's symbols, or a search of the workspace's (with a
+  directory as `file`, of that project's), those of the very name first, across the servers that are running and those it starts.
+- `rename {symbol, new_name}`, with `file`, `line` and `column` as above: returns the
+  edits and applies nothing; the model applies each with `edit`.
+- `diagnostics {file?}`: a file's, or with none those of every running server. A file
+  the server has not answered for since its last change is listed as `unsettled`.
 
-A query starts the server that covers its file when the policy allows it, and
-nothing else does (`symbols` with a query and `diagnostics` with no file start none);
+Beside the set, the result of an `edit` or a `write` ends with the errors the servers
+did not have when they were last looked at: ten lines or 1 KiB at most, the edited
+file's first. That is information, and another agent's edit or a command may have made
+them. It is absent when there are none, when no running server covers the file, and when
+the server has not settled within 1.5 seconds; after that no edit waits until the server
+answers again. Before an edit at most a quarter of a second is waited for the errors that
+stand. When the manager's bound cut a list (50 of a file, 500 in all) an old error could
+pass for a new one: a file whose own was cut is not told of, and when the workspace's was,
+only the edited file is. It starts no server and fails no edit. No event is pushed, and
+`bash` says nothing.
+
+A query starts the server that covers its file when the policy allows it, and one by a
+name alone the servers at the root, or the only one there is. Nothing else does
+(`diagnostics` with no file starts none);
 a query that starts one says `started during this call: <ecosystem> <dir> (start N)` first (the servers are shared, so another session's start in the same moment is reported too). A start
 that is not allowed says so, naming the flag. A Go program that serves the set
 itself passes `command.Options.AllowStart` or builds a `language.Provider` with
@@ -948,9 +962,11 @@ Claims never say nothing (a policy reads an empty claim as one that could not sa
 `language_server:<start|stop>:<ecosystem>:<dir>` for each server (or the bare action
 when there is none, or the action is not ours), and the check tools claim
 `check:run:<name>`, `check:status` and `check:output`, beside `place:<id>` once a
-box's place is made. Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing), and a query's claim may add the file's project, which reads the file system and asks git. A query claims the file it reads, and, when the server that covers the
-file is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
-policy that allows reads does not thereby allow a start; `language_server` claims
+box's place is made. Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing), and a query's claim may add the file's project, which reads the file system and asks git. A query claims the file it reads (the workspace, for a name alone), and, for each server
+it asks that is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
+policy that allows reads does not thereby allow a start; when a start would pass the most
+that run at once, the claim adds `language_server:make-room`, since the server idle longest
+is ended for it, and a call whose claim did not say so ends none. `language_server` claims
 `language_server:<action>:<ecosystem>:<dir>` (dir `.` is the root), for each pair
 when none is named.
 
@@ -978,9 +994,7 @@ for what the model must know: `started during this call: <ecosystem> <dir> (star
 to start <pair>; at most N run at once`, `not answered: <why>` (and the state, and the
 pairs when none covers the file), `the server may be behind`, `truncated: N more` (or
 `truncated`), `unsettled: <files>`. A result is at most 100 KiB. The place statement lists the
-servers. The box does not offer the set yet: it would need the same flag on the
-place's own `serve`, a `language_servers` member in its config, and the server's
-binary in the image.
+servers.
 
 ## A remote over ssh
 

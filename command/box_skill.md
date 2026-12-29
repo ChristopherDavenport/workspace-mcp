@@ -64,7 +64,10 @@ When the box offers the language tools (`language_server`, `definition`,
 `references`, `hover`, `symbols`, `rename` and `diagnostics`), a language
 server runs inside the place to answer them. It runs the project's code to
 analyse it, and nothing starts one but a query or `language_server start`.
-Nothing is pushed to you: read diagnostics with `diagnostics` after an edit.
+Ask them by a symbol's name alone (`{"symbol": "Type.Method"}`) rather than grep
+for it: `definition` shows its source, `references` every use. While a server
+runs, an `edit` or `write` of a file it covers ends with the errors
+that were not there at the last look.
 `rename` returns the edits and applies nothing. If the place's image has no
 server for the language, `language_server status` says why it failed.
 

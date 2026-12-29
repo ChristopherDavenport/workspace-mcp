@@ -62,7 +62,8 @@ until it is switched to this one.
 - `toolset`: what a set of tools is, apart from any harness: `Env` (what
   a set is built for), `Set` and `Builder`, and `Standard`, the standard
   set (`StandardID`, `StandardVersion`). A `Set` may carry a `Close`, which the
-  executor that built it calls once at its own close. It imports `tools` only, and
+  executor that built it calls once at its own close, and a `Beside`: what it gives a
+  tool of another set when both are built (text to end its result), which `internal/bind` applies and neither set knows of. It imports `tools` only, and
   `tools` never imports it.
 - `language`: the language server tools, machine 3 of agentworkspace's
   `docs/proposals/behaviours.md`, over agentecosystem's `lsp.Manager`: the set
@@ -75,8 +76,10 @@ until it is switched to this one.
   project of a file a call names (`lsp.Locate`), when it is deeper than the pair that covers
   the file or none does, is held to git (`tools.GitTop`: a repository in the workspace that
   does not ignore it) and added (`Manager.Add`), while the claim is made and as the call
-  runs (`locate`). Tools only: nothing is pushed, no event and nothing
-  attached to a write's result. Its tools' text is one `path:line:col: text`
+  runs (`locate`). The tools about a symbol take its name alone (`find.go`). The set
+  adds, by `toolset.Beside`, the errors not there at the last look to the result of an
+  edit or a write (`edits.go`: bounded in time and size, starting no server, failing no
+  edit, silent where a cut list could make an old error look new); no event is pushed. Its tools' text is one `path:line:col: text`
   a line with a first line for what the model must know. `command`'s `serve`
   offers it with `--language-servers`, and `command.Options.AllowStart` is a
   Go caller's start policy. A server's own words (hover text, what a failed

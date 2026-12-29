@@ -2,6 +2,7 @@ package language
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -126,10 +127,14 @@ func startedLines(m lsp.Meta, before []lsp.PairStatus) []string {
 			}
 		}
 		if m.Server.Starts > prev {
-			out = append(out, fmt.Sprintf("started during this call: %s %s (start %d)", one(m.Server.Ecosystem), one(dirName(m.Server.Dir)), m.Server.Starts))
+			out = append(out, startedLine(*m.Server))
 		}
 	}
 	return append(out, stoppedLines(m)...)
+}
+
+func startedLine(s lsp.PairStatus) string {
+	return fmt.Sprintf("started during this call: %s %s (start %d)", one(s.Ecosystem), one(dirName(s.Dir)), s.Starts)
 }
 
 // stoppedLines are the header lines for the servers the manager stopped to make
@@ -160,7 +165,9 @@ func splitStopped(m lsp.Meta) (sentence, rest string) {
 	return strings.Join(m.Stopped, ", "), m.Message
 }
 
-func locationLines(m lsp.Meta, locs []lsp.Location, none string) []string {
+// locationLines are the locations a line each, with what each lies in when in
+// says it.
+func locationLines(m lsp.Meta, locs []lsp.Location, in []string, none string) []string {
 	lines, ok := header(m)
 	if !ok {
 		return lines
@@ -168,8 +175,12 @@ func locationLines(m lsp.Meta, locs []lsp.Location, none string) []string {
 	if len(locs) == 0 {
 		return append(lines, none)
 	}
-	for _, l := range locs {
-		lines = append(lines, locationLine(l))
+	for i, l := range locs {
+		s := locationLine(l)
+		if i < len(in) && in[i] != "" {
+			s += "  [in " + one(in[i]) + "]"
+		}
+		lines = append(lines, s)
 	}
 	return lines
 }
@@ -206,19 +217,55 @@ func symbolLines(r lsp.SymbolsResult) []string {
 		return append(lines, "no symbols found")
 	}
 	for _, s := range r.Symbols {
-		l := fmt.Sprintf("%s:%d:%d: %s %s", one(s.File), s.Line, s.Column, one(s.Kind), one(s.Name))
-		if s.Container != "" {
-			l += " (in " + one(s.Container) + ")"
-		}
+		l := symbolLine(s)
 		if s.Detail != "" {
 			l += " " + one(s.Detail)
-		}
-		if s.Outside {
-			l += "  [outside the workspace]"
 		}
 		lines = append(lines, l)
 	}
 	return lines
+}
+
+func symbolLine(s lsp.Symbol) string {
+	l := fmt.Sprintf("%s:%d:%d: %s %s", one(s.File), s.Line, s.Column, one(s.Kind), one(s.Name))
+	if s.Container != "" {
+		l += " (in " + one(s.Container) + ")"
+	}
+	if s.Outside {
+		l += "  [outside the workspace]"
+	}
+	return l
+}
+
+// maxLike is the most symbols listed for a query beyond those of its very name:
+// a server's search is fuzzy, and its tail is noise.
+const maxLike = 30
+
+// foundLines are the answer to a search of the workspace's symbols, those of the
+// very name first, each with its source line.
+func (t *toolkit) foundLines(m *lsp.Manager, r lsp.SymbolsResult, query string) []string {
+	lines, ok := header(r.Meta)
+	if !ok {
+		return append(lines, notRunning(m)...)
+	}
+	if len(r.Symbols) == 0 {
+		return append(append(lines, "no symbols found"), notRunning(m)...)
+	}
+	var same []lsp.Symbol
+	if name := nameParts(query); len(name) > 0 {
+		same = named(r.Symbols, name)
+	}
+	named := len(same)
+	like := slices.DeleteFunc(slices.Clone(r.Symbols), func(s lsp.Symbol) bool { return slices.Contains(same, s) })
+	if n := len(like) - maxLike; n > 0 {
+		lines = append(lines, fmt.Sprintf("truncated: %d more names only like it", n))
+		like = like[:maxLike]
+	}
+	if n := named - maxNamed; n > 0 {
+		lines = append(lines, fmt.Sprintf("truncated: %d more of that very name", n))
+		same = same[:maxNamed]
+	}
+	return append(lines, t.symbolLines(append(same, like...))...)
 }
 
 func renameLines(r lsp.RenameResult) []string {

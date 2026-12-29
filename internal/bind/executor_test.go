@@ -146,3 +146,36 @@ func TestAHarnessSetIsHiddenUntilAsked(t *testing.T) {
 		t.Errorf("a call after the ask: %v", err)
 	}
 }
+
+func TestASetHasSomethingForAnothersTool(t *testing.T) {
+	var closed atomic.Int32
+	var seen []string
+	never := func(context.Context, json.RawMessage) func(context.Context) string {
+		t.Error("a set's own tool, or none, was given something beside")
+		return nil
+	}
+	x, err := Build(toolset.Env{}, setOf("a", "1", namedTool("edit", &closed)), func(toolset.Env) (toolset.Set, error) {
+		return toolset.Set{ID: "b", Version: "1", Tools: []agenttool.Tool{namedTool("ask", &closed)}, Beside: []toolset.Beside{
+			{Tool: "edit", Around: func(_ context.Context, args json.RawMessage) func(context.Context) string {
+				seen = append(seen, string(args))
+				return func(context.Context) string { return "told after" }
+			}},
+			{Tool: "edit", Around: func(context.Context, json.RawMessage) func(context.Context) string { return nil }},
+			{Tool: "ask", Around: never},
+			{Tool: "none such", Around: never},
+		}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.Call(context.Background(), Call{Tool: "ask", Call: agenttool.Call{ID: "0", Args: json.RawMessage(`{}`)}}); err != nil {
+		t.Error(err)
+	}
+	res, err := x.Call(context.Background(), Call{Tool: "edit", Call: agenttool.Call{ID: "1", Args: json.RawMessage(`{"n":1}`)}})
+	if err != nil || !strings.HasSuffix(res.Output.Text, "\ntold after") || len(seen) != 1 || seen[0] != `{"n":1}` {
+		t.Errorf("the call gave %q, %v, seen %v", res.Output.Text, err, seen)
+	}
+	if err := x.Close(); err != nil || closed.Load() != 2 {
+		t.Errorf("closed %d of 2, %v", closed.Load(), err)
+	}
+}

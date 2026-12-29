@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,7 +27,8 @@ func TestMain(m *testing.M) {
 
 // fakeServer reads LSP messages from in and answers on out until exit. A file
 // whose text holds BAD gets an error at each such line; SLOW publishes nothing;
-// DIE in a file makes definition end the process.
+// DIE in a file makes definition end the process; ECHO makes it answer with the
+// position asked; "BREAKS name" is an error in the file of that name.
 func fakeServer(in io.Reader, out io.Writer) {
 	r := bufio.NewReader(in)
 	texts := map[string]string{}
@@ -40,6 +43,7 @@ func fakeServer(in io.Reader, out io.Writer) {
 	rng := func(line, from, to int) map[string]any {
 		return map[string]any{"start": map[string]any{"line": line, "character": from}, "end": map[string]any{"line": line, "character": to}}
 	}
+	breaks := regexp.MustCompile(`BREAKS (\S+)`)
 	publish := func(uri string, version int) {
 		text := texts[uri]
 		if strings.Contains(text, "SLOW") {
@@ -54,6 +58,11 @@ func fakeServer(in io.Reader, out io.Writer) {
 			}
 		}
 		write(map[string]any{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": map[string]any{"uri": uri, "version": version, "diagnostics": diags}})
+		if m := breaks.FindStringSubmatch(text); m != nil {
+			write(map[string]any{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": map[string]any{"uri": root + "/" + m[1], "diagnostics": []map[string]any{
+				{"range": rng(0, 0, 3), "severity": 1, "source": "fake", "code": "E2", "message": "broken by another file"},
+			}}})
+		}
 	}
 	for {
 		length := -1
@@ -92,7 +101,12 @@ func fakeServer(in io.Reader, out io.Writer) {
 			ContentChanges []struct {
 				Text string `json:"text"`
 			} `json:"contentChanges"`
-			NewName string `json:"newName"`
+			NewName  string `json:"newName"`
+			Query    string `json:"query"`
+			Position struct {
+				Line      int `json:"line"`
+				Character int `json:"character"`
+			} `json:"position"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
 		uri := p.TextDocument.URI
@@ -116,6 +130,10 @@ func fakeServer(in io.Reader, out io.Writer) {
 			if strings.Contains(texts[uri], "NL") {
 				uri = root + "/a%0Ab.go"
 			}
+			if strings.Contains(texts[uri], "ECHO") {
+				reply(msg.ID, map[string]any{"uri": uri, "range": rng(p.Position.Line, p.Position.Character, p.Position.Character+1)})
+				continue
+			}
 			reply(msg.ID, map[string]any{"uri": uri, "range": rng(1, 5, 10)})
 		case "textDocument/references":
 			reply(msg.ID, []map[string]any{{"uri": uri, "range": rng(1, 5, 10)}, {"uri": uri, "range": rng(2, 8, 13)}})
@@ -132,7 +150,8 @@ func fakeServer(in io.Reader, out io.Writer) {
 			}
 			reply(msg.ID, []map[string]any{{"name": name, "kind": 12, "range": rng(1, 0, 40), "selectionRange": rng(1, 5, 10)}})
 		case "workspace/symbol":
-			reply(msg.ID, []map[string]any{{"name": "World", "kind": 12, "location": map[string]any{"uri": root + "/a.go", "range": rng(2, 4, 5)}}})
+			found := []map[string]any{{"name": "World", "kind": 12, "location": map[string]any{"uri": root + "/a.go", "range": rng(2, 4, 5)}}}
+			reply(msg.ID, append(found, fakeFuncs(strings.TrimPrefix(root, "file://"), p.Query)...))
 		case "textDocument/rename":
 			reply(msg.ID, map[string]any{"changes": map[string]any{uri: []map[string]any{
 				{"range": rng(1, 5, 10), "newText": p.NewName},
@@ -148,4 +167,33 @@ func fakeServer(in io.Reader, out io.Writer) {
 			}
 		}
 	}
+}
+
+var fakeFunc = regexp.MustCompile(`^func (?:\(\w+ \*?(\w+)\) )?(\w+)`)
+
+// fakeFuncs are the functions and methods of the files in dir whose name holds
+// the last part of query, named and held as gopls does: a method T.M, in the
+// import path of its package.
+func fakeFuncs(dir, query string) []map[string]any {
+	query = query[strings.LastIndexByte(query, '.')+1:]
+	var out []map[string]any
+	_ = filepath.WalkDir(dir, func(name string, _ os.DirEntry, _ error) error {
+		if filepath.Ext(name) != ".go" {
+			return nil
+		}
+		b, _ := os.ReadFile(name)
+		rel, _ := filepath.Rel(dir, filepath.Dir(name))
+		for i, l := range strings.Split(string(b), "\n") {
+			m := fakeFunc.FindStringSubmatch(l)
+			if m == nil || !strings.Contains(m[2], query) {
+				continue
+			}
+			own := strings.TrimPrefix(m[1]+"."+m[2], ".")
+			at := map[string]any{"line": i, "character": strings.LastIndex(m[0], m[2])}
+			out = append(out, map[string]any{"name": own, "kind": 12, "containerName": strings.TrimSuffix("example.com/m/"+rel, "/."),
+				"location": map[string]any{"uri": "file://" + name, "range": map[string]any{"start": at, "end": at}}})
+		}
+		return nil
+	})
+	return out
 }

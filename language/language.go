@@ -1,10 +1,11 @@
 // Package language serves language servers to a model as tools: machine 3 of
 // agentworkspace's docs/proposals/behaviours.md, over agentecosystem's lsp
 // package. The tools are language_server (status, start, stop), definition,
-// references, hover, symbols, rename and diagnostics. They are reads and
-// nothing is pushed: no event, and nothing attached to the result of write,
-// edit or bash. A server is started only by a query or by language_server
-// start, and only when the policy of the server's own configuration allows
+// references, hover, symbols, rename and diagnostics. They are reads, and take a
+// symbol by its name alone (find.go). Beside them, the result of an edit or a
+// write ends with the errors the servers did not have at the last look, when one
+// that runs covers the file (edits.go); no event is pushed. A server is started only by a query or by
+// language_server start, and only when the policy of the server's own configuration allows
 // it, since a language server runs the project's code to analyse it.
 //
 // A claim's rewrite carries in the stamp what its call may start, and the call
@@ -20,6 +21,7 @@ package language
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -40,7 +42,7 @@ import (
 // how its tools behave, changes Version.
 const (
 	ID      = "workspace-mcp/language"
-	Version = "1"
+	Version = "2"
 )
 
 // Flag is the command line flag that enables language servers, which a refused
@@ -153,6 +155,7 @@ func (t *toolkit) locate(ctx context.Context, m *lsp.Manager, rel string) {
 	switch _, err := tools.GitTop(ctx, t.files, dirName(pr.Dir)); {
 	case ctx.Err() != nil:
 	case err == nil:
+		pr, _ = prompt(pr)
 		_ = m.Add(pr) // at the manager's bound none is added
 	case errors.Is(err, tools.ErrTreeIgnored), errors.Is(err, tools.ErrTreeWithheld), errors.Is(err, tools.ErrNotRepo):
 		e.st.keepNotAdded(pr.Dir, err)
@@ -292,7 +295,7 @@ func (p *Provider) Offered(ws workspace.Workspace) bool {
 
 // Notes are the notes the place statement carries for the set: the pairs
 // discovery found, what it cut, noted or did not know, what starts a server and
-// what a server does, and how diagnostics are read. They are the server's own
+// what a server does, and when to ask one. They are the server's own
 // words, so they are made. Taking them makes the manager, which runs discovery
 // and starts nothing.
 func (p *Provider) Notes(ctx context.Context, ws workspace.Workspace) []workspace.Note {
@@ -317,7 +320,7 @@ func (p *Provider) Notes(ctx context.Context, ws workspace.Workspace) []workspac
 			note("%s", l)
 		}
 	}
-	note("a language server runs the project's code to analyse it; nothing starts one but a query or language_server start; diagnostics are read with the diagnostics tool, never pushed")
+	note("for %s code, ask definition, references and symbols by a symbol's name rather than grep for it: who calls it, where it is and its source; a server runs the project's code to analyse it, nothing starts one but a query or language_server start, and while it runs an edit of a file it covers ends with the errors not there at the last look", strings.Join(p.o.Enabled, ", "))
 	return out
 }
 
@@ -342,6 +345,10 @@ func reportLines(r lsp.DiscoverReport) []string {
 	return out
 }
 
+// readOnly are the tools that only look, which an agent that only reads is given:
+// a query returns what the server says, and rename the edits, applying none.
+var readOnly = []string{toolDefinition, toolReferences, toolHover, toolSymbols, toolRename, toolDiagnostics}
+
 // Builder is the language set's builder: the tools over the shared manager. The
 // session's workspace must be able to start a process (Offered).
 func (p *Provider) Builder() toolset.Builder {
@@ -358,8 +365,13 @@ func (p *Provider) Builder() toolset.Builder {
 		if files == nil {
 			files = tools.NewFiles(ws)
 		}
-		t := &toolkit{p: p, files: files, ws: st}
-		return toolset.Set{ID: ID, Version: Version, Tools: t.tools()}, nil
+		ctx, stop := context.WithCancel(context.Background())
+		t := &toolkit{p: p, files: files, ws: st, looks: looks{ctx: ctx, one: make(chan struct{}, 1)}}
+		return toolset.Set{ID: ID, Version: Version, Tools: t.tools(), ReadOnly: slices.Clone(readOnly), Beside: t.beside(), Close: func() error {
+			stop()
+			t.looks.one <- struct{}{} // the look that ran has ended, and none follows
+			return nil
+		}}, nil
 	}
 }
 
@@ -393,14 +405,41 @@ func (p *Provider) build(ctx context.Context, ws workspace.Starter, st *entrySta
 	if err != nil {
 		return nil, rep, fmt.Errorf("language server discovery: %w", err)
 	}
+	for i := range pairs {
+		var note string
+		if pairs[i], note = prompt(pairs[i]); note != "" {
+			rep.Notes = append(rep.Notes, note)
+		}
+	}
+	var m *lsp.Manager
 	o := p.o.LSP
-	o.Allow = func(ctx context.Context, pr lsp.Pair) error { return p.allow(ctx, st, pr) }
+	o.Allow = func(ctx context.Context, pr lsp.Pair) error {
+		if may, ok := ctx.Value(startsKey{}).(starts); ok && may.stamped && !may.room && slices.Contains(may.pairs, pairKey(pr)) && p.full(m, 1) {
+			return errNoRoom
+		}
+		return p.allow(ctx, st, pr)
+	}
 	o.StartHint, o.StopHint = startHint, stopHint
 	if p.o.MaxRunning != 0 {
 		o.MaxRunning = p.o.MaxRunning
 	}
-	m, err := lsp.NewManager(ws, pairs, o)
+	m, err = lsp.NewManager(ws, pairs, o)
 	return m, rep, err
+}
+
+// prompt is pr, whose server says at once what a change broke elsewhere: gopls
+// waits a second after a change before it looks past the changed package, for a
+// person who types, and an edit's result would miss it. Options the pair has are
+// left as they are, and the note says so.
+func prompt(pr lsp.Pair) (lsp.Pair, string) {
+	if pr.Ecosystem != "go" {
+		return pr, ""
+	}
+	if len(pr.InitializationOptions) > 0 {
+		return pr, "go " + dirName(pr.Dir) + ": diagnosticsDelay is not set to 0, since the server has options of its own: an edit's result may miss errors in other packages"
+	}
+	pr.InitializationOptions = json.RawMessage(`{"diagnosticsDelay":"0s"}`)
+	return pr, ""
 }
 
 // OwnedBuilder is Builder for a harness that builds the language set in process
@@ -412,7 +451,8 @@ func (p *Provider) OwnedBuilder() toolset.Builder {
 	return func(e toolset.Env) (toolset.Set, error) {
 		set, err := b(e)
 		if err == nil {
-			set.Close = p.Close
+			end := set.Close
+			set.Close = func() error { return errors.Join(end(), p.Close()) }
 		}
 		return set, err
 	}
@@ -565,6 +605,21 @@ func (p *Provider) allow(ctx context.Context, st *entryState, pr lsp.Pair) error
 		st.refused[key] = err.Error()
 	}
 	return err
+}
+
+// full says that starting n servers more would pass the most that run at once, so
+// that a server is ended for them.
+func (p *Provider) full(m *lsp.Manager, n int) bool {
+	limit := cmp.Or(p.o.MaxRunning, p.o.LSP.MaxRunning, 4) // 4 is the manager's default
+	if limit < 0 || n == 0 {
+		return false
+	}
+	for _, s := range m.Status() {
+		if s.State == lsp.StateStarting || s.State == lsp.StateReady {
+			limit--
+		}
+	}
+	return n > limit
 }
 
 // decide asks the policy.
