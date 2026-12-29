@@ -227,9 +227,8 @@ func init() {
 // gitArgsOK reports whether the arguments after a git subcommand are
 // read-only, as gitSpec describes, and every revision or path names
 // something inside the workspace.
-func gitArgsOK(sub string, args []string, cwd string, v view) (bool, string, []string) {
+func gitArgsOK(sub string, spec gitSpec, args []string, cwd string, v view) (bool, string, []string) {
 	var paths []string
-	spec := gitSpecs[sub]
 	list := len(spec.listFlags) == 0
 	for _, a := range args {
 		for _, f := range spec.listFlags {
@@ -322,10 +321,11 @@ func gitStage(w []string, cwd string, v view) (ok bool, why string, paths []stri
 		ok, why := gitConfigArgs(w[2:])
 		return ok, why, nil
 	}
-	if _, known := gitSpecs[sub]; !known {
+	spec, known := gitSpecs[sub]
+	if !known {
 		return true, "", nil // not a command this check governs
 	}
-	ok, why, paths = gitArgsOK(sub, w[2:], cwd, v)
+	ok, why, paths = gitArgsOK(sub, spec, w[2:], cwd, v)
 	if sub != "diff" && sub != "log" && sub != "show" && sub != "blame" {
 		paths = nil // names and not contents: ls-files, status, tag ...
 	}
@@ -337,10 +337,7 @@ func gitStage(w []string, cwd string, v view) (ok bool, why string, paths []stri
 func gitArgsOKNoPos(args []string, cwd string, v view) (bool, string) {
 	spec := gitSpecs["log"]
 	spec.positional = false
-	saved := gitSpecs["log"]
-	gitSpecs["log"] = spec
-	defer func() { gitSpecs["log"] = saved }()
-	ok, why, _ := gitArgsOK("log", args, cwd, v)
+	ok, why, _ := gitArgsOK("log", spec, args, cwd, v)
 	return ok, why
 }
 
