@@ -151,8 +151,8 @@ func TestCancellingTheTaskStopsTheProcess(t *testing.T) {
 	}
 }
 
-// The model is offered one set of verbs: background
-// only starts, its description points at the task tools, and under a
+// Where a process becomes a task the model is offered one set of verbs:
+// background only starts, its description points at the task tools, and under a
 // harness that takes tasks the old list, output, wait and stop are
 // refused with the task tool to use instead. Without tasks they still
 // answer (process_test.go).
