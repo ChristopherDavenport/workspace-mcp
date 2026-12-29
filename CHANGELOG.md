@@ -5,6 +5,10 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed, through agentworkspace v0.0.34 (with `compose`, `mcpworkspace` and `tunnel`): in a box over a folder where no ecosystem is detected, commands run with the image's PATH, so a `go`, `cargo` or `node` that the image keeps outside the system directories is found. They had the system directories alone. A persistent place made before this keeps the old PATH until it is made again.
+
 ## v0.0.32 - 2026-12-29
 
 - Fixed: through a box, the task of a command `background` leaves running is served under the id that the call's text names. It was served under another one, so a client that used the id in the text was told that there is no such task. A task whose id is not a plain one (letters, digits, `-` and `_`, at most 128 bytes), or is that of a task still served, gets a fresh id as before.
