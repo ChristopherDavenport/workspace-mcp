@@ -13,6 +13,10 @@ import (
 // maxRefusedHosts is how many hosts a failed fetch names.
 const maxRefusedHosts = 5
 
+// refusedWithin is how many lines after its URL the refusal of a tool that prints them
+// apart may stand: cargo's for a git dependency is the seventh.
+const refusedWithin = 8
+
 // refusedURL takes the host of a URL on a port an entry of fetch_allow opens. The host
 // ends at the port or the path, so one with user information, whose host stands after
 // the @, does not match.
@@ -25,14 +29,17 @@ type refusal struct {
 	url *regexp.Regexp
 	// then is the later line that says it was refused; nil where url says both.
 	then *regexp.Regexp
+	// not is a line that holds words of a dependency's own, whatever else it holds.
+	not *regexp.Regexp
 }
 
 var refusals = map[string]refusal{
-	"go":    {url: regexp.MustCompile(`\bGet "` + refusedURL + `/[^"\s]*": Forbidden$`)},
-	"npm":   {url: regexp.MustCompile(`^npm (?:error|ERR!) 403 403 Forbidden - GET ` + refusedURL + `/\S*$`)},
-	"pnpm":  {url: regexp.MustCompile(`^\s*ERR_PNPM_FETCH_403\s+GET ` + refusedURL + `/\S*: Forbidden - 403$`)},
-	"cargo": {regexp.MustCompile("^\\s*(?:failed to download from `|unable to update )" + refusedURL + "/\\S*$"), regexp.MustCompile(`CONNECT tunnel failed, response 403\b`)},
-	"uv":    {regexp.MustCompile("Failed to fetch: `" + refusedURL + "/[^`\\s]*`$"), regexp.MustCompile(`tunnel error: unsuccessful$`)},
+	"go":  {url: regexp.MustCompile(`\bGet "` + refusedURL + `/[^"\s]*": Forbidden$`), not: regexp.MustCompile(`is deprecated:|retracted`)},
+	"npm": {url: regexp.MustCompile(`^npm (?:error|ERR!) 403 403 Forbidden - GET ` + refusedURL + `/\S*$`)},
+	// The spaces around pnpm's code are thin ones, which \s is not.
+	"pnpm":  {url: regexp.MustCompile(`^[\s\p{Z}]*ERR_PNPM_FETCH_403[\s\p{Z}]+GET ` + refusedURL + `/\S*: Forbidden - 403$`)},
+	"cargo": {url: regexp.MustCompile("^\\s*(?:failed to download from `|unable to update )" + refusedURL + "/\\S*$"), then: regexp.MustCompile(`CONNECT tunnel failed, response 403\b`)},
+	"uv":    {url: regexp.MustCompile("Failed to fetch: `" + refusedURL + "/[^`\\s]*`$"), then: regexp.MustCompile(`tunnel error: unsuccessful$`)},
 }
 
 // nameRefused adds to a failed fetch the hosts at which it may have been refused, and the
@@ -66,10 +73,16 @@ func (s *Server) nameRefused(r *workspace.FetchResult, ecosystem string) {
 	var hosts []string
 	more := 0
 	last := "" // the host of the last URL line, until a line says it was refused
+	left := 0  // how many lines that may still take
 	for line := range strings.Lines(r.Output) {
 		line = strings.TrimRight(line, "\r\n")
+		if form.not != nil && form.not.MatchString(line) {
+			continue
+		}
 		if m := form.url.FindStringSubmatch(line); m != nil {
-			last = strings.ToLower(m[1])
+			last, left = strings.ToLower(m[1]), refusedWithin
+		} else if left--; left < 0 {
+			last = ""
 		}
 		if last == "" || form.then != nil && !form.then.MatchString(line) {
 			continue

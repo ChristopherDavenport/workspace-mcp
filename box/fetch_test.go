@@ -131,7 +131,7 @@ func TestAFailedFetchNamesWhereItMayHaveBeenRefused(t *testing.T) {
 	const (
 		goLine = `go: github.com/a/b@v1.4.3: Get "https://%s/x/a-b-v1.4.3.zip?Expires=1&Signature=w": Forbidden` + "\n"
 		npm    = "npm error code E403\nnpm error 403 403 Forbidden - GET https://%s/a/-/a-1.0.0.tgz\nnpm error 403 In most cases, you or one of your dependencies are requesting\n"
-		pnpm   = " ERR_PNPM_FETCH_403  GET https://%s/a/-/a-1.0.0.tgz: Forbidden - 403\n\nThis error happened while installing a direct dependency of /x\n"
+		pnpm   = "\u2009ERR_PNPM_FETCH_403\u2009 GET https://%s/a/-/a-1.0.0.tgz: Forbidden - 403\n\nThis error happened while installing a direct dependency of /x\n"
 		cargo  = "error: failed to get `a`\n\nCaused by:\n  failed to download from `https://%s/config.json`\n\nCaused by:\n  [56] Failure when receiving data from the peer (CONNECT tunnel failed, response 403)\n"
 		git    = "Caused by:\n  unable to update https://%s/a.git\n\nCaused by:\n  if a proxy or similar is necessary `net.git-fetch-with-cli` may help here\n  https://doc.rust-lang.org/cargo/reference/config.html\n\nCaused by:\n  [56] Failure when receiving data from the peer (CONNECT tunnel failed, response 403); class=Net (12)\n"
 		uv     = "  × Failed to download `a`\n  ├─▶ Failed to fetch: `https://%s/a-1.0-py3-none-any.whl`\n  ├─▶ client error (Connect)\n  ╰─▶ tunnel error: unsuccessful\n"
@@ -162,6 +162,10 @@ func TestAFailedFetchNamesWhereItMayHaveBeenRefused(t *testing.T) {
 		{"a name that looks like another", "go", at(goLine, "xn--gthub-n4a.com"), "xn--gthub-n4a.com"},
 
 		{"words of a build script", "cargo", "tunnel docs at https://evil.example.com\n403 forbidden https://evil.example.com/x\n", ""},
+		{"words of a deprecation", "go", `go: module evil.example.com/m is deprecated: Get "https://evil.example.com/x": Forbidden` + "\n", ""},
+		{"words of a retraction", "go", `go: warning: evil.example.com/m@v1.0.0: retracted by module author: Get "https://evil.example.com/x": Forbidden` + "\n", ""},
+		{"a refusal far from the URL, cargo", "cargo", "  failed to download from `https://evil.example.com/x`\n" + strings.Repeat("Compiling a\n", 8) + "(CONNECT tunnel failed, response 403)\n", ""},
+		{"a refusal far from the URL, uv", "uv", "Failed to fetch: `https://evil.example.com/x`\n" + strings.Repeat("a\n", 8) + "tunnel error: unsuccessful\n", ""},
 		{"a URL and no refusal", "uv", "Failed to fetch: `https://files.example.org/a.whl`\nclient error (Connect): timed out\n", ""},
 		{"another tool's form", "go", at(npm, "evil.example.com"), ""},
 		{"user information", "npm", at(npm, "github.com@evil.example.net", "github.com:443@evil.example.net"), ""},

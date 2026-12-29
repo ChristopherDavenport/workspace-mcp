@@ -396,7 +396,7 @@ func TestAFileWithASecondHardLinkIsRefused(t *testing.T) {
 		if err := os.Link(path, filepath.Join(t.TempDir(), "other")); err != nil {
 			t.Skipf("no hard links here: %v", err)
 		}
-		if _, err := loadBoxConfig(path); err == nil || !strings.Contains(err.Error(), "it has 2 hard links") {
+		if _, err := loadBoxConfig(path); err == nil || !strings.Contains(err.Error(), "it has 2 hard links") || !strings.Contains(err.Error(), "cp f f.new && mv f.new f") {
 			t.Errorf("%s: error %v, want a refusal that names the hard links", name, err)
 		}
 	}

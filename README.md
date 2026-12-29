@@ -225,8 +225,9 @@ proxy at each connection. An ecosystem that is not a shipped one is an error at
 start. Allow only a host you trust with what the project holds: a fetch runs the
 ecosystem's tools over the project's manifests, which could name an address there.
 For that reason a config with `fetch_allow` must be a file of yours, not a link,
-with no second hard link, not writable by others and outside `--dir`, and no file of a project can set it. It holds
-for places made after it: a persistent place keeps the hosts of its first make.
+with no second hard link, not writable by others and outside `--dir`, and no file
+of a project can set it. It holds for places made after it: a persistent place
+keeps the hosts of its first make.
 
 A session serves these tool sets, one **set for the harness** only when it asks for it
 by ID (see below), one more when checks are configured, and the
