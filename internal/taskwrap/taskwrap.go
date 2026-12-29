@@ -12,6 +12,8 @@ type Task interface {
 	agenttool.Task
 	// TaskAbout says nothing for a task that does not, so every wrapper has it.
 	agenttool.TaskAbout
+	// TaskRef gives nil for a task that has none, as TaskAbout says nothing.
+	agenttool.TaskRef
 	// Wrapper is what made the wrapper, which it compares to tell its own.
 	Wrapper() any
 }

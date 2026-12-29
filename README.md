@@ -174,7 +174,11 @@ it unless it is built to.
 A stop signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) ends a call as the end of
 its context does: the command it runs is ended, and so are the processes it
 started. SIGKILL cannot be handled, so a host that sends SIGKILL leaves those
-processes running. A process that starts its own session (`setsid`) is outside
+processes running. Of `serve`'s `background` a client can have them ended later:
+it keeps the ref the process's task has and looks for the task again on the next
+server over the directory (`connect.Remote.ResumeTask`). Only a process that shows
+in its environment the mark `serve` started it with (`AGENTWORKSPACE_PROCESS`) is
+ended so. A process that starts its own session (`setsid`) is outside
 the call's process group and survives the call's end.
 
 The command is package `command`, for a program that offers it under a name of
@@ -290,7 +294,16 @@ running and is released) or was derived or reopened (it rests). The box does not
 when it starts: a harness that asked for `workspace-mcp/places` calls `sweep`, before `make`, to recover or remove
 what a crashed run left. It settles every dead run's place in the box's state
 directory, which other programs of yours share unless the config gives the box
-its own. `workspace-mcp box
+its own.
+
+Give a box time to end. It returns its place after its input closes, once the calls still under way have answered, or at
+once at SIGINT or SIGTERM; a further signal does not cut the return short, but SIGKILL does. A stdio client that sends
+SIGKILL a few seconds after it closes the input, as many do, can leave the place's container running, or its work not
+yet landed. Nothing is lost by it: the place's state directory says how far its return came, and the next `sweep` of a
+box with that state directory finishes it. A harness that cares calls `return` itself, waits for its answer and then
+hangs up.
+
+`workspace-mcp box
 export-skill DIR` writes `DIR/workspace-mcp-box/SKILL.md`, the Agent Skill
 that teaches a client with no harness support to make, work and return.
 

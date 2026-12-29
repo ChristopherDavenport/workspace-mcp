@@ -575,8 +575,9 @@ func taskOf(base plainTask, answers, out, notifies bool) agenttool.Task {
 // fakeBase is a plainTask as taskwrap takes it.
 type fakeBase struct{ plainTask }
 
-func (fakeBase) Wrapper() any  { return nil }
-func (fakeBase) About() string { return "a job" }
+func (fakeBase) Wrapper() any         { return nil }
+func (fakeBase) About() string        { return "a job" }
+func (fakeBase) Ref() json.RawMessage { return nil }
 
 // changingTask is a task that says when it changes, as the test makes it.
 type changingTask struct {

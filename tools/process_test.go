@@ -111,6 +111,57 @@ func TestStopIsBounded(t *testing.T) {
 	}
 }
 
+// held is a workspace whose processes' Close does not return until let.
+type held struct {
+	*workspace.Local
+	let chan struct{}
+}
+
+func (h held) Start(ctx context.Context, cmd workspace.Command) (workspace.Process, error) {
+	p, err := h.Local.Start(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	return heldProc{Process: p, let: h.let}, nil
+}
+
+type heldProc struct {
+	workspace.Process
+	let chan struct{}
+}
+
+func (p heldProc) Close() error { <-p.let; return p.Process.Close() }
+
+// The tool's close is bounded, and names the process whose end the workspace
+// does not come back from.
+func TestCloseNamesWhatItLeaves(t *testing.T) {
+	defer func(d time.Duration) { closeWait = d }(closeWait)
+	closeWait = 300 * time.Millisecond
+	defer func(d time.Duration) { startSettle = d }(startSettle)
+	startSettle = 50 * time.Millisecond
+	local, err := workspace.NewLocal(t.TempDir(), DefaultEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { local.Close() })
+	let := make(chan struct{})
+	t.Cleanup(func() { close(let) })
+	pt := Process(NewFiles(held{local, let}), 0)
+	if _, err := call(context.Background(), pt, `{"action":"start","command":"sleep 30"}`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- pt.(interface{ Close() error }).Close() }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "[1] was not ended and may still run: sleep 30") {
+			t.Errorf("close: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the close waited on a process whose Close never returned")
+	}
+}
+
 // An auto-allowed start's output loses a URL's credentials, as bash's
 // does (review, #153 low).
 func TestAnAutoAllowedStartsOutputIsRedacted(t *testing.T) {

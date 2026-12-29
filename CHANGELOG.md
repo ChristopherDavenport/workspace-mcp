@@ -49,6 +49,14 @@ versions may break the API.
 - Dependencies: agentworkspace, with groups.
 - Added: `serve --serve-servers` (`ServeOptions.ServeServers`) starts the servers `--servers` declares and serves their tools as `<server>__<tool>`, for a client that knows only MCP. Off by default. A server that does not start within 20 seconds is left out and named in the place statement, as is the number of its tools that cannot be served. A server's questions and what it claims for its tools are not passed on: each is listed as open to the world and destructive. `--servers` with it does not need `--processes`.
 - Changed: what a server declared with `--servers` writes to standard error is cleaned of terminal control characters by `serve`, before it goes to the client that started it.
+- Added: what `background` left running after its server was killed can be ended. The task of such a process has the process's ref (`agenttool.TaskRef`), which reaches the client with the task; a client that keeps it and looks for the task again (`(*connect.Remote).ResumeTask`, or `mcpclient`'s, with the started record) has the next server over the same workspace end the process, and is told what was done. The ref is a client's word, and is checked: only a process that shows, by a random mark in its environment, that a workspace started it is ended, and not while the program that started it runs. One that clears its environment is left, and the answer says that it may still run. A process in a box's place has none: it ends with the place.
+- Changed: `(*connect.Remote).ResumeTask`'s error says what became of the process, not only that the task is lost.
+- Changed: a session with processes in the background ends in about 0.2 s, where it took 2 s or more: they are ended together, and, through agentworkspace, a process whose input was closed long ago is told to end at once. Stopping one (`task_cancel`, or `background`'s `stop`) is as quick. A command whose input ended at its start gets SIGINT at once.
+- Fixed: a process that the workspace does not end holds the session's end for 20 seconds at most, and the error of the `background` tool's close names it.
+- Changed, through agenttool: a client hears of the end of a short background task in about 50 ms, where it took 250 ms on average. A task that runs long is polled as before.
+- Added: `tools.ProcessTool`, the `background` tool's name.
+- Documented: what a stdio client that kills a box soon after it closes its input leaves, and what `sweep` does with it.
+- Dependencies: agentworkspace with `compose`, `mcpworkspace` and `tunnel`, whose refs carry a mark, and agenttool, `mcpclient` and `mcpserver` with `TaskRef`.
 
 ## v0.0.35 - 2026-12-29
 

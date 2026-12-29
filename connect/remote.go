@@ -995,7 +995,9 @@ func (r *Remote) readFiles(ctx context.Context, f func(*sdk.ClientSession) error
 // task only while the session that started it lasts: a session on
 // another connection finds it lost (agenttool.ErrTaskLost), as the
 // in-process background tool finds its process lost once the session
-// that started it has ended. A read, so a connection lost under it is
+// that started it has ended. The started record's ref goes with the question,
+// and the executor ends the process it names, one that a harness left running
+// when it was killed with the executor it ran, and says so in the error. A read, so a connection lost under it is
 // dialed again once.
 func (r *Remote) ResumeTask(ctx context.Context, tool string, started agenttool.Background) (agenttool.Task, error) {
 	var task agenttool.Task

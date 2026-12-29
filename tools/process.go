@@ -29,6 +29,9 @@ import (
 	"github.com/ChristopherDavenport/workspace-mcp/tools/taskguide"
 )
 
+// ProcessTool is the background tool's name.
+const ProcessTool = "background"
+
 const (
 	// maxProcesses is the most processes one session's tool holds
 	// running at once.
@@ -46,6 +49,11 @@ var startSettle = time.Second
 // stopWait is how long stop, and the tool's close, wait for a process
 // they ended to be reported ended.
 var stopWait = 5 * time.Second
+
+// closeWait is how long the tool's close waits for the workspace to end a
+// process, longer than any end it bounds itself: Local's takes some 6 seconds
+// of a process that ignores every signal it may.
+var closeWait = 20 * time.Second
 
 // waitDefault is how long a wait call waits when it names no timeout,
 // and waitMost the longest it may name: a call held much longer drops
@@ -227,12 +235,12 @@ func Process(f *Files, maxFile int64, opts ...ProcessOption) agenttool.Tool {
 		"stop it with " + taskguide.CancelTool + ", and list it with " + taskguide.ListTool + ". Processes end with the session."
 	claims := []agenttool.Option{agenttool.WithFacts(p.facts), agenttool.WithBarrier(), agenttool.WithCloser(p.close),
 		agenttool.WithTaskResumer(p.resume)}
-	t := agenttool.New("background", desc,
+	t := agenttool.New(ProcessTool, desc,
 		func(ctx context.Context, in startArgs) (agenttool.Result, error) {
 			return p.run(ctx, ProcessArgs{Action: in.Action, Command: in.Command, Stamp: in.Stamp})
 		}, claims...)
 	if p.noTasks {
-		t = agenttool.New("background", noTasksDesc, p.run, claims...)
+		t = agenttool.New(ProcessTool, noTasksDesc, p.run, claims...)
 	}
 	fields := jsonFields(reflect.TypeFor[ProcessArgs]())
 	return agenttool.Wrap(t, func(ctx context.Context, c agenttool.Call) (agenttool.Result, error) {
@@ -647,12 +655,13 @@ func (p *processes) start(ctx context.Context, in ProcessArgs) (agenttool.Result
 // The task says what it runs (agenttool.TaskAbout), and its message is the
 // last line of the output, once there is one.
 func (p *processes) startTask(ctx context.Context, r *proc) (agenttool.Result, error) {
-	return agenttool.RunAsTaskFunc(agenttool.ContextWithTaskAbout(ctx, r.command), func(tctx context.Context) (agenttool.Result, error) {
-		// The started record carries the process's ref, what a later
-		// harness needs to end it if this one dies without closing it.
-		if ref, ok := workspace.RefOf(r.p); ok {
-			_ = agenttool.SetTaskRef(tctx, ref)
-		}
+	ctx = agenttool.ContextWithTaskAbout(ctx, r.command)
+	// The task's started record carries the process's ref, what a later
+	// harness needs to end it if this one dies without closing it.
+	if ref, ok := workspace.RefOf(r.p); ok {
+		ctx = agenttool.ContextWithTaskRef(ctx, ref)
+	}
+	return agenttool.RunAsTaskFunc(ctx, func(tctx context.Context) (agenttool.Result, error) {
 		r.teeTo(agenttool.TaskWriter(tctx))
 		stop := r.showLastLine(tctx)
 		defer stop()
@@ -973,7 +982,9 @@ func oneLineCommand(c string) string {
 	return c
 }
 
-// close stops every process the tool holds, and refuses later starts.
+// close stops every process the tool holds, all at once, so that it takes as
+// long as the slowest to end, and refuses later starts. Its error names each
+// process that the workspace did not end within closeWait, which may run on.
 func (p *processes) close() error {
 	p.mu.Lock()
 	p.closed = true
@@ -982,7 +993,9 @@ func (p *processes) close() error {
 		all = append(all, r)
 	}
 	p.mu.Unlock()
-	for _, r := range all {
+	var wg sync.WaitGroup
+	left := make([]error, len(all))
+	for i, r := range all {
 		// A start still under way sets r.p under r.mu; one not started yet
 		// is ended by p.cancel below.
 		r.mu.Lock()
@@ -996,19 +1009,33 @@ func (p *processes) close() error {
 			r.endReason = "session closed"
 		}
 		r.mu.Unlock()
-		running.Close()
-		// Its output drained and its status read, so a list after the
-		// close says it ended; a wire that never says so is let go, its
-		// record ended here.
-		select {
-		case <-r.done:
-		case <-time.After(stopWait):
-			r.end("session closed")
-		}
+		wg.Go(func() {
+			closed := make(chan struct{})
+			go func() {
+				defer close(closed)
+				running.Close()
+			}()
+			select {
+			case <-closed:
+			case <-time.After(closeWait):
+				r.end("session closed; it may still run")
+				left[i] = fmt.Errorf("background process [%d] was not ended and may still run: %s", r.id, oneLineCommand(r.command))
+				return
+			}
+			// Its output drained and its status read, so a list after the
+			// close says it ended; a wire that never says so is let go, its
+			// record ended here.
+			select {
+			case <-r.done:
+			case <-time.After(stopWait):
+				r.end("session closed")
+			}
+		})
 	}
+	wg.Wait()
 	p.cancel()
 	p.noticing.Wait()
-	return nil
+	return errors.Join(left...)
 }
 
 // exitNotice is the process's end as the host is told of it: its

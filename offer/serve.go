@@ -546,7 +546,8 @@ func (s *Server) session() (*sdk.Server, error) {
 	// relayed tool hands back read from the place that runs it. A task is
 	// kept as long as it runs, and then only for its end to be fetched
 	// (mcpserver's default TTL).
-	if _, err := addTasks(srv, mcpserver.TasksOptions{KeepOutput: true, FindTask: findNoTask}); err != nil {
+	b := &builder{s: s, srv: srv}
+	if _, err := addTasks(srv, mcpserver.TasksOptions{KeepOutput: true, FindTask: b.findTask}); err != nil {
 		return nil, err
 	}
 	// The facts method and its capability are the server's from the
@@ -555,21 +556,40 @@ func (s *Server) session() (*sdk.Server, error) {
 	if err := mcpserver.AddTools(srv); err != nil {
 		return nil, err
 	}
-	b := &builder{s: s, srv: srv}
 	srv.AddReceivingMiddleware(b.middleware)
 	return srv, nil
 }
 
-// findNoTask is the FindTask of a session's tasks. It finds nothing, so an id
-// the server does not serve is still not found; it is set for what setting it
-// does to a task a tool hands back, as a relay's does (package box): the task is
-// served under its own id, the one the tool's text names, and not a fresh one
-// that nothing the model reads names. What mcpserver asks for that holds here:
+// findTask is the FindTask of a session's tasks. It finds nothing, so an id
+// the server does not serve is still not found. When the client gives the ref it
+// kept of the task (agenttool.TaskRef), a process left running by a server that
+// was killed is ended through the background tool, whose resumer reads the ref,
+// and the error says what was done. The ref is a client's input, out of a record
+// that others may have written, and no policy is asked about it: what it may end
+// is for the workspace to check. Local's EndRef ends only a process that shows,
+// by a random mark in its environment, that a workspace started it, whose
+// starter has ended, and that this server does not itself run under; any other it
+// leaves, and says so.
+//
+// It is set too for what setting it does to a task a tool hands back, as a relay's
+// does (package box): the task is served under its own id, the one the tool's text
+// names, and not a fresh one that nothing the model reads names. What mcpserver asks for that holds here:
 // the server is one session's (session, ensure), so it has one caller, and a
 // task keeps the id it came with. That ids are unique is the relayed program's
 // word, and need not be true: a task whose id is served already gets a fresh one.
 // What an id may hold is the relay's to check, as package box does.
-func findNoTask(context.Context, string) (agenttool.Task, error) { return nil, nil }
+func (b *builder) findTask(ctx context.Context, id string) (agenttool.Task, error) {
+	ref := agenttool.LostTaskRefFrom(ctx)
+	b.mu.Lock()
+	x := b.x
+	b.mu.Unlock()
+	if len(ref) == 0 || x == nil {
+		return nil, nil
+	}
+	return x.ResumeTask(ctx, tools.ProcessTool, agenttool.Background{
+		Phase: agenttool.BackgroundStarted, Kind: agenttool.BackgroundKindTask, ID: id, Ref: ref,
+	})
+}
 
 // builder builds one session's tools, on its server, when the session
 // starts: at its initialize, or, from a client of the protocol without
