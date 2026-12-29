@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.35 - 2026-12-29
 
 - Dependencies: agentecosystem and agentecosystem/workspacemd v0.0.12, up from v0.0.11; agentpolicy v0.0.25, up from v0.0.22; agentredact/secrets v0.0.10, up from v0.0.8; agenttool, agenttool/mcpclient and agenttool/mcpserver v0.0.52, up from v0.0.51; agentturn v0.0.68, up from v0.0.52; openresponses v0.0.28, up from v0.0.26; toolbundle v0.0.5, up from v0.0.4.
 
