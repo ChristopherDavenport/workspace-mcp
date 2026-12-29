@@ -15,7 +15,9 @@ versions may break the API.
   - an unquoted `<<EOF` whose text holds a lone backquote or `$(`: write `<<'EOF'`.
   - `$((cmd) | cmd)` and `!(cmd)`: write `$( (cmd) | cmd)` and `! (cmd)`.
   - `m[a.b]=1`: write `m["a.b"]=1`.
-  - in `${x:-...}`, a process substitution, or within double quotes single quotes that hold a `$`, a backquote or a `}`; in an extended glob, quotes or a substitution: use a variable.
+  - in `${x:-...}`, a process substitution, or within double quotes single quotes that hold a `$`, a backquote, a `}`, a `"` or a backslash; in an extended glob, quotes or a substitution: use a variable.
+  - a command's name or a redirect's file written as `$'...'` with a rare escape (`$'\u72m'`): write it plainly.
+- Changed: the lines of a here-document given to a plain `cat` in a substitution, `$(cat <<EOF ...)`, are text and no commands, so a commit message with a line that starts with `rm` is not denied. In some forms, such as `body=$(cat <<'EOF' ...)`, such a line was. What an unquoted one substitutes is still a command.
 - Changed: a redirect to a quoted or escaped name is a write of the file it names (`echo x > a\ b` writes `a b`), and one to a name with a `[` in it is decided as its text, as one with a `*` is. Where bash is allowed and `write` is not, ``echo `git status 2>&1` ``, `[[ a > b ]]` and `((a > b))` no longer ask: they write no file.
 - Changed: the go line is 1.26.0, as the parser asks.
 - Dependencies: `mvdan.cc/sh/v3` v3.15.0, its `syntax` package. golang.org/x/sync v0.25.0 and golang.org/x/sys v0.50.0 come with it.

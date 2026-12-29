@@ -339,6 +339,9 @@ func (r *reading) read(src string) error {
 	if err := r.spend(len(src)); err != nil {
 		return err
 	}
+	if strings.Contains(src, cr) {
+		return unread("it holds a control character, \\x01; leave it out, or write it as $'\\x01'")
+	}
 	f, err := syntax.NewParser().Parse(strings.NewReader(strings.ReplaceAll(src, "\r", cr)), "")
 	if err != nil {
 		return fmt.Errorf("the command cannot be read as bash, so it was not run; at line:column %w%s", err, hint(src, err.Error()))

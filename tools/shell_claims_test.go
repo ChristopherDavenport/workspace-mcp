@@ -404,6 +404,7 @@ func TestALineBashReadsOtherwiseIsRefused(t *testing.T) {
 		{`echo x > $'rm\c@'`, ansi, "echo x > rm"},
 		{`echo "${x:-'}"; rm x; echo "'}"`, quote, `echo "${x:-}"; rm x; echo "}"`}, // in posix mode
 		{`echo "${x:-$'\x24(rm x)'}"`, quote, `echo "${x:-$(rm x)}"`},
+		{"cat <<E\r\nE\x01\n: '\nE\r\nrm x\n: ' ' #'", "holds a control character", `echo a $'\x01' b`}, // it stands for \r in what the parser reads
 		{"!(rm x)", excl, "! (rm x)"},
 		{"if !(rm x); then :; fi", excl, "if ! (rm x); then :; fi"},
 	} {
