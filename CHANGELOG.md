@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.36 - 2026-12-29
 
 - Fixed: checking `git stash list` changed a table that the check of every bash command reads. Two checks at once, from two agents or two calls side by side, could end the whole process (`concurrent map read and map write`), or leave `git log main` asking each time until a restart.
 - Fixed: of two servers on one directory, one could give a check's run a number the other had used and removed, so the other's `check_output` could show the wrong run's output instead of saying it had expired. Nor does a run that is still going in one push out the run the other has just finished.
