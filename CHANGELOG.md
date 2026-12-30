@@ -73,13 +73,14 @@ versions may break the API.
 - Changed, through agentecosystem: a Python check is held to each test file reporting a test, so its pass can be definitive, and a file that reported none fails it.
 - Changed, through agentecosystem: a `fetch` below the root is given the lockfiles of its directory and of those above it; a Go fetch downloads for nested modules too, 64 at most; a uv fetch brings what the project's build asks for and refuses a `.python-version` that holds a path; a pnpm project is no longer also an npm one.
 - Fixed, through agentecosystem: a Node check that runs the package manager's `test` sets `CI=true`, so a script such as `react-scripts test` no longer watches until the check times out. Under it new snapshots are not written and a build in the script may take warnings for errors.
-- Dependencies: agentecosystem and agentecosystem/workspacemd v0.0.13-0.20261229191907-bc05f41eb2f4, which is not tagged yet.
+- Dependencies: agentecosystem and agentecosystem/workspacemd v0.0.13.
 - Removed (breaking): package `tools/taskguide`. The names and the guidance are agentturn's `tools/tasks` (`ListTool`, `OutputTool`, `CancelTool`, `Started`, and the descriptions), beside the task tools themselves. The words are the same.
 - Fixed: `diagnostics` with no file, called right after a command changed a file, said "no diagnostics" of a Go project and listed the error only when asked again. It waits until gopls has looked at the changes, 5 seconds at most, and says when it has not.
 - Fixed: a method by its type and name (`Square.area`) is found with the Python, TypeScript and Rust servers too, which look for a bare name alone.
 - Changed: `diagnostics` with no file that finds no error says, where a Python, TypeScript or Rust server runs, that only the files that changed or that a call named were looked at.
-- Dependencies: agentturn v0.0.69-0.20261229100834-9b181847bc7a, which is not tagged yet.
-- Dependencies: agenttool, `mcpclient` and `mcpserver` v0.0.53-0.20261229175342-49e57191580b, which is not tagged yet.
+- Dependencies: agentturn v0.0.70.
+- Dependencies: agenttool, `mcpclient` and `mcpserver` v0.0.53.
+- Dependencies: agentworkspace, `compose`, `mcpworkspace` and `tunnel` v0.0.35, and agentpolicy v0.0.26.
 - Fixed: `offer.Server.Close` gives the error there was in closing the tools of a session that had ended before it, such as a background command that was not ended and may still run. It was dropped, so a program that ends the session first could not know.
 
 ## v0.0.35 - 2026-12-29

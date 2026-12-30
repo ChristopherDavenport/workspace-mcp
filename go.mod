@@ -3,18 +3,18 @@ module github.com/ChristopherDavenport/workspace-mcp
 go 1.26.0
 
 require (
-	github.com/ChristopherDavenport/agentecosystem v0.0.13-0.20261229191907-bc05f41eb2f4
-	github.com/ChristopherDavenport/agentecosystem/workspacemd v0.0.13-0.20261229191907-bc05f41eb2f4
-	github.com/ChristopherDavenport/agentpolicy v0.0.25
+	github.com/ChristopherDavenport/agentecosystem v0.0.13
+	github.com/ChristopherDavenport/agentecosystem/workspacemd v0.0.13
+	github.com/ChristopherDavenport/agentpolicy v0.0.26
 	github.com/ChristopherDavenport/agentredact/secrets v0.0.10
-	github.com/ChristopherDavenport/agenttool v0.0.53-0.20261229175342-49e57191580b
-	github.com/ChristopherDavenport/agenttool/mcpclient v0.0.53-0.20261229175342-49e57191580b
-	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.53-0.20261229175342-49e57191580b
-	github.com/ChristopherDavenport/agentturn v0.0.69-0.20261229100834-9b181847bc7a
-	github.com/ChristopherDavenport/agentworkspace v0.0.35-0.20261229102019-0950d48579b1
-	github.com/ChristopherDavenport/agentworkspace/compose v0.0.35-0.20261229102019-0950d48579b1
-	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.35-0.20261229102019-0950d48579b1
-	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.35-0.20261229102019-0950d48579b1
+	github.com/ChristopherDavenport/agenttool v0.0.53
+	github.com/ChristopherDavenport/agenttool/mcpclient v0.0.53
+	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.53
+	github.com/ChristopherDavenport/agentturn v0.0.70
+	github.com/ChristopherDavenport/agentworkspace v0.0.35
+	github.com/ChristopherDavenport/agentworkspace/compose v0.0.35
+	github.com/ChristopherDavenport/agentworkspace/mcpworkspace v0.0.35
+	github.com/ChristopherDavenport/agentworkspace/tunnel v0.0.35
 	github.com/ChristopherDavenport/openresponses v0.0.28
 	github.com/ChristopherDavenport/toolbundle v0.0.5
 	github.com/modelcontextprotocol/go-sdk v1.8.0
@@ -22,7 +22,7 @@ require (
 )
 
 require (
-	github.com/ChristopherDavenport/agentskill v0.0.15 // indirect
+	github.com/ChristopherDavenport/agentskill v0.0.16 // indirect
 	github.com/coder/websocket v1.8.17 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
