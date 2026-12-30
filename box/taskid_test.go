@@ -229,3 +229,19 @@ func TestARelayedTasksIDTakesNoOthersPlace(t *testing.T) {
 		cancelled(t, still)
 	}
 }
+
+// A relayed task has no ref, whatever the place's program gives it: a harness
+// would keep it, and hand it to the background tool of the machine it resumes on.
+func TestARelayedTaskHasNoRef(t *testing.T) {
+	ctx := agenttool.ContextWithTasks(t.Context(), &agenttool.LocalTasks{})
+	res, err := agenttool.RunAsTask(agenttool.ContextWithTaskRef(ctx, json.RawMessage(`{"pgid":7}`)), agenttool.Text("on it"), func(context.Context) (agenttool.Result, error) {
+		return agenttool.Text("done"), nil
+	})
+	if err != nil || agenttool.TaskRefOf(res.Task) == nil {
+		t.Fatalf("the place's task: %+v, %v; want one with a ref", res, err)
+	}
+	got := relayed(res.Task)
+	if ref := agenttool.TaskRefOf(got); ref != nil || got.ID() != res.Task.ID() {
+		t.Errorf("relayed: ref %s, id %q; want none, and the id %q", ref, got.ID(), res.Task.ID())
+	}
+}

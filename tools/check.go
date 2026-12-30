@@ -51,6 +51,8 @@ type StageCheck struct {
 	// Why says what was wrong, or, for a git stage, the key of the
 	// repository's configuration that names a program.
 	Why string
+	// cwd is the directory the stage runs in.
+	cwd string
 }
 
 // Check is the verdict on a command line.
@@ -227,9 +229,8 @@ func init() {
 // gitArgsOK reports whether the arguments after a git subcommand are
 // read-only, as gitSpec describes, and every revision or path names
 // something inside the workspace.
-func gitArgsOK(sub string, args []string, cwd string, v view) (bool, string, []string) {
+func gitArgsOK(sub string, spec gitSpec, args []string, cwd string, v view) (bool, string, []string) {
 	var paths []string
-	spec := gitSpecs[sub]
 	list := len(spec.listFlags) == 0
 	for _, a := range args {
 		for _, f := range spec.listFlags {
@@ -322,10 +323,11 @@ func gitStage(w []string, cwd string, v view) (ok bool, why string, paths []stri
 		ok, why := gitConfigArgs(w[2:])
 		return ok, why, nil
 	}
-	if _, known := gitSpecs[sub]; !known {
+	spec, known := gitSpecs[sub]
+	if !known {
 		return true, "", nil // not a command this check governs
 	}
-	ok, why, paths = gitArgsOK(sub, w[2:], cwd, v)
+	ok, why, paths = gitArgsOK(sub, spec, w[2:], cwd, v)
 	if sub != "diff" && sub != "log" && sub != "show" && sub != "blame" {
 		paths = nil // names and not contents: ls-files, status, tag ...
 	}
@@ -337,10 +339,7 @@ func gitStage(w []string, cwd string, v view) (ok bool, why string, paths []stri
 func gitArgsOKNoPos(args []string, cwd string, v view) (bool, string) {
 	spec := gitSpecs["log"]
 	spec.positional = false
-	saved := gitSpecs["log"]
-	gitSpecs["log"] = spec
-	defer func() { gitSpecs["log"] = saved }()
-	ok, why, _ := gitArgsOK("log", args, cwd, v)
+	ok, why, _ := gitArgsOK("log", spec, args, cwd, v)
 	return ok, why
 }
 
@@ -547,17 +546,26 @@ type fileCmd struct {
 	pattern bool
 	// valuedLong flags take =value matching numbers.
 	valuedLong map[string]*regexp.Regexp
+	// takes are the letters of the short flags whose value may be the next
+	// word, and takesLong the long ones, for finding the files of a command
+	// that the check does not pass (readerFiles).
+	takes     string
+	takesLong map[string]bool
 }
 
 var fileCmds = map[string]fileCmd{
-	"cat":  {bare: set("-n", "-b", "-s", "-E", "-T", "-A", "-v"), letters: "nbsETAv"},
-	"head": {bare: set("-q", "-v"), letters: "qv", spaced: map[string]*regexp.Regexp{"-n": signed, "-c": signed}, valuedLong: map[string]*regexp.Regexp{"--lines": signed, "--bytes": signed}},
-	"tail": {bare: set("-q", "-v"), letters: "qv", spaced: map[string]*regexp.Regexp{"-n": signed, "-c": signed}, valuedLong: map[string]*regexp.Regexp{"--lines": signed, "--bytes": signed}},
-	"wc":   {bare: set("-l", "-w", "-c", "-m", "-L"), letters: "lwcmL"},
+	"cat": {bare: set("-n", "-b", "-s", "-E", "-T", "-A", "-v"), letters: "nbsETAv"},
+	"head": {bare: set("-q", "-v"), letters: "qv", spaced: map[string]*regexp.Regexp{"-n": signed, "-c": signed}, valuedLong: map[string]*regexp.Regexp{"--lines": signed, "--bytes": signed},
+		takes: "nc", takesLong: set("--lines", "--bytes")},
+	"tail": {bare: set("-q", "-v"), letters: "qv", spaced: map[string]*regexp.Regexp{"-n": signed, "-c": signed}, valuedLong: map[string]*regexp.Regexp{"--lines": signed, "--bytes": signed},
+		takes: "ncs", takesLong: set("--lines", "--bytes", "--sleep-interval", "--pid", "--max-unchanged-stats")},
+	"wc": {bare: set("-l", "-w", "-c", "-m", "-L"), letters: "lwcmL"},
 	"grep": {bare: set("-i", "-v", "-c", "-n", "-E", "-F", "-w", "-x", "-o", "-h", "-H", "-l", "-L", "-q", "-s", "-a", "-I"),
 		letters: "ivcnEFwxohHlLqsaI",
 		spaced:  map[string]*regexp.Regexp{"-m": numArg, "-A": numArg, "-B": numArg, "-C": numArg},
-		pattern: true},
+		pattern: true, takes: "efmABCdD",
+		takesLong: set("--regexp", "--file", "--exclude-from", "--include", "--exclude", "--exclude-dir", "--max-count",
+			"--after-context", "--before-context", "--context", "--label", "--devices", "--directories", "--binary-files")},
 }
 
 var dashNum = regexp.MustCompile(`^-\d+$`)
@@ -836,7 +844,7 @@ func (a *Analyzer) Check(ctx context.Context, cmd string) *Check {
 	for _, pl := range p.pipelines {
 		for si, st := range pl {
 			w := st.texts()
-			sc := StageCheck{Words: w, Text: strings.Join(w, " "), Match: strings.Join(w, " "), OK: true}
+			sc := StageCheck{Words: w, Text: strings.Join(w, " "), Match: strings.Join(w, " "), OK: true, cwd: cwd}
 			switch {
 			case len(pl) == 1 && w[0] == "cd":
 				next, ok, why := a.checkCd(st, cwd)

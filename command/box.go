@@ -11,11 +11,12 @@ package command
 // goes through an egress proxy, which is this binary's hidden subcommand
 // `box egress ARGS...`: a sidecar runs it, and it serves
 // container.ProxyMain. The place's fetch goes through the same proxy, and its
-// ecosystems are the shipped ones, of which those of --dir and the projects
+// ecosystems are the shipped ones (with the hosts of fetch_allow), of which those of --dir and the projects
 // below it are named. The egress subcommand is internal: a person does not run
 // it, and its flags are ProxyMain's.
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -27,12 +28,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
 
-	"github.com/ChristopherDavenport/agentecosystem"
 	"github.com/ChristopherDavenport/agentecosystem/checks"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/checkout"
@@ -126,9 +129,10 @@ func (o Options) skill() (string, error) {
 	return strings.Replace(skill, skillCommand, line, 1), nil
 }
 
-// boxConfig is the JSON file the box command reads with --config. Its fields
-// are strict: an unknown field is refused.
-type boxConfig struct {
+// BoxConfig is what a box makes its places from: the members of the box command's
+// config file that are data. A program that serves a box itself fills one in, or reads
+// it from a file of its own; NewBoxServer checks it.
+type BoxConfig struct {
 	// Image is the container image every place runs. Required.
 	Image string `json:"image"`
 	// Runtime is the isolation runtime, runsc, kata or runc. "" is the maker's
@@ -151,6 +155,11 @@ type boxConfig struct {
 	Allow struct {
 		RW         bool `json:"rw,omitempty"`
 		Persistent bool `json:"persistent,omitempty"`
+		// Groups lets a make or a derive put its place on a network it shares with the
+		// places of other sessions of this server (box.Allow.Groups). It has no flag: only
+		// --listen serves more than one session. A config that sets it is held to
+		// openOwn's checks and may not be inside --dir.
+		Groups bool `json:"groups,omitempty"`
 	} `json:"allow,omitempty"`
 	// Network is the place's network. Its internet is off (the default: no
 	// route out), allow (the hosts in network.allow, through the egress proxy)
@@ -159,16 +168,17 @@ type boxConfig struct {
 		Internet string   `json:"internet,omitempty"`
 		Allow    []string `json:"allow,omitempty"`
 	} `json:"network,omitempty"`
-	// Servers are the MCP servers the box offers apart from the place, each a
-	// unit (package unit) in containers of its own. A config that declares any
-	// is held to openOwn's checks and may not be inside --dir.
-	Servers []boxServer `json:"servers,omitempty"`
+	// FetchAllow are hosts, by ecosystem, that a fetch may reach beside those the
+	// ecosystem ships with (place.Ecosystems). A config that gives any is held to
+	// openOwn's checks and may not be inside --dir, so that no project widens it.
+	FetchAllow map[string][]string `json:"fetch_allow,omitempty"`
 	// Checks are the named checks the model may run (package box's Check): the
 	// server's own plans, never read from the place.
 	Checks map[string]box.Check `json:"checks,omitempty"`
 	// EcosystemChecks says which ecosystems' checks the box derives from the place's projects:
 	// a list of names (go, rust, typescript, python), "all" (the default when absent) or "off".
-	EcosystemChecks ecoChecks `json:"ecosystem_checks,omitempty"`
+	// In Go nil is absent, and an empty list off.
+	EcosystemChecks EcosystemChecks `json:"ecosystem_checks,omitzero"`
 	// ProjectFile is "on" (the default) or "off": whether a project's own file, workspace.md, is
 	// read: the checks it declares, the compose file its services come from and its body of
 	// context. In a place cloned from the person's directory the file is the one the pin holds;
@@ -177,13 +187,6 @@ type boxConfig struct {
 	// PeersMax is how many derived places the box's sessions hold at once (box.Options.MaxDerived);
 	// zero is 4.
 	PeersMax int `json:"peers_max,omitempty"`
-	// GonePlaceArgument and GonePlaceIdleSeconds are the members place_argument and
-	// place_idle_seconds, which a box no longer has: a derived place is reached through a
-	// session of its own. They are still accepted when parsing, whatever their value,
-	// do nothing, and the box says so once at start (goneMemberNote). To be removed, with the
-	// note, in the release after.
-	GonePlaceArgument    json.RawMessage `json:"place_argument,omitempty"`
-	GonePlaceIdleSeconds json.RawMessage `json:"place_idle_seconds,omitempty"`
 	// LanguageServers are the ecosystems whose language servers a session may
 	// start in its place, as language.Resolve takes them (names, or "all"); none
 	// offers no language tools. The file is the server's own, which the model
@@ -206,6 +209,84 @@ type boxConfig struct {
 	Services *ServicesConfig `json:"services,omitempty"`
 }
 
+// copied is c sharing nothing with c: what its JSON says of it, so a check has what a
+// file could give it. It refuses what that would drop or change without a word: a check
+// that sets what only a derived check has, and a string that is no UTF-8.
+func (c BoxConfig) copied() (out BoxConfig, err error) {
+	for _, n := range slices.Sorted(maps.Keys(c.Checks)) {
+		v := reflect.ValueOf(c.Checks[n])
+		for i := range v.NumField() {
+			if f := v.Type().Field(i); f.Tag.Get("json") == "-" && !v.Field(i).IsZero() {
+				return out, fmt.Errorf("check %q sets %s, which only a derived check has", n, f.Name)
+			}
+		}
+	}
+	// The copy reads a list of "off" alone as the empty list.
+	if err := c.EcosystemChecks.check(); err != nil {
+		return out, err
+	}
+	if !isText(reflect.ValueOf(c)) {
+		return out, errors.New("every string of the config must be UTF-8")
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(data, &out)
+}
+
+// isText reports whether every string v holds is UTF-8, which JSON alone keeps.
+func isText(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.String:
+		return utf8.ValidString(v.String())
+	case reflect.Pointer, reflect.Interface:
+		return isText(v.Elem())
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if !isText(v.Field(i)) {
+				return false
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			if !isText(v.Index(i)) {
+				return false
+			}
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			if !isText(it.Key()) || !isText(it.Value()) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// allow adds what the command's flags allow a make to choose.
+func (c *BoxConfig) allow(rw, persistent bool) {
+	c.Allow.RW = c.Allow.RW || rw
+	c.Allow.Persistent = c.Allow.Persistent || persistent
+}
+
+// boxFile is the JSON file the box command reads with --config: a BoxConfig, and what
+// only a file has. Its fields are strict: an unknown field is refused.
+type boxFile struct {
+	BoxConfig
+	// Servers are the MCP servers the box offers apart from the place, each a
+	// unit (package unit) in containers of its own. A config that declares any
+	// is held to openOwn's checks and may not be inside --dir.
+	Servers []boxServer `json:"servers,omitempty"`
+	// GonePlaceArgument and GonePlaceIdleSeconds are the members place_argument and
+	// place_idle_seconds, which a box no longer has: a derived place is reached through a
+	// session of its own. They are still accepted when parsing, whatever their value,
+	// do nothing, and the box says so once at start (goneMemberNote). To be removed, with the
+	// note, in the release after.
+	GonePlaceArgument    json.RawMessage `json:"place_argument,omitempty"`
+	GonePlaceIdleSeconds json.RawMessage `json:"place_idle_seconds,omitempty"`
+}
+
 // The values of the config's network.internet.
 const (
 	internetOff   = "off"
@@ -213,96 +294,111 @@ const (
 	internetAllow = "allow"
 )
 
-// boxFlags are the box command's flags that the options take.
-type boxFlags struct {
-	dir             string // the location, absolute and clean
-	maxRead         int64  // the read limit asked of each place's offering; 0 is the default
-	allowRW         bool
-	allowPersistent bool
-}
-
 // loadBoxConfig reads the config at path: one JSON object, with no unknown
-// field and no data after it, and with the image named. A config that declares
-// servers says which programs get secrets, so what is used is read from a
-// file openOwn takes: not a link, owned by this user and not writable by
-// others.
-func loadBoxConfig(path string) (boxConfig, error) {
+// field and no data after it, and with the image named. A config that says what only
+// the person may (boxFile.own) is read from a file openOwn takes: not a link, owned
+// by this user and not writable by others.
+func loadBoxConfig(path string) (boxFile, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return boxConfig{}, err
+		return boxFile{}, err
 	}
 	defer f.Close()
 	cfg, err := decodeBoxConfig(f)
-	if err != nil || len(cfg.Servers) == 0 {
+	if err != nil || cfg.own() == "" {
 		return cfg, err
 	}
 	own, err := openOwn(path)
 	if err != nil {
-		return boxConfig{}, fmt.Errorf("it declares servers, so it must be a file of your own: %w", err)
+		return boxFile{}, fmt.Errorf("it %s, so it must be a file of your own: %w", cfg.own(), err)
 	}
 	defer own.Close()
 	return decodeBoxConfig(own)
 }
 
+// own says what in the config only a file of the person's own may say: servers, which
+// get secrets, fetch_allow, which opens a host to what a fetch runs, and allow.groups,
+// which opens one place to another. "" is nothing.
+func (c boxFile) own() string {
+	switch {
+	case len(c.Servers) > 0:
+		return "declares servers"
+	case len(c.FetchAllow) > 0:
+		return "sets fetch_allow"
+	case c.Allow.Groups:
+		return "sets allow.groups"
+	}
+	return ""
+}
+
 // decodeBoxConfig is loadBoxConfig's reading of r.
-func decodeBoxConfig(r io.Reader) (boxConfig, error) {
-	var cfg boxConfig
+func decodeBoxConfig(r io.Reader) (boxFile, error) {
+	var cfg boxFile
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
-		return boxConfig{}, fmt.Errorf("not a box config: %w", err)
+		return boxFile{}, fmt.Errorf("not a box config: %w", err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return boxConfig{}, errors.New("not a box config: data after the object")
-	}
-	if cfg.Image == "" {
-		return boxConfig{}, errors.New("the config names no image")
-	}
-	if l := cfg.Limits; l.CPUs < 0 || l.MemoryBytes < 0 || l.PIDs < 0 {
-		return boxConfig{}, fmt.Errorf("limits cpus %v, memory_bytes %d and pids %d are negative", l.CPUs, l.MemoryBytes, l.PIDs)
-	}
-	if err := checkNetwork(cfg.Network.Internet, cfg.Network.Allow); err != nil {
-		return boxConfig{}, err
+		return boxFile{}, errors.New("not a box config: data after the object")
 	}
 	if err := checkServers(cfg.Servers); err != nil {
-		return boxConfig{}, err
+		return boxFile{}, err
 	}
-	if err := cfg.EcosystemChecks.check(); err != nil {
-		return boxConfig{}, err
+	err := cfg.check()
+	return cfg, err
+}
+
+// check refuses a config no place can be made from, and expands its language servers.
+func (c *BoxConfig) check() error {
+	if c.Image == "" {
+		return errors.New("the config names no image")
 	}
-	if err := checkProjectFile(cfg.ProjectFile); err != nil {
-		return boxConfig{}, err
+	if l := c.Limits; l.CPUs < 0 || l.MemoryBytes < 0 || l.PIDs < 0 {
+		return fmt.Errorf("limits cpus %v, memory_bytes %d and pids %d are negative", l.CPUs, l.MemoryBytes, l.PIDs)
 	}
-	if cfg.PeersMax < 0 {
-		return boxConfig{}, fmt.Errorf("peers_max %d is negative", cfg.PeersMax)
+	if err := checkNetwork(c.Network.Internet, c.Network.Allow); err != nil {
+		return err
 	}
-	if cfg.LanguageServersMax < 0 {
-		return boxConfig{}, fmt.Errorf("language_servers_max %d is negative", cfg.LanguageServersMax)
+	if _, err := place.Ecosystems(c.FetchAllow); err != nil {
+		return fmt.Errorf("fetch_allow: %w", err)
 	}
-	if len(cfg.LanguageServers) > 0 {
-		names, err := lang.Resolve(cfg.LanguageServers)
+	if err := c.EcosystemChecks.check(); err != nil {
+		return err
+	}
+	if err := checkProjectFile(c.ProjectFile); err != nil {
+		return err
+	}
+	if c.PeersMax < 0 {
+		return fmt.Errorf("peers_max %d is negative", c.PeersMax)
+	}
+	if c.LanguageServersMax < 0 {
+		return fmt.Errorf("language_servers_max %d is negative", c.LanguageServersMax)
+	}
+	if len(c.LanguageServers) > 0 {
+		names, err := lang.Resolve(c.LanguageServers)
 		if err != nil {
-			return boxConfig{}, fmt.Errorf("language_servers: %w", err)
+			return fmt.Errorf("language_servers: %w", err)
 		}
-		cfg.LanguageServers = names
+		c.LanguageServers = names
 	}
-	if cfg.CheckKeptRuns < 0 || cfg.CheckClipBytes < 0 {
-		return boxConfig{}, fmt.Errorf("check_kept_runs %d and check_clip_bytes %d are negative", cfg.CheckKeptRuns, cfg.CheckClipBytes)
+	if c.CheckKeptRuns < 0 || c.CheckClipBytes < 0 {
+		return fmt.Errorf("check_kept_runs %d and check_clip_bytes %d are negative", c.CheckKeptRuns, c.CheckClipBytes)
 	}
-	if err := cfg.Services.Check(); err != nil {
-		return boxConfig{}, err
+	if err := c.Services.Check(); err != nil {
+		return err
 	}
-	if err := box.CheckChecks(cfg.Checks); err != nil {
-		return boxConfig{}, err
+	if err := box.CheckChecks(c.Checks); err != nil {
+		return err
 	}
-	if cfg.Services == nil {
-		for _, n := range slices.Sorted(maps.Keys(cfg.Checks)) {
-			if len(cfg.Checks[n].Services) > 0 {
-				return boxConfig{}, fmt.Errorf("check %q names services, but the config has no services member", n)
+	if c.Services == nil {
+		for _, n := range slices.Sorted(maps.Keys(c.Checks)) {
+			if len(c.Checks[n].Services) > 0 {
+				return fmt.Errorf("check %q names services, but the config has no services member", n)
 			}
 		}
 	}
-	return cfg, nil
+	return nil
 }
 
 // checkNetwork refuses a network the place cannot have: an internet other than
@@ -331,39 +427,36 @@ func checkNetwork(internet string, hosts []string) error {
 // boxNetwork is the place's network for cfg's internet and hosts, the networks
 // the maker lists for it, and the egress sidecar an allow or on network goes
 // through. Off, and no internet named, is a network with no route out and no
-// sidecar.
-func boxNetwork(cfg boxConfig, sidecar *container.ProxySidecar) (*workspace.PlaceNetwork, []string, *container.ProxySidecar, error) {
+// sidecar. cfg has passed check, which takes no other internet.
+func boxNetwork(cfg BoxConfig, sidecar *container.ProxySidecar) (*workspace.PlaceNetwork, []string, *container.ProxySidecar) {
 	none := string(container.NetworkNone)
 	allow := string(container.NetworkAllow)
+	hosts := []string{"*"}
 	switch cfg.Network.Internet {
 	case "", internetOff:
-		return &workspace.PlaceNetwork{Mode: none}, []string{none}, nil, nil
+		return &workspace.PlaceNetwork{Mode: none}, []string{none}, nil
 	case internetAllow:
-		return &workspace.PlaceNetwork{Mode: allow, Hosts: slices.Clone(cfg.Network.Allow)}, []string{none, allow}, sidecar, nil
-	case internetOn:
-		return &workspace.PlaceNetwork{Mode: allow, Hosts: []string{"*"}}, []string{none, allow}, sidecar, nil
+		hosts = slices.Clone(cfg.Network.Allow)
 	}
-	return nil, nil, nil, fmt.Errorf("network.internet %q: want %s, %s or %s", cfg.Network.Internet, internetOff, internetOn, internetAllow)
+	return &workspace.PlaceNetwork{Mode: allow, Hosts: hosts}, []string{none, allow}, sidecar
 }
 
-// boxPlan is the maker's options for cfg over dir, with self, this binary, as
+// boxPlan is the maker's options for b, with self, this binary, as
 // the place's offering and as the program of the egress sidecar and the fetch
 // proxy, which it runs as o's words followed by box egress. It also returns the place's network and the ecosystems
-// of dir and the projects below it (place.Declared), which the request names. It
-// reads dir, to detect the ecosystems, and makes nothing.
-func (o Options) boxPlan(ctx context.Context, cfg boxConfig, dir, self string) (checkout.DockerOptions, *workspace.PlaceNetwork, []workspace.Ecosystem, error) {
+// of b.Dir and the projects below it (place.Declared), which the request names. It
+// reads b.Dir, to detect the ecosystems, and makes nothing.
+func (o Options) boxPlan(ctx context.Context, b BoxServerOptions, self string) (checkout.DockerOptions, *workspace.PlaceNetwork, []workspace.Ecosystem, error) {
+	cfg := b.Config
 	sidecar := &container.ProxySidecar{Binary: self, Args: o.words("box", "egress")}
-	nw, networks, placeProxy, err := boxNetwork(cfg, sidecar)
-	if err != nil {
-		return checkout.DockerOptions{}, nil, nil, err
-	}
-	all, err := agentecosystem.Defaults()
+	nw, networks, placeProxy := boxNetwork(cfg, sidecar)
+	all, err := place.Ecosystems(cfg.FetchAllow)
 	if err != nil {
 		return checkout.DockerOptions{}, nil, nil, fmt.Errorf("ecosystems: %w", err)
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := os.OpenRoot(b.Dir)
 	if err != nil {
-		return checkout.DockerOptions{}, nil, nil, fmt.Errorf("--dir %s: %w", dir, err)
+		return checkout.DockerOptions{}, nil, nil, fmt.Errorf("the location %s: %w", b.Dir, err)
 	}
 	defer root.Close()
 	eco := place.Declared(ctx, root, all)
@@ -382,6 +475,11 @@ func (o Options) boxPlan(ctx context.Context, cfg boxConfig, dir, self string) (
 		Offering:   self,
 
 		MaxKeptRuns: cfg.CheckKeptRuns,
+		Groups:      cfg.Allow.Groups,
+		MaxLimits:   b.MaxLimits,
+		MaxPlaces:   b.MaxPlaces,
+		LooksSecret: b.LooksSecret,
+		Docker:      o.Docker,
 	}
 	if cfg.Services != nil {
 		opts.Services = cfg.Services.Options()
@@ -389,28 +487,32 @@ func (o Options) boxPlan(ctx context.Context, cfg boxConfig, dir, self string) (
 	return opts, nw, eco, nil
 }
 
-// boxOptions are the box's options for cfg, the flags f, the maker m, the
+// boxOptions are the box's options for b, the maker m, the
 // place's network nw, the ecosystems whose names the request names (from
 // boxPlan) and sets, the sets the places' offering serves.
-// Each place is made over f.dir from cfg's image and limits. Its offering is
+// Each place is made over b.Dir from cfg's image and limits. Its offering is
 // this binary, mounted in the place, which serves the place's own directory:
 // the directory the maker starts the place in, which is the descriptor's root.
 // Offer omits --max-read when the read limit is zero. MaxReadBytes is the
-// read limit; the box sets no MaxLimits.
-func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, nw *workspace.PlaceNetwork, eco []workspace.Ecosystem, sets []toolset.Builder) box.Options {
+// read limit.
+func (o Options) boxOptions(b BoxServerOptions, m placeMaker, nw *workspace.PlaceNetwork, eco []workspace.Ecosystem, sets []toolset.Builder) box.Options {
 	var names []string
 	for _, e := range eco {
 		names = append(names, e.Name)
 	}
-	maxRead := f.maxRead
+	cfg, maxRead := b.Config, b.MaxRead
+	derived := []string(cfg.EcosystemChecks)
+	if derived == nil {
+		derived = []string{"all"}
+	}
 	var services box.Services
 	if cfg.Services != nil {
 		services = box.Services{Caps: cfg.Services.Caps()}
 		if cfg.Services.File != "" {
-			services.Read = cfg.Services.Reader(f.dir)
+			services.Read = cfg.Services.Reader(b.Dir)
 		}
 		if cfg.ProjectFile != projectFileOff {
-			services.Project = cfg.Services.ProjectReader(f.dir)
+			services.Project = cfg.Services.ProjectReader(b.Dir)
 		}
 	}
 	return box.Options{
@@ -422,9 +524,10 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		ExecArgv: func(ctx context.Context, id string, argv []string) ([]string, error) {
 			return m.ExecArgv(ctx, id, checkout.ExecRequest{Argv: argv, Interactive: true})
 		},
-		Persistent: m.Persistent,
+		Persistent: o.persistent(b, m),
 		Request: workspace.MakeRequest{
-			Location: f.dir,
+			Location: b.Dir,
+			Workdir:  b.Workdir,
 			Image:    cfg.Image,
 			Limits: workspace.MakeLimits{
 				CPUs:        cfg.Limits.CPUs,
@@ -435,8 +538,9 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 			Ecosystems: names,
 		},
 		Allow: box.Allow{
-			RW:         cfg.Allow.RW || f.allowRW,
-			Persistent: cfg.Allow.Persistent || f.allowPersistent,
+			RW:         cfg.Allow.RW,
+			Persistent: cfg.Allow.Persistent,
+			Groups:     cfg.Allow.Groups,
 		},
 		Offer: func(made workspace.Made) []string {
 			argv := append([]string{offeringPath}, o.words("serve", "--dir", made.Descriptor.Root, "--processes", "--observe")...)
@@ -451,13 +555,65 @@ func (o Options) boxOptions(cfg boxConfig, f boxFlags, m *checkout.DockerMaker, 
 		MaxReadBytes:    maxRead,
 		Language:        box.Language{Servers: cfg.LanguageServers, Max: cfg.LanguageServersMax},
 		MaxDerived:      cfg.PeersMax,
-		EcosystemChecks: box.EcosystemChecks{Enabled: cfg.EcosystemChecks.enabled()},
+		EcosystemChecks: box.EcosystemChecks{Enabled: derived},
 		StateDir:        cfg.StateDir,
 		PlaceExists:     placeDirExists(cfg.StateDir),
 		Checks:          cfg.Checks,
 		KeptRuns:        m.KeptRuns(),
 		ClipBytes:       cfg.CheckClipBytes,
 	}
+}
+
+// placeMaker is the part of the docker maker the box's options use.
+type placeMaker interface {
+	workspace.Maker
+	ExecArgv(ctx context.Context, id string, req checkout.ExecRequest) ([]string, error)
+	Persistent(ctx context.Context, location string) (workspace.Made, bool, error)
+	KeptRuns() int
+}
+
+// foundTimeout bounds asking a found place's program for its version.
+const foundTimeout = 30 * time.Second
+
+// persistent is m's lookup of a location's running persistent place, each found one
+// shown to b.Found first, with what its own program says of its version.
+func (o Options) persistent(b BoxServerOptions, m placeMaker) func(context.Context, string) (workspace.Made, bool, error) {
+	if b.Found == nil {
+		return m.Persistent
+	}
+	return func(ctx context.Context, location string) (workspace.Made, bool, error) {
+		made, found, err := m.Persistent(ctx, location)
+		if err != nil || !found {
+			return made, found, err
+		}
+		version, err := o.placeVersion(ctx, m, made.ID)
+		if err := b.Found(made, version, err); err != nil {
+			return workspace.Made{}, false, err
+		}
+		return made, true, nil
+	}
+}
+
+// placeVersion is what the program of the place id prints when it is asked for its
+// version, and an error when it could not be asked or failed.
+func (o Options) placeVersion(ctx context.Context, m placeMaker, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, foundTimeout)
+	defer cancel()
+	argv, err := m.ExecArgv(ctx, id, checkout.ExecRequest{Argv: append([]string{offeringPath}, o.words("version")...)})
+	if err != nil {
+		return "", err
+	}
+	docker := o.Docker
+	if docker == nil {
+		docker = container.CLI{}
+	}
+	// The command line starts with docker's own name.
+	var out bytes.Buffer
+	exit, err := docker.Run(ctx, argv[1:], nil, &out, &out)
+	if err == nil && exit != 0 {
+		err = fmt.Errorf("exit status %d", exit)
+	}
+	return out.String(), err
 }
 
 // checkRequest reports every way the box's request r breaks workspace's request
@@ -549,34 +705,31 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 2
 	}
-	bs, err := o.NewBoxServer(ctx, BoxServerOptions{
-		Config: *config, Dir: abs, MaxRead: *maxRead, AllowRW: *allowRW, AllowPersistent: *allowPersistent, Stderr: stderr,
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		var u *usageError
-		if errors.As(err, &u) {
-			return 2
+	say := func(line string) { fmt.Fprintf(stderr, "%s: %s\n", name, line) }
+	bo, err := loadBox(*config, abs, say)
+	if err == nil {
+		bo.Dir, bo.MaxRead, bo.Say, bo.Warn = abs, *maxRead, say, say
+		bo.Config.allow(*allowRW, *allowPersistent)
+		var bs *BoxServer
+		if bs, err = o.NewBoxServer(ctx, bo); err == nil {
+			defer bs.Close()
+			return serveClients(ctx, bs, lf, abs, std, name)
 		}
-		return 1
 	}
-	defer bs.Close()
-	srv, cfg := bs.Server, bs.cfg
-	// The units' sweep runs while the box serves, so that neither initialize
-	// nor a make waits for it. The box's end cuts it short, and waits for it to
-	// have stopped.
-	swept := make(chan struct{})
-	sweepCtx, stopSweep := context.WithCancel(ctx)
-	go func() {
-		defer close(swept)
-		o.sweepStart(sweepCtx, cfg.LockDir, stderr)
-	}()
-	defer func() {
-		stopSweep()
-		<-swept
-	}()
+	say(err.Error())
+	var u *usageError
+	if errors.As(err, &u) {
+		return 2
+	}
+	return 1
+}
+
+// serveClients serves bs, to one client over std or, with an address in lf, to those that
+// connect, and returns Box's exit status.
+func serveClients(ctx context.Context, bs *BoxServer, lf listenFlags, dir string, std Stdio, name string) int {
+	stderr := std.Err
 	if lf.addr != "" {
-		ln, err := startListener(bs, lf, abs, stderr)
+		ln, err := startListener(bs, lf, dir, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "%s: %v\n", name, err)
 			return 1
@@ -587,11 +740,8 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	// uses. Its writer is not closed with the connection.
 	input := &endingReader{r: std.In, ended: make(chan struct{})}
 	t := &sdk.IOTransport{Reader: io.NopCloser(input), Writer: nopCloser{std.Out}}
-	ss, err := srv.Connect(ctx, t)
+	ss, err := bs.Server.Connect(ctx, t)
 	if err != nil {
-		// The sweep writes to stderr too, so it has stopped before this does.
-		stopSweep()
-		<-swept
 		fmt.Fprintf(stderr, "%s: %v\n", name, errors.Join(err, bs.Close()))
 		return 1
 	}
@@ -609,7 +759,6 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	case <-ended:
 	case <-ctx.Done():
 	}
-	stopSweep()
 	unitsErr := bs.CloseUnits()
 	// The other requests are answered before Close, unless the context ended.
 	select {
@@ -618,59 +767,34 @@ func Box(ctx context.Context, args []string, std Stdio, o Options) int {
 	}
 	// Close ends the session that is still open, and waits until its place is
 	// settled.
-	err = errors.Join(unitsErr, bs.Close())
-	<-swept
-	if err != nil {
+	if err := errors.Join(unitsErr, bs.Close()); err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return 1
 	}
 	return 0
 }
 
-// ecoChecks is the config's ecosystem_checks: a string ("all" or "off") or a list of
-// ecosystem names. Absent is "all".
-type ecoChecks struct {
-	set   bool
-	names []string
-}
+// EcosystemChecks are the ecosystems checks are derived for, by name, or all: nil is all,
+// and an empty list none. In a file it is "all", "off" or a list.
+type EcosystemChecks []string
 
-func (e *ecoChecks) UnmarshalJSON(b []byte) error {
-	e.set = true
+func (e *EcosystemChecks) UnmarshalJSON(b []byte) error {
 	var one string
+	var names []string
 	if json.Unmarshal(b, &one) == nil {
-		e.names = []string{one}
-		return nil
-	}
-	if err := json.Unmarshal(b, &e.names); err != nil {
+		names = []string{one}
+	} else if err := json.Unmarshal(b, &names); err != nil {
 		return errors.New(`ecosystem_checks is "all", "off" or a list of ecosystems`)
 	}
+	if len(names) == 1 && names[0] == "off" {
+		names = names[:0]
+	}
+	*e = names
 	return nil
 }
 
-// MarshalJSON is the form the file had.
-func (e ecoChecks) MarshalJSON() ([]byte, error) {
-	if !e.set || len(e.names) == 1 {
-		return json.Marshal(e.enabled())
-	}
-	return json.Marshal(e.names)
-}
-
-// enabled are the ecosystems to derive for: none when off.
-func (e ecoChecks) enabled() []string {
-	switch {
-	case !e.set:
-		return []string{"all"}
-	case len(e.names) == 1 && e.names[0] == "off", len(e.names) == 0:
-		return nil
-	}
-	return e.names
-}
-
-func (e ecoChecks) check() error {
-	if !e.set || (len(e.names) == 1 && (e.names[0] == "off" || e.names[0] == "all")) {
-		return nil
-	}
-	for _, n := range e.names {
+func (e EcosystemChecks) check() error {
+	for _, n := range e {
 		if n == "off" {
 			return errors.New(`ecosystem_checks: "off" is not a name in a list`)
 		}
@@ -683,12 +807,16 @@ func (e ecoChecks) check() error {
 
 // placeDirExists says whether the maker's state directory still holds the place's
 // directory (checkout's placeDir: <state dir>/<id>). An error other than absence counts
-// as present, so a record is never removed on a doubt. With no state directory it is nil.
+// as present, so a record is never removed on a doubt, and so does an id that is no plain
+// name. With no state directory it is nil.
 func placeDirExists(state string) func(string) bool {
 	if state == "" {
 		return nil
 	}
 	return func(id string) bool {
+		if id == "" || id == "." || id == ".." || filepath.Base(id) != id {
+			return true
+		}
 		_, err := os.Stat(filepath.Join(state, id))
 		return err == nil || !errors.Is(err, fs.ErrNotExist)
 	}
@@ -699,6 +827,6 @@ func placeDirExists(state string) func(string) bool {
 const goneMemberNote = "the box config members place_argument and place_idle_seconds are gone and do nothing: a derived place is reached through a session of its own"
 
 // namesGoneMember says the config names place_argument or place_idle_seconds.
-func (c boxConfig) namesGoneMember() bool {
+func (c boxFile) namesGoneMember() bool {
 	return c.GonePlaceArgument != nil || c.GonePlaceIdleSeconds != nil
 }

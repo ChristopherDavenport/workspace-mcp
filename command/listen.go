@@ -138,7 +138,7 @@ type listener struct {
 // startListener binds lf's address and serves bs's sessions over it. The address
 // and the token file are written to stderr.
 func startListener(bs *BoxServer, lf listenFlags, dir string, stderr io.Writer) (*listener, error) {
-	if err := lf.check(dir, bs.cfg.StateDir, bs.cfg.LockDir); err != nil {
+	if err := lf.check(dir, bs.stateDir, bs.lockDir); err != nil {
 		return nil, err
 	}
 	a, err := parseListen(lf.addr)

@@ -22,6 +22,69 @@ The field the harness sets on an allowed call is always `stamp`
 from `DefaultEnv` (or `ChildEnv`); the names a harness passes beyond the
 built-in credential rules are the variadic `secrets`.
 
+## What a rule sees in a bash line
+
+The bash tool's claim (`tools.BashSubjects`) says what a line names, for a
+policy to decide on:
+
+- each command anywhere in it, and what a command starts (`env`, `sudo`,
+  `xargs`, `bash -c`, `eval`, `find -exec`), for rules on `bash`;
+- each file an output redirect writes, for rules on `write`;
+- for rules on `read`: each file an input redirect opens (`<`, `3<`, `<>`,
+  `$(<file)`), the file `source` or `.` runs, the files given to `cat`,
+  `head`, `tail`, `wc`, `grep`, `egrep` and `fgrep`, and those that `git`
+  names to `diff` (`--no-index` too), `log`, `show`, `blame` and `annotate`
+  (`--contents` too), `cat-file` and `grep`, as a path or as `<rev>:<path>`,
+  with `-C` and git's other flags before the subcommand. `<<` and `<<<` open
+  no file. A file name written as `$'...'` with an escape that is not read
+  (`\56`, `\0`) refuses the line.
+
+A leading `$PWD/` or `${PWD}/` is the directory the command runs in. After a
+`cd`, `pushd` or `popd` that the check does not follow (`cd ..`, `cd -- sub`,
+`eval`, any in a line that names `CDPATH`), and under `env -C`, where the
+command is is not known: a file is then read from the workspace's root too, a
+leading `..` dropped. The bash tool runs a line with `CDPATH` empty, so the
+person's own does not move a `cd`.
+
+Not covered:
+
+- git output that names no file: `git log -p`, `git show HEAD`, `git grep x`,
+  `git stash show -p`, `git format-patch`;
+- a directory or a pathspec given to git (`git diff <rev> -- .`), and
+  `git archive`;
+- a script fed by a here-document, aliases, function arguments, loop words and
+  variables, `$(pwd)`, `~+`, `$OLDPWD` and globs (`.en*`);
+- `grep -r` over a directory, the files `find -exec` and `xargs` find, and a
+  long flag of `grep` cut short (`--reg=x`);
+- a link made in the same line, a path through a link outside the workspace,
+  `BASH_ENV`, another program's option for a directory (`sudo -D`), and
+  whatever another program opens (`sed`, `sort x`, a script).
+
+This holds the plain ways to read a file. A box, not a rule, is what keeps a
+command from one.
+
+## What a rule for read sees in a grep
+
+`grep` prints the lines of what it searches, so its claim names a read of
+`path` and of each of `paths`, and of where a link among them leads: a deny or
+ask rule for `read` reaches it. The read is marked implied, to be held to deny
+and ask rules alone, so no allow of `read` is needed. (agentpolicy v0.0.25,
+reading a claim itself, also puts such a call to the policy's default.) An
+`include` that is one name, no `*?[{\`, is a read of that name under each path,
+or from the root if it holds a `/`.
+
+Not covered:
+
+- a search from above a file, with no path or a directory over it, which prints
+  the file with the rest, a link to it too;
+- an `include` that is a glob or a brace list, and what one name with no `/`
+  matches deeper than directly under a path;
+- a hard link to the file, which is another file by name, for `read` too;
+- the other tools that show a file's lines: `edit` and the language tools.
+
+`exclude` is not taken off, so a rule may ask or refuse over a file the search
+would skip. `glob` and `ls` give names, not contents, and claim no read.
+
 ## Command
 
 `cmd/workspace-mcp` serves a directory's standard tools over MCP on standard
@@ -31,7 +94,7 @@ time from a shell, for a host that gives a model a shell but no MCP.
 ```
 workspace-mcp serve [--dir D] [--processes] [--max-read N] [--place F | --place-json J] [--observe]
                     [--kind K] [--ref R] [--host H] [--instance I] [--project P]
-                    [--pass-env NAME]... [--servers F]
+                    [--pass-env NAME]... [--servers F [--serve-servers]]
 workspace-mcp box --config F [--dir D] [--max-read N] [--allow-rw] [--allow-persistent]
 workspace-mcp <tool> [flags]        read, write, edit, glob, grep, ls or bash
 workspace-mcp export-skill <dir>    write <dir>/workspace-mcp/SKILL.md
@@ -97,7 +160,8 @@ runs, so pass only what is not secret.
 ### Declared MCP servers
 
 `--servers F` declares MCP servers that a client may start in the workspace and
-speak to over the connection. It needs `--processes`. The file is one JSON
+speak to over the connection. It needs `--processes`, or `--serve-servers`
+([below](#their-tools-for-any-client)). The file is one JSON
 object, with no unknown field and nothing after it:
 
 ```json
@@ -130,6 +194,41 @@ tools may have written: declare only programs that do not. A program that looks
 up another by name, as a `#!/usr/bin/env` script does, searches the whole
 `PATH`, so keep relative entries and entries inside `--dir` out of it.
 
+#### Their tools for any client
+
+A client starts a declared server through this module's own methods, which a
+client that knows only MCP does not have. For such a client `--serve-servers`
+starts the servers with `serve` and offers their tools beside the others, each as
+`<server>__<tool>`. It is off by default, and with it `--servers` does not need
+`--processes`.
+
+- The client's first answer waits for the servers to start, all at once and for
+  20 seconds at the most. One that does not start is left out, and a line of the
+  place statement (the server's instructions) names it. Why goes to standard
+  error, with what the servers write there, each line after its server's name.
+- A tool that cannot be served is left out too, and counted in that statement: one
+  whose whole name is not 1 to 64 of `A-Z a-z 0-9 _ -`, one listed twice, one
+  with a schema that is not an object's or with more than 32 KiB of description and
+  schema, and what comes after a server's first 256.
+- The tools are those listed at the start. A server that ends is started again by
+  the next call, whose result says so. Where several sessions share one `serve`,
+  only that call's hears it, though what the server held is gone for all. A tool
+  that its server has changed since is refused until `serve` starts again.
+- What a server says for itself does not reach the client, which would take it as
+  this server's word: its questions, instructions, titles, and the hints and claims
+  of its tools. Every tool is listed as one that may destroy, reads what others
+  wrote and sends what it is given. Its descriptions, its schema's among them, are
+  the server's text, without control and direction characters; a tool that names a
+  property with one is left out. The values of its schema (`const`, `default`,
+  `enum`, `examples`) and what a call answers are as the server gave them. Its resources,
+  prompts, events and tasks are not served either: a call answers when its work is
+  done. A client that can start the servers itself loses none of these, so do not
+  give it the option.
+- To the client's permissions a server's tool is one more tool of this server.
+- The servers end with `serve`, and what they started with them, but for a process
+  that left its server's process group (`setsid`), which is left running. A `serve`
+  that is killed (`SIGKILL`) ends none of them.
+
 The one-call form is a toolbundle program (package `bundle`). It acts in the
 current directory, and each call is its own process, so `background` is left
 out: a process it started would outlive anything that could read or stop it,
@@ -143,7 +242,11 @@ it unless it is built to.
 A stop signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) ends a call as the end of
 its context does: the command it runs is ended, and so are the processes it
 started. SIGKILL cannot be handled, so a host that sends SIGKILL leaves those
-processes running. A process that starts its own session (`setsid`) is outside
+processes running. Of `serve`'s `background` a client can have them ended later:
+it keeps the ref the process's task has and looks for the task again on the next
+server over the directory (`connect.Remote.ResumeTask`). Only a process that shows
+in its environment the mark `serve` started it with (`AGENTWORKSPACE_PROCESS`) is
+ended so. A process that starts its own session (`setsid`) is outside
 the call's process group and survives the call's end.
 
 The command is package `command`, for a program that offers it under a name of
@@ -182,8 +285,10 @@ The config is one JSON object, and an unknown field is refused:
 | `lock_dir` | the directory for the containers' locks |
 | `allow.rw` | a session's `make` may choose mode `rw` |
 | `allow.persistent` | a session's `make` may choose a persistent place |
+| `allow.groups` | a session's `make` or `derive` may put its place in a group (see [Groups](#groups)); the config must then be a file of yours, as one with `fetch_allow` must |
 | `network.internet` | `off` (the default: no route out), `allow` (the hosts in `network.allow`) or `on` (any public host, on ports 80 and 443 only: the proxy's `*` names no port); `allow` and `on` go through an egress proxy |
 | `network.allow` | the hosts an `allow` network reaches, as the proxy's allow list takes them: a host, `*.domain`, or `*`, each with an optional `:port`; required with `allow`, refused with any other `internet` |
+| `fetch_allow` | hosts a `fetch` may reach beside those its ecosystem ships with, by ecosystem: `{"go": ["storage.example.com"]}`; none by default (see below) |
 | `servers` | the box's units, the MCP servers a client may start beside the place (see [Units](#units)) |
 | `checks` | the named checks the model may run over a snapshot of its place (see [Checks](#checks)) |
 | `language_servers` | the ecosystems whose language servers a session may start in its place, or `["all"]` (see [Language servers in a box](#language-servers-in-a-box)); none offers no language tools |
@@ -199,16 +304,35 @@ A place's ecosystems are those of the shipped ones that the `--dir` project is
 `Detect`), found when the server starts. A project below the root brings what
 one at the root does: the host's caches of its ecosystem are laid into the
 place, its offline variables are set there, and `fetch` may ask its registry's
-hosts. The search goes at most 4 directories down and reads at most 5000, skips
-`node_modules`, `vendor`, `target`, `dist`, `build`, `venv`, `__pycache__` and
-names starting with `.`, and of a nest counts only the top; files git ignores or
-does not track count too, as do those in a `testdata` or example directory. The
+hosts. The search goes level by level, at most 12 directories down and 5000 in
+all, skips `node_modules`, `vendor`, `target`, `dist`, `build`, `venv`,
+`__pycache__`, `testdata` and names starting with `.`, and of a nest counts only
+the top; files git ignores or does not track count too, as do those in an example
+directory. The
 names are in each `make`'s request, in the place statement and, with their
 files, on a line of the server's log at start, for you to see. A persistent
 place found again keeps the ecosystems of its first make; return or abandon it
 for new ones. `fetch` brings in the dependencies of those ecosystems through the
-fetch proxy, which is always set, whatever `network.internet` says. The config
-names no ecosystem.
+fetch proxy, which is always set, whatever `network.internet` says.
+
+A fetch reaches only its ecosystem's registry (`proxy.golang.org` and
+`sum.golang.org` for go). One that fails at another host names at most five hosts at
+which it may have been refused, and the setting that allows one, `fetch_allow`: a map
+of ecosystem to hosts, empty by default. The hosts are read from what the tool
+printed, which a project's files can shape, so a host is named there because the
+project asked for it and not because it is safe. An entry opens the whole host, on
+ports 80 and 443. It is one plain name in lower case: no wildcard, scheme, port,
+path or IP address, and no name ending in `localhost`, `localdomain`, `local`,
+`internal` or `svc`. A name with other letters than a to z is taken, and shown, in its
+`xn--` form alone, so one that only looks like a name you know shows as `xn--`. The
+names are checked at start; that a name leads to a public address is checked by the
+proxy at each connection. An ecosystem that is not a shipped one is an error at
+start. Allow only a host you trust with what the project holds: a fetch runs the
+ecosystem's tools over the project's manifests, which could name an address there.
+For that reason a config with `fetch_allow` must be a file of yours, not a link,
+with no second hard link, not writable by others and outside `--dir`, and no file
+of a project can set it. It holds for places made after it: a persistent place
+keeps the hosts of its first make.
 
 A session serves these tool sets, one **set for the harness** only when it asks for it
 by ID (see below), one more when checks are configured, and the
@@ -239,7 +363,16 @@ running and is released) or was derived or reopened (it rests). The box does not
 when it starts: a harness that asked for `workspace-mcp/places` calls `sweep`, before `make`, to recover or remove
 what a crashed run left. It settles every dead run's place in the box's state
 directory, which other programs of yours share unless the config gives the box
-its own. `workspace-mcp box
+its own.
+
+Give a box time to end. It returns its place after its input closes, once the calls still under way have answered, or at
+once at SIGINT or SIGTERM; a further signal does not cut the return short, but SIGKILL does. A stdio client that sends
+SIGKILL a few seconds after it closes the input, as many do, can leave the place's container running, or its work not
+yet landed. Nothing is lost by it: the place's state directory says how far its return came, and the next `sweep` of a
+box with that state directory finishes it. A harness that cares calls `return` itself, waits for its answer and then
+hangs up.
+
+`workspace-mcp box
 export-skill DIR` writes `DIR/workspace-mcp-box/SKILL.md`, the Agent Skill
 that teaches a client with no harness support to make, work and return.
 
@@ -263,7 +396,7 @@ A project needs no check config to be checked. A box derives checks from the pla
 (agentecosystem's `checks` package, from the marker files: a `go.mod`, a `Cargo.toml`, a `package.json`
 or `tsconfig.json`, a `pyproject.toml`...): a Go project gets `go-test` (`go test -json ./...`, read by the
 `go-test-json` reader) and `go-vet`; a project in a directory gets `go-test-<dir>`; several modules each
-their own. The config member `ecosystem_checks` is `"all"` (the default), `"off"`, or a list of ecosystems;
+their own, but one with no Go file. The config member `ecosystem_checks` is `"all"` (the default), `"off"`, or a list of ecosystems;
 `box.Options.EcosystemChecks` is the same for a Go program (`Enabled`, and `Kinds` to keep `test` or `vet`).
 
 The checks are derived at `make`, before any call of the model, from the place's tree through the place's own
@@ -288,7 +421,7 @@ nothing, and says the tests were NOT restored and `definitive` is false. `serve 
 over the served directory, in place (see Checks in place).
 
 What a pass means, and what it does not: it means the commands ran over the tree it names with the person's tests laid
-back, every test the person's files declare at the start was reported run (where a list of them is made: not for Python), and none of them skipped itself. It does not defend
+back, every test the person's files declare at the start was reported run (for Python the list is of test files, each to report a test), and none of them skipped itself. It does not defend
 against a test process that deliberately forges the test tool's event stream, nor against a test whose own body can skip
 (`t.Skip` in it) being made to skip by source the model changed; a test that skips through a helper the person wrote shows as
 `skipped_unexpectedly` too, which is a visible false finding by design. A test that skips *itself* in the person's own body
@@ -298,8 +431,9 @@ A Go check runs on the Go version the project asks for: the installed go, or the
 names, taken from the module cache or downloaded where `GOPROXY` allows. A box sets `GOPROXY=off`, so there the
 shared module cache has to hold the newer one, or the check fails.
 
-A Rust project gets `rust-test`. A Node project with a lockfile of npm's or pnpm's gets `typescript-test`: vitest, jest or
-`node --test`, as its `test` script names (agentecosystem's `docs/node-checks.md` has the rules). In a box the
+A Rust project gets `rust-test`. A Node project with a lockfile of npm's or pnpm's, or with none, gets `typescript-test`: vitest, jest or
+`node --test`, as its `test` script names (agentecosystem's `docs/node-checks.md` has the rules); one with a lockfile of
+yarn's or bun's gets none. With no lockfile a pass is not definitive: the versions are whichever the cache holds. In a box the
 dependencies are first installed from the lockfile, offline, so the packages have to be in the cache of the server's
 machine or brought by a `fetch` into the place (with pnpm 11 and later a fetch does not help yet). In `serve` nothing is installed, since `npm ci` removes `node_modules`. The build step then runs the `build`
 script of the workspace members the tests need, or the project's `pretest`: project code, which in `serve` writes your own
@@ -314,7 +448,8 @@ A uv project whose `uv.lock` holds pytest gets `python-test`: pytest in the proj
 In a box `uv sync` first installs every package, extra and group from the lockfile, offline, so the packages have to be in
 the machine's uv cache or brought by a `fetch`. In `serve` nothing is installed: run `uv sync` yourself, or the check fails
 with no interpreter at `.venv/bin/python`. In a box a `pytest.ini` or `pytest.toml` you did not have is removed for the run,
-since it would outrank `pyproject.toml`. No list of the tests that must run is made for Python, so no pass is definitive.
+since it would outrank `pyproject.toml`. Each test file has to report a test, run or skipped; which tests a file holds is
+not read. Where the project's pytest settings choose among its tests no such list is made, and a pass is not definitive.
 A pip or poetry project, a lockfile without pytest and one with conflicting extras or groups get no check.
 
 A project that was found and gets no check is named with why.
@@ -585,6 +720,29 @@ the same answer; `check` then runs them by name. `dir` is relative to the root. 
 - The checks of at most 16 found projects are kept: past that those of the oldest with none running are dropped,
   and `note` names them. Asking for their directory finds them again.
 
+### Groups
+
+Places can share a network of their own, so that a server one agent runs is reached from another's place. With
+`allow.groups` in the config, `make` and `derive` take two arguments, given together:
+
+- `group`: the group's name, which every member's call gives.
+- `member`: this place's own name in it. The others reach it at `<member>.internal`, on any port a server there listens
+  on at `0.0.0.0` (not `localhost`). A name another member has is refused.
+
+Members reach each other and nothing else that way: not this machine, the home network, another group or the internet. What
+each reaches besides, `network` above, is its own, and the egress proxy of one serves no other. A member that was
+taken over can attack the rest of its group, which is what a group accepts; two that work together can also share what one
+of them may reach.
+
+Each session has one place, so a group needs a server with several sessions, `--listen` below, and lives within that
+one server: another server's group of the same name is another network. Within the server it is not one client's:
+**any session `--listen` admits may join any group by its name**, and so reach its members. Give clients that are not to
+reach each other a server each, or leave `allow.groups` off. The first member makes it, the last to leave
+takes it away, and `sweep` removes one that a killed server left. It needs the runtime `runc` and mode `clone`, not
+persistent. A place derived from a member is in no group unless its own `derive` names one, and a place that rested is
+in none when it is reopened. The place's statement names its group and its own name, never another member's: tell an
+agent whom to call. A call that names a group claims `group:<name>` besides what it claims otherwise.
+
 ### Serving many connections
 
 ```
@@ -634,7 +792,8 @@ process holds them all, so a place one connection holds can be derived from by a
   and the process exits. A place at rest stays with the maker, to be reopened, or returned and later landed by a sweep.
   `--exit-with-stdio=false` keeps the listener. `--no-stdio` never serves input.
 
-A Go program serves the same over its own listener with `box.Server.HTTPHandler`.
+A Go program serves the same over its own listener with `box.Server.HTTPHandler`, and
+connects to a server of its own in process with `box.Server.Dial`.
 
 ### Services
 
@@ -759,7 +918,7 @@ it, and what it started ends with the session.
 | `image` | the unit's image, on the docker host already: nothing is pulled (required) |
 | `command` | the program and its arguments; a bare name is looked up on the image's `PATH` (required) |
 | `env` | variables that are not secret, over the image's |
-| `secrets` | names of variables of the box's environment whose values the unit is given |
+| `secrets` | names of variables of the box's environment whose values the unit is given; a value needs a line of 8 bytes or more, a PEM block's BEGIN and END lines not counted, or the unit does not start; neither those two lines nor a shorter one is redacted by itself |
 | `network.allow` | the hosts the unit may reach, through the egress proxy; none is no network |
 | `runtime` | `runsc` (the default), `kata` or `runc` |
 | `user` | the `uid:gid` it runs as; empty is this process's, which may not be root |
@@ -852,7 +1011,7 @@ the servers are found by looking through the place for their marker files
 own, except those a `go.work` at the root names, which are one at the root; for the
 others the top-most project of a nest. Discovery reads the file system alone, once
 when the manager is made (at the first use, or for the statement), lists 16 projects
-at most, skips directories whose names start with a dot, and its cuts,
+at most, the least deep, skips directories whose names start with a dot, and its cuts,
 notes and unknown names are in the place statement and in `language_server status`,
 a line each. Only gopls has been run against it. The
 servers are the project's own tools, and a language server runs the project's
@@ -896,20 +1055,51 @@ servers at most.
 - At most `--language-servers-max` servers run at once (default 4, the library's; the Go
   option is `MaxRunning`): a start past it stops the one idle longest, and the result
   says so with a `stopped:` line, and `status` shows what it was stopped for.
-- `definition`, `references {include_declaration?}`, `hover`, each
-  `{file, line, column | symbol, occurrence?}`: the line is 1-based and the column
-  is in characters; `symbol` is text to find on the line.
-- `symbols {file | query}`: a file's symbols, or a search of the workspace's, across
-  the servers that are running.
-- `rename {file, line, column | symbol, new_name}`: returns the edits and applies
-  nothing; the model applies each with `edit`.
-- `diagnostics {file?}`: a file's, or with none those of every running server.
-  Nothing is pushed: no event, and nothing is attached to the result of `write`,
-  `edit` or `bash`. A file the server has not answered for since its last change is
-  listed as `unsettled`.
+- `definition`, `references {include_declaration?}`, `hover`, each `{symbol}`: a
+  name alone (`Name`, `Type.Method`, `pkg.Name`), looked for in the workspace. A
+  name several symbols have is answered with the list of them, a line each. `file`
+  narrows it to a file (which also finds a local variable) or a directory's project;
+  `line` with `symbol`, or with `column` (1-based, in characters) in its place, is a
+  position. `definition` shows the declaration's source with the comment above it, and
+  `references` the function each use is in.
+- `symbols {file | query}`: a file's symbols, or a search of the workspace's (with a
+  directory as `file`, of that project's), those of the very name first, across the servers that are running and those it starts.
+- `rename {symbol, new_name}`, with `file`, `line` and `column` as above: returns the
+  edits and applies nothing; the model applies each with `edit`.
+- `diagnostics {file?}`: a file's, or with none those of every running server. A file
+  the server has not answered for since its last change is listed as `unsettled`. With no
+  file it waits until the servers have looked at what changed, a command's changes among
+  them, for 5 seconds at most each (the manager's `SettleTimeout`), and says then what is
+  unsettled. gopls judges its whole project; the Python, TypeScript and Rust servers judge
+  the files that changed or that a call named. Of an unchanged file that a change broke
+  they say nothing, here or after an edit, until a call names it, and an answer with no error
+  says so. While the project's `go.mod` or `go.work` has errors, or gopls cannot load the
+  workspace, the answer says why and is not final, and an edit's result lists no errors.
 
-A query starts the server that covers its file when the policy allows it, and
-nothing else does (`symbols` with a query and `diagnostics` with no file start none);
+Beside the set, the result of an `edit` or a `write` ends with the errors the servers
+did not have when they were last looked at: ten lines or 1 KiB at most, the edited
+file's first. That is information, and another agent's edit or a command may have made
+them. It is absent when there are none, when no running server covers the file, and when
+the server has not settled within 3 seconds; after that no edit waits until the server
+answers again. Before an edit at most a quarter of a second is waited for the errors that
+stand, so the first edit after a server starts may be told nothing: until it has loaded
+nobody knows what stood. `language_server status` says when a file that is not answered
+for keeps edits from being told. Each of several
+edits in one response waits for its own errors, some 0.1 to 0.6 seconds each. Ten take
+about 30 seconds at worst, when the server answers for each just within its 3; once one
+is not answered for in time, the next do not wait.
+When the manager's bound cut a list (50 of a file, 500 in all) an old error could
+pass for a new one: a file whose own was cut is not told of, and when the workspace's was,
+only the edited file is. It starts no server and fails no edit. No event is pushed, and
+`bash` says nothing.
+
+Where git lists no changes (no repository, or git fails) a server is not told of a file
+that a command changed and no call names. The first answer there says so, then each that
+found nothing, and `language_server status`.
+
+A query starts the server that covers its file when the policy allows it, and one by a
+name alone the servers at the root, or the only one there is. Nothing else does
+(`diagnostics` with no file starts none);
 a query that starts one says `started during this call: <ecosystem> <dir> (start N)` first (the servers are shared, so another session's start in the same moment is reported too). A start
 that is not allowed says so, naming the flag. A Go program that serves the set
 itself passes `command.Options.AllowStart` or builds a `language.Provider` with
@@ -929,9 +1119,12 @@ Claims never say nothing (a policy reads an empty claim as one that could not sa
 `language_server:<start|stop>:<ecosystem>:<dir>` for each server (or the bare action
 when there is none, or the action is not ours), and the check tools claim
 `check:run:<name>`, `check:status` and `check:output`, beside `place:<id>` once a
-box's place is made. Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing), and a query's claim may add the file's project, which reads the file system and asks git. A query claims the file it reads, and, when the server that covers the
-file is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
-policy that allows reads does not thereby allow a start; `language_server` claims
+box's place is made. Claims: a claim may make the manager, which runs discovery (a bounded read of the file system that starts nothing), and a query's claim may add the file's project, which reads the file system and asks git. A query claims the file it reads (the workspace, for a name alone), and, for each server
+it asks that is off or failed, `language_server:start:<ecosystem>:<dir>` beside it, so a
+policy that allows reads does not thereby allow a start; when a start would pass the most
+that run at once, the claim adds `language_server:make-room`, since the server idle longest
+is ended for it, and a call whose claim did not say so ends none. A `stop` ends only
+servers its claim named: with one added since, it stops nothing and says to call again. `language_server` claims
 `language_server:<action>:<ecosystem>:<dir>` (dir `.` is the root), for each pair
 when none is named.
 
@@ -959,9 +1152,7 @@ for what the model must know: `started during this call: <ecosystem> <dir> (star
 to start <pair>; at most N run at once`, `not answered: <why>` (and the state, and the
 pairs when none covers the file), `the server may be behind`, `truncated: N more` (or
 `truncated`), `unsettled: <files>`. A result is at most 100 KiB. The place statement lists the
-servers. The box does not offer the set yet: it would need the same flag on the
-place's own `serve`, a `language_servers` member in its config, and the server's
-binary in the image.
+servers.
 
 ## A remote over ssh
 
@@ -1067,7 +1258,7 @@ ssh's own `ServerAlive` bound.
 `return`, `abandon`, `discards`, `status` and `sweep`, in that order. Each takes
 the method's arguments (`make` the fields of a `MakeRequest`, `fetch` an id and
 a `FetchRequest`, the others an id, `sweep` none), and checks its request
-before the maker sees it. `make` carries no services (`MakeRequest.Services`) and the offering has no service tools: services are the box's (see [Services](#services)). A method's value comes back as JSON text. An error is
+before the maker sees it. `make`'s `group` is the maker's to allow (`checkout.DockerOptions.Groups`). `make` carries no services (`MakeRequest.Services`) and the offering has no service tools: services are the box's (see [Services](#services)). A method's value comes back as JSON text. An error is
 an error result whose text is the error; a method's value beside an error (a
 partial result, when it is not zero: `return` and `abandon` return one, and so
 do `fetch`, `sweep` and the others) and the mode flag travel with it in the
@@ -1079,7 +1270,8 @@ The harness calls `make`, `return`, `abandon` and `sweep` itself at fixed
 points, and only `fetch` is offered to a model. The offering is served outside
 the place. `connect.Maker` is the client: it calls the tools by name and returns
 the `Maker`'s values and errors, so a harness uses the maker the same way in
-process or over MCP.
+process or over MCP. It is not the client of a [box](#the-box), whose
+`make` takes other arguments and answers more: that is `connect.Box`.
 
 The model must not pick the place. The harness removes `id` from the `fetch`
 schema it gives the model, sets it to the session's own place, and judges the
@@ -1122,6 +1314,9 @@ r, err := mcpclient.Connect(ctx, transport,
 )
 ```
 
+`connect.NewBox(connect.CallerOf(r))` then calls the box's tools; over a `connect.Remote`,
+`connect.NewBox(r)` does.
+
 Without `WithRecords` a failed call still gives its error's text, and nothing
 says that more was sent: the partial result, the mode flag and the reason code
 are missing. With it, `agenttool.RecordOf(res.Details)` gives the record, in the
@@ -1143,11 +1338,20 @@ one through the box, and the sets `serve` offers send none.
 - `connect`: its client, and the same sets in process with no wire.
   `Remote.Place` reads the place statement a server serves, and `SSH` dials
   a directory on another machine.
+  `Remote.Workspace` is the workspace itself: files to read, commands and
+  servers to start.
+- `servers`: starts an MCP server that is a command in a workspace, here or
+  over a connection, as a client's transport (`Transport`), or offers several
+  by name (`Offer`). A server's secrets are redacted from what it writes and
+  stay on this machine.
 - `place`: the place statement: `Render`, the one fixed text a model reads,
   `Declared`, the ecosystems a local project declares at its root or below it
   (the names a box puts in its `make` request and its statement, for the person
   to see; each brings its caches, offline variables and registry hosts wherever
   the project is), and `Observe`, the toolchains on the place's path.
+- `rules`: how a permission rule's specifier is matched for these tools
+  (`Matchers`, for agentpolicy's `Build`), so that a harness can take
+  `bash(git status:*)` or `write(docs/**)` from its person.
 - `unit`: MCP servers in containers of their own, a box's units. `box` takes
   them through an interface and imports no docker code.
 - `command`: `serve` and `box` as a library.

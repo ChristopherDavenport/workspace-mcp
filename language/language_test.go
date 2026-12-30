@@ -41,6 +41,7 @@ type kit struct {
 	t    *testing.T
 	dir  string
 	prov *Provider
+	env  toolset.Env
 	r    *connect.Remote
 }
 
@@ -126,7 +127,7 @@ func newKitAt(t *testing.T, dir string, edit func(*Options)) *kit {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { r.Close() })
-	return &kit{t: t, dir: dir, prov: prov, r: r}
+	return &kit{t: t, dir: dir, prov: prov, r: r, env: toolset.Env{Workspace: ws, Files: files}}
 }
 
 func (k *kit) bounded() context.Context {
@@ -341,10 +342,10 @@ func TestEachToolsText(t *testing.T) {
 		want             []string // lines, in order, as the text is
 	}{
 		{"definition", "definition", `{"file":"a.go","line":3,"symbol":"Hello"}`, []string{`a.go:2:6: func Hello() string { return "" }`}},
-		{"references", "references", `{"file":"a.go","line":2,"symbol":"Hello","include_declaration":true}`, []string{`a.go:2:6: func Hello() string { return "" }`, `a.go:3:9: var x = Hello()`}},
+		{"references", "references", `{"file":"a.go","line":2,"symbol":"Hello","include_declaration":true}`, []string{`a.go:2:6: func Hello() string { return "" }  [in Hello]`, `a.go:3:9: var x = Hello()`}},
 		{"hover", "hover", `{"file":"a.go","line":2,"column":6}`, []string{"hover text:", "  | func Hello() string", "  | Says hello."}},
 		{"symbols of a file", "symbols", `{"file":"a.go"}`, []string{"a.go:2:6: function Hello"}},
-		{"symbols by query", "symbols", `{"query":"World"}`, []string{"a.go:3:5: function World"}},
+		{"symbols by query", "symbols", `{"query":"World"}`, []string{"a.go:3:5: function World: var x = Hello()"}},
 		{"rename", "rename", `{"file":"a.go","line":2,"symbol":"Hello","new_name":"Hi"}`, []string{
 			"rename plan: 2 edits in 1 files; nothing was applied: apply each with the edit tool, last edit of a file first",
 			`a.go:2:6-2:11: replace with "Hi"  (line now: func Hello() string { return "" })`,
@@ -393,7 +394,7 @@ func descOf(t *testing.T, k *kit, name string) string {
 	return ""
 }
 
-func TestDiagnosticsReadAFileAndThePlaceAndNothingIsPushed(t *testing.T) {
+func TestDiagnosticsReadAFileAndThePlace(t *testing.T) {
 	k := newKit(t, nil)
 	k.write("b.go", "package a\nBAD line\nok\n")
 	text := k.must("diagnostics", `{"file":"b.go"}`)
@@ -404,11 +405,7 @@ func TestDiagnosticsReadAFileAndThePlaceAndNothingIsPushed(t *testing.T) {
 	if text := k.must("diagnostics", `{}`); text != "b.go:2:1: error: bad thing [fake E1]" {
 		t.Errorf("diagnostics of the place: %q", text)
 	}
-	// A write through the standard tool answers with nothing of the server's.
-	res := k.must("write", `{"path":"b.go","content":"package a\nfine\n"}`)
-	if strings.Contains(res, "bad thing") || strings.Contains(res, "diagnostic") {
-		t.Errorf("a write's result carries diagnostics: %q", res)
-	}
+	k.must("write", `{"path":"b.go","content":"package a\nfine\n"}`)
 	if text := k.must("diagnostics", `{"file":"b.go"}`); text != "no diagnostics" {
 		t.Errorf("after the fix: %q", text)
 	}
@@ -446,10 +443,29 @@ func TestPlaceDiagnosticsStartNoServer(t *testing.T) {
 	}
 }
 
+func TestNothingFoundSaysWhichServersLookedAtAPart(t *testing.T) {
+	k := newKit(t, func(o *Options) { o.Enabled = []string{"go", "rust"} })
+	k.must("diagnostics", `{"file":"a.go"}`)
+	if text := k.must("diagnostics", `{}`); text != "no diagnostics" {
+		t.Errorf("gopls alone, which judges every file: %q", text)
+	}
+	k.write("lib.rs", "fn main() {}\n")
+	k.must("diagnostics", `{"file":"lib.rs"}`)
+	if text := k.must("diagnostics", `{}`); !strings.HasPrefix(text, "note: for rust only the files that changed") || !strings.HasSuffix(text, "\nno diagnostics") {
+		t.Errorf("with a server that judges what it is shown: %q", text)
+	}
+	if text := k.must("diagnostics", `{"file":"lib.rs"}`); text != "no diagnostics" {
+		t.Errorf("a file named: %q", text)
+	}
+}
+
 func TestArgumentsAreChecked(t *testing.T) {
 	k := newKit(t, nil)
 	for _, tc := range []struct{ tool, args, want string }{
-		{"definition", `{"file":"a.go","line":2}`, "column or symbol"},
+		{"definition", `{"file":"a.go","line":2}`, "give symbol"},
+		{"definition", `{}`, "give symbol"},
+		{"references", `{"symbol":"Hello","line":2}`, "line needs file"},
+		{"hover", `{"symbol":"()"}`, "is no name"},
 		{"definition", `{"file":"a.go","line":2,"column":3,"symbol":"x"}`, "column or symbol"},
 		{"definition", `{"file":"../x.go","line":2,"column":3}`, "outside"},
 		{"definition", `{"file":"a.go","line":2,"column":3,"Symbol":"x"}`, "another case"},
@@ -534,7 +550,7 @@ func TestNotesSayWhatAServerDoes(t *testing.T) {
 		}
 	}
 	text := strings.Join(all, "\n")
-	for _, want := range []string{"language server go in \".\":", "off until a query or language_server start asks for it", "language server discovery: ", "go.work", "runs the project's code", "nothing starts one but a query or language_server start", "diagnostics are read with the diagnostics tool"} {
+	for _, want := range []string{"language server go in \".\":", "off until a query or language_server start asks for it", "language server discovery: ", "go.work", "runs the project's code", "nothing starts one but a query or language_server start", "by a symbol's name rather than grep", "ends with the errors not there at the last look"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the notes lack %q:\n%s", want, text)
 		}
@@ -892,6 +908,35 @@ func TestAGoWorkAtTheRootIsOnePair(t *testing.T) {
 	}
 	if text := k.must("hover", `{"file":"b/b.go","line":2,"symbol":"B"}`); !strings.HasPrefix(text, "started during this call: go . (start 1)\n") {
 		t.Errorf("a query: %q", text)
+	}
+}
+
+// Where git lists no changes it is said with the first answer, with one that found
+// nothing, and in the status, and no longer once it does.
+func TestThatGitListsNoChangesIsSaid(t *testing.T) {
+	dir := t.TempDir()
+	writeIn(t, dir, "a.go", aGo)
+	k := newKitAt(t, dir, nil)
+	if st := k.must("language_server", status); strings.Contains(st, unlistedNote) {
+		t.Errorf("status before an answer: %s", st)
+	}
+	const hover = `{"file":"a.go","line":2,"column":6}`
+	if text := k.must("hover", hover); !hasLine(text, unlistedNote) || strings.Contains(text, "behind") {
+		t.Errorf("the first answer: %q", text)
+	}
+	if text := k.must("hover", hover); strings.Contains(text, "note:") || strings.Contains(text, "behind") {
+		t.Errorf("a later answer: %q", text)
+	}
+	if text := k.must("diagnostics", `{}`); text != unlistedNote+"\nno diagnostics" {
+		t.Errorf("an answer that found nothing: %q", text)
+	}
+	if st := k.must("language_server", status); !hasLine(st, unlistedNote) {
+		t.Errorf("status: %s", st)
+	}
+	initRepo(t, dir)
+	k.must("hover", hover)
+	if st := k.must("language_server", status) + k.must("diagnostics", `{}`); strings.Contains(st, unlistedNote) {
+		t.Errorf("in a repository: %s", st)
 	}
 }
 
@@ -1316,6 +1361,35 @@ func TestADeniedClaimDoesNotLetAnEarlierCallStartAServer(t *testing.T) {
 	}
 	if text := k.decided("hover", hoverA); !strings.Contains(text, "started during this call: go a (start 2)") {
 		t.Errorf("the call after its own claim: %q", text)
+	}
+}
+
+// A start that would end another server says so in its claim, and one whose claim
+// said nothing of it ends none.
+func TestAClaimNamesTheRoomItsStartMakes(t *testing.T) {
+	const room = " language_server:make-room"
+	k := newKitFiles(t, twoModules(), oneAtATime)
+	got, callB := k.claim("hover", hoverB)
+	if strings.Contains(got, room) {
+		t.Fatalf("a claim with room for its start: %s", got)
+	}
+	k.decided("hover", hoverA) // takes the one place meanwhile
+	if text := k.must("hover", callB); !strings.Contains(text, "was not asked about that; call again") {
+		t.Errorf("a call that was not asked about ending a server: %q", text)
+	}
+	if st := k.must("language_server", status); !hasLine(st, "go dir=a state=ready") {
+		t.Errorf("a's server was ended: %s", st)
+	}
+	if got, _ := k.claim("hover", hoverA); strings.Contains(got, room) {
+		t.Errorf("a query on a running server claims room: %s", got)
+	}
+	for tool, args := range map[string]string{"hover": hoverB, "language_server": `{"action":"start","ecosystem":"go","dir":"b"}`} {
+		if got, _ := k.claim(tool, args); !strings.HasSuffix(got, "language_server:start:go:b"+room) {
+			t.Errorf("%s past the cap claims %s", tool, got)
+		}
+	}
+	if text := k.decided("hover", hoverB); !strings.Contains(text, "started during this call: go b (start 1)") {
+		t.Errorf("a call asked about it: %q", text)
 	}
 }
 

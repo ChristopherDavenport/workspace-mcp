@@ -321,6 +321,11 @@ func TestOutputIsClippedPagedAndKeptRunsAreEvicted(t *testing.T) {
 	if _, isErr := k.call("check_output", `{"run":9,"step":"run","command":0}`, false); !isErr {
 		t.Error("a run that was never made was answered")
 	}
+	// The id of the task a check became is not its run's number.
+	_, err = k.r.Facts(context.Background(), connect.Call{Tool: "check_output", Call: agenttool.Call{ID: "x", Args: json.RawMessage(`{"run":"a1b2c3","step":"run","command":0}`)}})
+	if err == nil || !strings.Contains(err.Error(), `"a1b2c3"`) || !strings.Contains(err.Error(), "check_status") {
+		t.Errorf("a task's id as the run: %v; want where the number is", err)
+	}
 }
 
 func TestTheClaimsAreTheSameInEveryMode(t *testing.T) {
@@ -456,6 +461,84 @@ func TestTwoProcessesOnOneDirectoryShareTheStateDirSafely(t *testing.T) {
 	if len(ents) >= 16 {
 		t.Errorf("nothing was evicted: %d runs on disk", len(ents))
 	}
+}
+
+// A number the other process had and evicted is not given to a new run: what was
+// told of that number would then name another run's output.
+func TestAnEvictedRunsNumberIsNotTakenByTheOtherProcess(t *testing.T) {
+	ws, err := workspace.NewLocal(t.TempDir(), tools.DefaultEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	f := tools.NewFiles(ws)
+	state := filepath.Join(t.TempDir(), "state")
+	a, err := check.NewInPlace(f, state, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := check.NewInPlace(f, state, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last workspace.RunResult
+	for range 3 { // 1 and 2 are evicted
+		if last, err = a.Run(context.Background(), run(sh("echo hi"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := b.Run(context.Background(), run(sh("echo hi")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := filepath.Base(res.Dir); got != "4" {
+		t.Errorf("the run after %s of the other process is %s, want 4", filepath.Base(last.Dir), got)
+	}
+}
+
+// A run of the other process that is not over does not push out the one just made.
+func TestARunIsKeptBesideALaterOneOfTheOtherProcess(t *testing.T) {
+	dir := t.TempDir()
+	ws, err := workspace.NewLocal(dir, tools.DefaultEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	f := tools.NewFiles(ws)
+	state := filepath.Join(t.TempDir(), "state")
+	start := func(plan workspace.Plan) chan workspace.RunResult {
+		p, err := check.NewInPlace(f, state, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan workspace.RunResult, 1)
+		go func() {
+			res, err := p.Run(context.Background(), plan)
+			if err != nil {
+				t.Errorf("run: %v", err)
+			}
+			done <- res
+		}()
+		return done
+	}
+	const until = "touch %s; until [ -e %s ]; do sleep 0.01; done"
+	first := start(run(sh(fmt.Sprintf(until, "a", "b"))))
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "a")); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatal("the first run did not start")
+		}
+	}
+	second := start(run(sh(fmt.Sprintf(until, "b", "end"))))
+	res := <-first
+	if _, err := os.Stat(filepath.Join(res.Dir, "run-0.out")); err != nil {
+		t.Errorf("the run that has just ended is gone: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "end"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-second
 }
 
 // The status and the output of a run say that an in-place result is not proof.

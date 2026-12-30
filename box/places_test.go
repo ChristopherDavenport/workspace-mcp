@@ -171,6 +171,28 @@ func refused(t *testing.T, c cli, tool, args, code, want string) {
 
 func byID(id string) string { return `{"place":"` + id + `"}` }
 
+func TestADerivedPlaceIsInAGroupOnlyWhenAsked(t *testing.T) {
+	k := newPlacesKit(t, func(o *Options) { o.Allow.Groups = true })
+	a := k.session()
+	aid := got(t, a, toolMake, `{"group":"site","member":"web"}`)
+	k.derive(aid)
+	got(t, k.session(), toolDerive, `{"from":"`+aid+`","group":"site","member":"client"}`)
+	k.m.pmu.Lock()
+	defer k.m.pmu.Unlock()
+	if g := k.m.groups; len(g) != 2 || g[0] != nil || g[1] == nil || *g[1] != (workspace.PlaceGroup{Name: "site", Member: "client"}) {
+		t.Errorf("the maker was asked to derive into %+v; want no group, then the one named", g)
+	}
+}
+
+func TestAGroupIsRefusedToADeriveUnlessAllowed(t *testing.T) {
+	k := newPlacesKit(t, nil)
+	_, aid := k.place()
+	refused(t, k.session(), toolDerive, `{"from":"`+aid+`","group":"site","member":"client"}`, "", "Allow.Groups")
+	if len(k.m.kids) != 0 {
+		t.Error("the refused derive made a place")
+	}
+}
+
 func TestAPlaceIsDerivedFromAnotherSessionsAtAnyDepth(t *testing.T) {
 	k := newPlacesKit(t, nil)
 	a, aid := k.place()
@@ -350,7 +372,7 @@ func TestASessionThatClosesWhileItDerivesLeavesThePlaceAtRest(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.derive(bounded(t), aid)
+		_, err := s.derive(bounded(t), aid, groupArgs{})
 		done <- err
 	}()
 	<-h.entered

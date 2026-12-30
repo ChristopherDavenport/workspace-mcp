@@ -1,8 +1,8 @@
 // Package unit runs MCP servers as units: each in containers of its own, made
 // from an image on the docker host, with nothing of the place the tools act in
-// and no route to another unit. A unit's secrets are given to the one docker
-// process that makes its container and to nothing else, and what it writes is
-// read through a filter that replaces them.
+// and no route to another unit. A unit's secrets are read at each start, given to
+// the one docker process that makes its container and to nothing else, and what it
+// writes is read through a filter that replaces the values it was started with.
 //
 // A Set checks its units when it is made and makes nothing then. A unit's
 // container.Starter is made at its first start and kept; a container is made
@@ -28,10 +28,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/ChristopherDavenport/agentredact/secrets"
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/container"
+
+	"github.com/ChristopherDavenport/workspace-mcp/internal/redact"
 )
 
 // The limits a unit takes for each field of Unit.Limits it leaves zero.
@@ -51,8 +53,16 @@ const (
 	checkName = "workspace-unit"
 )
 
-// variableName is a name an environment variable may have.
-var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+// secretTimeout bounds the reading of the secrets of one start.
+const secretTimeout = time.Minute
+
+var (
+	// variableName is a name an environment variable may have.
+	variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// pinnedImage is an image named by what it is: name@sha256:... or the
+	// content id sha256:.... A tag could be moved to another program.
+	pinnedImage = regexp.MustCompile(`^(?:[^@\s]+@)?sha256:[0-9a-f]{64}$`)
+)
 
 // Unit is one MCP server to run in containers of its own.
 type Unit struct {
@@ -67,9 +77,10 @@ type Unit struct {
 	Command []string
 	// Env is variables that are not secret, over the image's.
 	Env map[string]string
-	// Secrets are the values, by variable name, as the caller read them. A
-	// unit with secrets needs Hosts, and may not have the host "*".
-	Secrets map[string]string
+	// Secrets are the secrets the unit is given, by variable name. A unit with
+	// secrets needs Hosts, may not have the host "*", and names its image by digest
+	// (name@sha256:...) or by content id (sha256:...).
+	Secrets map[string]Secret
 	// Hosts are the hosts the unit may reach, through the egress proxy
 	// (container.Network). None is no network at all.
 	Hosts []string
@@ -83,6 +94,24 @@ type Unit struct {
 	// Limits are the unit's resource limits. A zero field takes its default
 	// (DefaultCPUs, DefaultMemoryBytes, DefaultPIDs).
 	Limits container.Limits
+}
+
+// Secret reads a secret's value. It is called at each start of its unit, so a value
+// that changed is the next start's. All that a start reads has a minute, and ctx
+// also ends with the start's context and at Close. Starts at the same time call it at
+// the same time. An error says why there is no value; a value returned with it is
+// taken out of its text, and a panic is the start's error too, without its words. A
+// value is kept only as long as the process that was given it.
+//
+// A value has a line of 8 bytes, the white space around it not counted, or the start
+// fails: a shorter one is found, and replaced, inside the unit's own messages. A
+// shorter line of a value that has a longer one too is not redacted, nor is a PEM
+// block's BEGIN or END line, which counts for nothing above.
+type Secret func(ctx context.Context) (string, error)
+
+// Value is the Secret of a value the caller has read.
+func Value(v string) Secret {
+	return func(context.Context) (string, error) { return v, nil }
 }
 
 // Options are what every unit of a Set is made with.
@@ -124,25 +153,22 @@ type unit struct {
 	name, description string
 	command           []string
 	env               map[string]string
-	secrets           map[string]string
+	secrets           map[string]Secret
 	config            container.Config
-	// digest is what of the unit the set's digest covers, except the values of
-	// its secrets, which are not here.
+	// digest is what of the unit the set's digest covers.
 	digest canonical
 
 	mu      sync.Mutex // held while the starter is made
 	starter *container.Starter
-	offer   *workspace.Offering
 }
 
 // New checks units and returns their Set. It makes nothing: no container, no
 // image lookup and no docker command. It refuses a name that is not
 // workspace.ValidServerName or is given twice; a command that is empty; a
 // variable name that is not one, or one given both in Env and in Secrets; a
-// secret whose value is empty; a secret with no Hosts, or with the host "*";
-// Hosts with no Options.Proxy; a user that is root; and a Config that
-// container.Config.Validate refuses. Its errors name a unit and a variable,
-// never a value.
+// nil Secret; a secret with no Hosts, with the host "*" or with an image named
+// by neither digest nor content id; Hosts with no Options.Proxy; a user that is root; and a Config that
+// container.Config.Validate refuses. It reads no secret.
 func New(units []Unit, o Options) (*Set, error) {
 	o.Labels = maps.Clone(o.Labels)
 	s := &Set{o: o, named: map[string]*unit{}}
@@ -180,8 +206,8 @@ func build(u Unit, o Options) (*unit, error) {
 		case !variableName.MatchString(name):
 			// The name is not said: it may be a value given by mistake.
 			return nil, errors.New("a secret's name is not a variable name")
-		case u.Secrets[name] == "":
-			return nil, fmt.Errorf("secret %s is empty", name)
+		case u.Secrets[name] == nil:
+			return nil, fmt.Errorf("secret %s has nothing to read it with", name)
 		}
 		if _, ok := u.Env[name]; ok {
 			return nil, fmt.Errorf("%s is given both as env and as a secret", name)
@@ -193,6 +219,8 @@ func build(u Unit, o Options) (*unit, error) {
 			return nil, errors.New("it has a secret and no network: it could use the secret for nothing")
 		case slices.Contains(u.Hosts, "*"):
 			return nil, errors.New(`it has a secret and the host "*": the secret could be sent anywhere; name the hosts`)
+		case u.Image != "" && !pinnedImage.MatchString(u.Image): // none is Validate's to refuse
+			return nil, fmt.Errorf("it holds secrets, so its image %q must be named by digest (name@sha256:...) or by content id (sha256:...): a tag could be moved to another program after you chose it", u.Image)
 		}
 	}
 	if len(u.Hosts) > 0 && o.Proxy == nil {
@@ -298,30 +326,98 @@ func (s *Set) Servers(context.Context) ([]workspace.Server, error) {
 // ends with the process, the end of ctx or Close. Its standard input and
 // output carry the MCP stream and its standard error goes to stderr, both
 // read through the secrets filter when it holds secrets. A name the set does
-// not hold is workspace.ErrNoServer. A unit's first start reads its image's
-// environment and makes its starter; a failure there is not kept, so a later
-// start tries again (the image may have been pulled since).
+// not hold is workspace.ErrNoServer. Each start reads the unit's secrets first,
+// and one that has no value fails it. An error names a secret's variable, and has
+// no value of one. A unit's first start reads its image's environment and makes
+// its starter; a failure there is not kept, so a later start tries again (the
+// image may have been pulled since).
 func (s *Set) StartServer(ctx context.Context, name string, stderr io.Writer) (workspace.Process, error) {
 	u := s.named[name]
 	if u == nil {
 		return nil, fmt.Errorf("server %q: %w", name, workspace.ErrNoServer)
 	}
-	offer, err := s.offering(ctx, u)
+	p, err := s.start(ctx, u, stderr)
 	if err != nil {
 		return nil, fmt.Errorf("unit %q: %w", name, err)
 	}
-	return offer.StartServer(ctx, name, stderr)
+	return p, nil
 }
 
-// offering is u's starter, offering u as a server, made once.
-func (s *Set) offering(ctx context.Context, u *unit) (*workspace.Offering, error) {
+// start starts u with its secrets as they are now. The offering is this start's
+// alone, so what a process writes is searched for the values it was given, whatever
+// a later start is given.
+func (s *Set) start(ctx context.Context, u *unit, stderr io.Writer) (workspace.Process, error) {
+	entries, err := s.secrets(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	starter, err := s.starter(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	// The secrets are the command's alone: the starter passes a variable
+	// Config.SecretEnv names as -e NAME, with its value in the environment of
+	// the docker create that takes it.
+	offer, err := redact.Offer(starter, []workspace.OfferedServer{{
+		Server:  workspace.Server{Name: u.name, Description: u.description},
+		Command: workspace.Command{Args: u.command, Env: entries},
+		Secrets: u.config.SecretEnv,
+	}})
+	if err != nil {
+		return nil, err
+	}
+	return offer.StartServer(ctx, u.name, stderr)
+}
+
+// secrets are u's secrets, read now, as NAME=value.
+func (s *Set) secrets(ctx context.Context, u *unit) ([]string, error) {
+	if s.isClosed() {
+		return nil, errClosed
+	}
+	// The start's own context may be longer than any request's, so a read that
+	// waits is bounded here.
+	ctx, cancel := context.WithTimeout(ctx, secretTimeout)
+	defer cancel()
+	defer context.AfterFunc(s.base, cancel)()
+	var entries []string
+	for _, name := range u.config.SecretEnv {
+		v, err := read(ctx, u.secrets[name])
+		if err == nil && v == "" {
+			err = errors.New("it is empty")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("secret %s: %w", name, redact.Error(err, map[string]string{name: v}))
+		}
+		if err := redact.Check(v); err != nil {
+			return nil, fmt.Errorf("secret %s %w", name, err)
+		}
+		entries = append(entries, name+"="+v)
+	}
+	return entries, nil
+}
+
+// read calls the program's secret, whose panic would end the program: what it says
+// is left out, as it may be the value.
+func read(ctx context.Context, secret Secret) (v string, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("reading it panicked (%T)", p)
+		}
+	}()
+	return secret(ctx)
+}
+
+var errClosed = fmt.Errorf("the set of units is closed: %w", fs.ErrClosed)
+
+// starter is what starts u's containers, made once.
+func (s *Set) starter(ctx context.Context, u *unit) (*container.Starter, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if s.isClosed() {
-		return nil, fmt.Errorf("the set of units is closed: %w", fs.ErrClosed)
+		return nil, errClosed
 	}
-	if u.offer != nil {
-		return u.offer, nil
+	if u.starter != nil {
+		return u.starter, nil
 	}
 	mctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -353,43 +449,12 @@ func (s *Set) offering(ctx context.Context, u *unit) (*workspace.Offering, error
 	cfg := u.config
 	cfg.Image = id
 	cfg.Env = environment(image, u.env, cfg.Network.Mode == container.NetworkAllow)
-	var opts []container.Option
-	if docker != nil {
-		opts = append(opts, container.WithDocker(docker))
-	}
-	if s.o.LockDir != "" {
-		opts = append(opts, container.WithLockDir(s.o.LockDir))
-	}
-	starter, err := container.NewStarter(mctx, cfg, opts...)
+	starter, err := container.NewStarter(mctx, cfg, s.o.container()...)
 	if err != nil {
 		return nil, err
 	}
-	// The secrets are the command's alone: the starter passes a variable
-	// Config.SecretEnv names as -e NAME, with its value in the environment of
-	// the docker create that takes it.
-	var entries []string
-	for _, name := range cfg.SecretEnv {
-		entries = append(entries, name+"="+u.secrets[name])
-	}
-	offer, err := workspace.Offer(starter, []workspace.OfferedServer{{
-		Server:  workspace.Server{Name: u.name, Description: u.description},
-		Command: workspace.Command{Args: u.command, Env: entries},
-		Secrets: cfg.SecretEnv,
-	}}, workspace.WithOutputFilter(filter))
-	if err != nil {
-		starter.Close()
-		return nil, err
-	}
-	u.starter, u.offer = starter, offer
-	return offer, nil
-}
-
-// filter reads a secret-holding unit's standard output or standard error: each
-// secret's value, in every spelling a JSON encoder writes it in, is replaced
-// by "[REDACTED NAME]", a line at a time. It is a backstop: a value the server
-// encodes otherwise passes.
-func filter(_ string, values map[string]string, r io.Reader) io.Reader {
-	return secrets.New(values).Reader(r, nil)
+	u.starter = starter
+	return starter, nil
 }
 
 // Place is the made part of the place statement the unit called name is in:

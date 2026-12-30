@@ -245,15 +245,18 @@ func (w *progressWriter) Write(p []byte) (int, error) {
 // a person approved or a rule allowed, or one run with no policy, is
 // bash -c exactly as given, in the workspace's environment, the user's
 // minus its credential variables: their hooks, their sshCommand and their
-// GIT_CONFIG_* are theirs.
+// GIT_CONFIG_* are theirs. Their CDPATH alone is emptied, here and in a
+// plan.
 func command(ctx context.Context, an *Analyzer, in BashArgs) (cmd workspace.Command, plan bool, err error) {
-	asTyped := workspace.Command{Args: []string{"bash", "-c", in.Command}}
+	// Without the person's CDPATH, a relative cd goes where the check read it to.
+	env := []string{"CDPATH="}
+	asTyped := workspace.Command{Args: []string{"bash", "-c", in.Command}, Env: env}
 	if in.Stamp == "" {
 		return asTyped, false, nil
 	}
 	c := an.Check(ctx, in.Command)
 	if c.Auto && hmac.Equal([]byte(stampOfCheck(c)), []byte(in.Stamp)) {
-		return workspace.Command{Args: []string{"bash", "-c", c.Render()}, Env: autoEnv()}, true, nil
+		return workspace.Command{Args: []string{"bash", "-c", c.Render()}, Env: append(autoEnv(), env...)}, true, nil
 	}
 	if c.Parsed {
 		return workspace.Command{}, false, errChanged

@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/ChristopherDavenport/agenttool"
+	tasktools "github.com/ChristopherDavenport/agentturn/tools/tasks"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/internal/taskwrap"
 	"github.com/ChristopherDavenport/workspace-mcp/offer"
-	"github.com/ChristopherDavenport/workspace-mcp/tools/taskguide"
 	"github.com/ChristopherDavenport/workspace-mcp/toolset"
 )
 
@@ -206,7 +206,7 @@ func TestTheBackgroundDescriptionIsTheSameOverTheWire(t *testing.T) {
 		return ""
 	}
 	want := description(local)
-	if got := description(served); got != want || !strings.Contains(got, "Look at its output early with "+taskguide.OutputTool) {
+	if got := description(served); got != want || !strings.Contains(got, "Look at its output early with "+tasktools.OutputTool) {
 		t.Errorf("served:\n%s\nin process:\n%s", got, want)
 	}
 }
@@ -302,7 +302,7 @@ func TestTheBackgroundToolOffersItsOwnActionsOverHTTP(t *testing.T) {
 				t.Errorf("the description lacks %q:\n%s", want, d)
 			}
 		}
-		for _, not := range []string{"comes to you by itself", "as a message", taskguide.OutputTool, taskguide.CancelTool, taskguide.ListTool, "wakes you"} {
+		for _, not := range []string{"comes to you by itself", "as a message", tasktools.OutputTool, tasktools.CancelTool, tasktools.ListTool, "wakes you"} {
 			if strings.Contains(d, not) {
 				t.Errorf("the description says %q, which HTTP does not give:\n%s", not, d)
 			}
@@ -394,7 +394,7 @@ func TestTheFirstResultOfABackgroundTaskNamesTheTaskTools(t *testing.T) {
 			if !strings.Contains(got, res.Task.ID()) {
 				t.Errorf("the result does not name the task %s:\n%s", res.Task.ID(), got)
 			}
-			for _, tool := range []string{taskguide.OutputTool, taskguide.CancelTool} {
+			for _, tool := range []string{tasktools.OutputTool, tasktools.CancelTool} {
 				if !strings.Contains(got, tool) {
 					t.Errorf("the result does not name %s:\n%s", tool, got)
 				}
@@ -575,8 +575,9 @@ func taskOf(base plainTask, answers, out, notifies bool) agenttool.Task {
 // fakeBase is a plainTask as taskwrap takes it.
 type fakeBase struct{ plainTask }
 
-func (fakeBase) Wrapper() any  { return nil }
-func (fakeBase) About() string { return "a job" }
+func (fakeBase) Wrapper() any         { return nil }
+func (fakeBase) About() string        { return "a job" }
+func (fakeBase) Ref() json.RawMessage { return nil }
 
 // changingTask is a task that says when it changes, as the test makes it.
 type changingTask struct {

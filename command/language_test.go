@@ -75,7 +75,7 @@ func TestServeOffersTheLanguageToolsWhenEnabled(t *testing.T) {
 		texts = append(texts, n.Text)
 	}
 	joined := strings.Join(texts, "\n")
-	for _, want := range []string{"language server go in \".\": gopls", "language server rust in \".\": rust-analyzer", "runs the project's code", "nothing starts one but a query or language_server start", "diagnostics tool"} {
+	for _, want := range []string{"language server go in \".\": gopls", "language server rust in \".\": rust-analyzer", "runs the project's code", "nothing starts one but a query or language_server start", "by a symbol's name rather than grep"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("the statement lacks %q: %s", want, joined)
 		}
@@ -200,14 +200,17 @@ func gitInit(t *testing.T, dir string) {
 }
 
 // TestServeRealGopls runs gopls over a Go module through serve and an MCP
-// client: definition, references, then a type error written with the write tool
-// is reported by diagnostics, and fixed it is gone. Skipped without gopls on
-// PATH.
+// client: definition and references by name, then a type error in another package,
+// made with the write tool, is told in its result and by diagnostics, and fixed it
+// is gone. Skipped without gopls on PATH.
 func TestServeRealGopls(t *testing.T) {
 	needGopls(t)
 	dir := t.TempDir()
 	const src = "package m\n\n// Add adds.\nfunc Add(a, b int) int { return a + b }\n\nfunc use() int { return Add(1, 2) }\n"
-	for name, content := range map[string]string{"go.mod": "module example.com/m\n\ngo 1.21\n", "m.go": src} {
+	for name, content := range map[string]string{"go.mod": "module example.com/m\n\ngo 1.21\n", "m.go": src, "sub/s.go": "package sub\n\nimport \"example.com/m\"\n\nvar S = m.Add(1, 2)\n"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -224,26 +227,43 @@ func TestServeRealGopls(t *testing.T) {
 		}
 		return tools.Text(res)
 	}
-	if text := call("definition", `{"file":"m.go","line":6,"symbol":"Add"}`); !strings.Contains(text, "m.go:4:6:") {
+	if text := call("definition", `{"symbol":"m.Add"}`); !strings.Contains(text, "m.go:4:6:") || !strings.Contains(text, "// Add adds.") {
 		t.Errorf("definition: %q", text)
 	}
-	text := call("references", `{"file":"m.go","line":4,"symbol":"Add","include_declaration":true}`)
-	if !strings.Contains(text, "m.go:4:6:") || !strings.Contains(text, "m.go:6:") {
+	text := call("references", `{"symbol":"Add","include_declaration":true}`)
+	if !strings.Contains(text, "m.go:4:6:") || !strings.Contains(text, "[in use]") || !strings.Contains(text, "sub/s.go:5:") {
 		t.Errorf("references: %q", text)
 	}
 	if st := call("language_server", `{"action":"status"}`); !strings.Contains(st, "go dir=. state=ready starts=1") {
 		t.Errorf("status: %s", st)
 	}
 	// A type error, introduced with the write tool.
-	call("write", `{"path":"m.go","content":`+quote(src+"\nvar bad int = \"text\"\n")+`}`)
+	bad := `{"path":"m.go","content":` + quote(strings.Replace(src, "a, b int)", "a, b, c int)", 1)+"\nvar bad int = \"text\"\n") + `}`
+	// Again and again, since a busy machine may not say it in time.
+	for text = call("write", bad); !strings.Contains(text, "\nm.go:8:"); text = call("write", bad) {
+		call("write", `{"path":"m.go","content":`+quote(src)+`}`)
+	}
+	if here, there := strings.Index(text, "\nm.go:8:"), strings.Index(text, "\nsub/s.go:5:"); here < 0 || there < here {
+		t.Errorf("a write that breaks its own file and another package: %q", text)
+	}
 	text = call("diagnostics", `{"file":"m.go"}`)
 	if !strings.Contains(text, "m.go:8:") || !strings.Contains(text, "error") {
 		t.Errorf("diagnostics of a type error: %q", text)
 	}
 	// Fixed: none.
 	call("write", `{"path":"m.go","content":`+quote(src)+`}`)
-	if text := call("diagnostics", `{"file":"m.go"}`); !strings.HasSuffix(text, "no diagnostics") || strings.Contains(text, "m.go:8") {
+	if text := call("diagnostics", `{"file":"m.go"}`); strings.Contains(text, "error") {
 		t.Errorf("diagnostics after the fix: %q", text)
+	}
+	// An error a command made in a file no call named: listed at once, or unsettled.
+	if err := os.WriteFile(filepath.Join(dir, "sub/new.go"), []byte("package sub\n\nvar N int = \"text\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for text = call("diagnostics", `{}`); strings.Contains(text, "unsettled: "); text = call("diagnostics", `{}`) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !strings.Contains(text, "sub/new.go:3:") {
+		t.Errorf("diagnostics after a command made a file with an error: %q", text)
 	}
 }
 

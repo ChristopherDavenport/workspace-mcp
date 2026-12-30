@@ -23,7 +23,7 @@ func TestChecksBehindFollowedLinks(t *testing.T) {
 		"clones/a/go.mod": "module example.com/a\n\ngo 1.21\n", "clones/a/a.go": "package a\n\nfunc A() int { return 1 }\n",
 		"clones/b/go.mod":      "module example.com/b\n\ngo 1.21\n\nrequire example.com/a v0.0.0\n",
 		"clones/b/b_test.go":   "package b\n\nimport (\n\t\"testing\"\n\n\t\"example.com/a\"\n)\n\nfunc TestB(t *testing.T) {\n\tif a.A() != 1 {\n\t\tt.Fatal(\"a.A is not 1\")\n\t}\n}\n",
-		"clones/mono/x/go.mod": gomod, "clones/other/go.mod": gomod,
+		"clones/mono/x/go.mod": gomod, "clones/mono/x/x.go": "package x\n", "clones/other/go.mod": gomod,
 		"work/go.work": "go 1.21\n\nuse (\n\t./a\n\t./b\n)\n",
 	}, "clones/a", "clones/b", "clones/mono", "clones/other")
 	link(t, base, map[string]string{"a": "a", "b": "b", "x": "mono/x"})

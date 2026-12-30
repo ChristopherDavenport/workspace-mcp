@@ -90,9 +90,9 @@ type Options struct {
 	// box egress).
 	Self []string
 
-	// docker runs the box's docker commands, the maker's, the units' and the
+	// Docker runs the box's docker commands, the maker's, the units' and the
 	// sweep's. nil is the CLI; a test gives a fake.
-	docker container.Docker
+	Docker container.Docker
 }
 
 // defaultName is the program's name when Options names none, and the name

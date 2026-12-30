@@ -64,7 +64,11 @@ When the box offers the language tools (`language_server`, `definition`,
 `references`, `hover`, `symbols`, `rename` and `diagnostics`), a language
 server runs inside the place to answer them. It runs the project's code to
 analyse it, and nothing starts one but a query or `language_server start`.
-Nothing is pushed to you: read diagnostics with `diagnostics` after an edit.
+Ask them by a symbol's name alone (`{"symbol": "Type.Method"}`) rather than grep
+for it: `definition` shows its source, `references` every use. While a server
+runs, an `edit` or `write` of a file it covers ends with the errors
+that were not there at the last look (the first edit after a server starts may be told
+nothing).
 `rename` returns the edits and applies nothing. If the place's image has no
 server for the language, `language_server status` says why it failed.
 
@@ -120,6 +124,12 @@ route out), `allow` (the hosts in `network.allow` only) or `on` (any public
 host, on ports 80 and 443). A host in `network.allow` is a host name, a
 `*.domain` or `*`, each with an optional `:port`. A session may choose `rw`
 or `persistent` only when the config or the command line allows it.
+
+`fetch_allow` lets a fetch reach a host beside its ecosystem's registry, by
+ecosystem: `{"go": ["storage.example.com"]}`. A failed fetch names
+the hosts at which it may have been refused, read from the tool's output. Only the
+person sets it, in a file of theirs outside `--dir`: tell them the host and what asked
+for it, and make a new place after.
 
 `servers` declares units, one object each: `name`, `image` (on the docker
 host already), `command`, and optionally `description`, `env`, `secrets`

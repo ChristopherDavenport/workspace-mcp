@@ -49,10 +49,14 @@ func plain(name string) Unit {
 	return Unit{Name: name, Image: "example/serve:1", Command: []string{"serve"}, User: "1000:1000"}
 }
 
+// pinned is an image named by what it is, as a unit with secrets needs.
+var pinned = "example/serve@sha256:" + strings.Repeat("a", 64)
+
 // secretive is a unit that holds a secret, with a host to use it on.
 func secretive(name, host string) Unit {
 	u := plain(name)
-	u.Secrets = map[string]string{"TOKEN": secretValue}
+	u.Image = pinned
+	u.Secrets = map[string]Secret{"TOKEN": Value(secretValue)}
 	u.Hosts = []string{host}
 	return u
 }
@@ -112,6 +116,8 @@ func TestASecretIsInOneDockerProcessAloneAndFilteredFromOutput(t *testing.T) {
 		quoted, _ := json.Marshal(env["TOKEN"])
 		fmt.Fprintf(stdout, "raw %s json %s\n", env["TOKEN"], quoted)
 		fmt.Fprintf(stderr, "raw %s json %s\n", env["TOKEN"], quoted)
+		// A control character inside the value, which cleaning would join up.
+		fmt.Fprintf(stderr, "split %s\a%s\n", env["TOKEN"][:3], env["TOKEN"][3:])
 		fmt.Fprintf(stdout, "home %s over %s path %s\n", env["HOME"], env["OVER"], env["PATH"])
 		io.Copy(io.Discard, stdin)
 	}
@@ -148,7 +154,7 @@ func TestASecretIsInOneDockerProcessAloneAndFilteredFromOutput(t *testing.T) {
 	if got[0] != want {
 		t.Errorf("standard output %q, want %q", got[0], want)
 	}
-	if stderr.String() != want {
+	if want += "split [REDACTED TOKEN]\n"; stderr.String() != want {
 		t.Errorf("standard error %q, want %q", stderr.String(), want)
 	}
 	// The program was given the image's environment, HOME over it, and the
@@ -196,14 +202,196 @@ func TestASecretIsInOneDockerProcessAloneAndFilteredFromOutput(t *testing.T) {
 
 func TestNoErrorHoldsASecret(t *testing.T) {
 	f := newFake(t)
-	f.failCreate = "Error response from daemon: cannot"
+	f.failCreate = "Error response from daemon: cannot pass " + secretValue
 	s := newSet(t, options(t, f), secretive("api", "api.example.com"))
 	_, err := s.StartServer(ctxT(t), "api", io.Discard)
 	if err == nil {
 		t.Fatal("start succeeded with a create that fails")
 	}
-	if strings.Contains(err.Error(), "s3cr3t") {
-		t.Errorf("the error holds the secret: %v", err)
+	if strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "cannot pass [REDACTED TOKEN]") {
+		t.Errorf("the error holds the secret, or not docker's words: %v", err)
+	}
+	// The value is not reached under the text either.
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if strings.Contains(e.Error(), "s3cr3t") {
+			t.Errorf("under the error: %v", e)
+		}
+	}
+	// Docker's words come without the white space a value has around it.
+	u := secretive("api", "api.example.com")
+	u.Secrets["TOKEN"] = Value(" " + secretValue + " \n")
+	if _, err := newSet(t, options(t, f), u).StartServer(ctxT(t), "api", io.Discard); err == nil || strings.Contains(err.Error(), "s3cr3t") {
+		t.Errorf("the error of a padded value: %v", err)
+	}
+}
+
+// A secret is read at each start and not before, into the create alone. The value of
+// an earlier start is kept out of what that start's process writes, after a later
+// start was given another.
+func TestASecretIsReadAtEachStart(t *testing.T) {
+	f := newFake(t)
+	f.program = func(env map[string]string, stdin io.Reader, stdout, stderr io.Writer) {
+		in := bufio.NewScanner(stdin)
+		for in.Scan() {
+			fmt.Fprintf(stdout, "%s out %s\n", in.Text(), env["TOKEN"])
+			fmt.Fprintf(stderr, "%s err %s\n", in.Text(), env["TOKEN"])
+		}
+	}
+	var reads int
+	u := secretive("api", "api.example.com")
+	u.Secrets["TOKEN"] = func(context.Context) (string, error) {
+		reads++
+		return fmt.Sprintf("the-value-%d", reads), nil
+	}
+	s := newSet(t, options(t, f), u)
+	s.Digest()
+	s.Place("api")
+	if _, err := s.Servers(ctxT(t)); err != nil || reads != 0 {
+		t.Fatalf("a secret was read %d times before a start (%v)", reads, err)
+	}
+	type running struct {
+		p      workspace.Process
+		out    *bufio.Reader
+		stderr syncBuffer
+	}
+	var procs [2]running
+	for i := range procs {
+		r := &procs[i]
+		var err error
+		if r.p, err = s.StartServer(ctxT(t), "api", &r.stderr); err != nil {
+			t.Fatal(err)
+		}
+		r.out = bufio.NewReader(r.p.Stdout())
+	}
+	// Both write only now, the later one first.
+	for i := range slices.Backward(procs[:]) {
+		r := &procs[i]
+		io.WriteString(r.p.Stdin(), "late\n")
+		if line, err := r.out.ReadString('\n'); err != nil || line != "late out [REDACTED TOKEN]\n" {
+			t.Errorf("process %d: standard output %q, %v", i, line, err)
+		}
+		r.p.Stdin().Close()
+		if _, err := r.p.Wait(); err != nil {
+			t.Error(err)
+		}
+		if got := r.stderr.String(); got != "late err [REDACTED TOKEN]\n" {
+			t.Errorf("process %d: standard error %q", i, got)
+		}
+	}
+	var given []string
+	for _, c := range f.recorded() {
+		if len(c.env) > 0 {
+			given = append(given, c.args[0]+" "+strings.Join(c.env, " "))
+		}
+		if strings.Contains(strings.Join(c.args, " "), "the-value") {
+			t.Errorf("a value is in the command line %q", c.args)
+		}
+	}
+	if want := []string{"create TOKEN=the-value-1", "create TOKEN=the-value-2"}; !slices.Equal(given, want) {
+		t.Errorf("docker was given %q, want %q", given, want)
+	}
+	// The starter is kept, whatever the values are.
+	if n := len(f.callsOf("image", "inspect", "--format", "{{json .Config.Env}}")); n != 1 {
+		t.Errorf("the image's environment was read %d times, want 1", n)
+	}
+}
+
+// A secret with no value fails the start, naming it, and nothing is made. A read
+// that waits ends when the set closes, and none begins after that.
+func TestASecretThatCannotBeRead(t *testing.T) {
+	f := newFake(t)
+	u := secretive("api", "api.example.com")
+	why := errors.New("the vault is locked")
+	reading := make(chan struct{})
+	var read Secret
+	u.Secrets["TOKEN"] = func(ctx context.Context) (string, error) { return read(ctx) }
+	s := newSet(t, options(t, f), u)
+	start := func() error {
+		_, err := s.StartServer(ctxT(t), "api", nil)
+		return err
+	}
+	read = func(context.Context) (string, error) { return "", why }
+	if err := start(); !errors.Is(err, why) || err.Error() != `unit "api": secret TOKEN: the vault is locked` {
+		t.Errorf("a read that fails: %v", err)
+	}
+	read = Value("")
+	if err := start(); err == nil || err.Error() != `unit "api": secret TOKEN: it is empty` {
+		t.Errorf("an empty value: %v", err)
+	}
+	for _, short := range []string{"s3cr3t", "s3cr3t\nabc", "  s3cr3t  "} {
+		read = Value(short)
+		if err := start(); err == nil || !strings.Contains(err.Error(), "secret TOKEN is shorter than 8 bytes") || strings.Contains(err.Error(), "s3cr3t") {
+			t.Errorf("a value too short to redact, %q: %v", short, err)
+		}
+	}
+	read = func(context.Context) (string, error) { return "s3cr3t", fmt.Errorf("not s3cr3t: %w", why) }
+	if err := start(); !errors.Is(err, why) || !strings.HasSuffix(err.Error(), "secret TOKEN: not [REDACTED TOKEN]: the vault is locked") {
+		t.Errorf("a read that fails with what it read: %v", err)
+	}
+	read = func(context.Context) (string, error) { panic("s3cr3t") }
+	if err := start(); err == nil || !strings.HasSuffix(err.Error(), "secret TOKEN: reading it panicked (string)") {
+		t.Errorf("a read that panics: %v", err)
+	}
+	read = func(ctx context.Context) (string, error) {
+		close(reading)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() { done <- start() }()
+	<-reading
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("a read cut by Close: %v", err)
+	}
+	read = func(context.Context) (string, error) { t.Error("read after Close"); return "x", nil }
+	if err := start(); !errors.Is(err, fs.ErrClosed) {
+		t.Errorf("a start after Close: %v", err)
+	}
+	if calls := f.recorded(); len(calls) != 0 {
+		t.Errorf("docker ran: %q", calls)
+	}
+}
+
+// A sweep says on one line what failed, and nothing when it is cancelled.
+func TestSweep(t *testing.T) {
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	late, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	for _, tc := range []struct {
+		name     string
+		ctx      context.Context
+		fail     string
+		noLabels bool
+		want     string // the start of the one line, "" for none
+	}{
+		{name: "nothing left", ctx: context.Background()},
+		{name: "docker fails", ctx: context.Background(), fail: "cannot connect\nto docker", want: "the units: "},
+		{name: "cancelled", ctx: ended, fail: "cancelled"},
+		{name: "too long", ctx: late, fail: "late", want: "the units' containers were not all swept in 2m0s; "},
+		{name: "no label", ctx: context.Background(), noLabels: true, want: "nothing is swept"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			f.failList = tc.fail
+			o := options(t, f)
+			if tc.noLabels {
+				o.Labels = nil
+			}
+			var said []string
+			Sweep(tc.ctx, o, func(line string) { said = append(said, line) })
+			got := strings.Join(said, "|")
+			if (got == "") != (tc.want == "") || !strings.HasPrefix(got, tc.want) || strings.Contains(got, "\n") {
+				t.Errorf("said %q, want %q", got, tc.want)
+			}
+			if tc.noLabels && len(f.recorded()) != 0 {
+				t.Errorf("docker ran: %q", f.recorded())
+			}
+			Sweep(tc.ctx, o, nil)
+		})
 	}
 }
 
@@ -258,6 +446,45 @@ func TestCloseEndsTheProcessesAndRefusesAStart(t *testing.T) {
 	}
 	if _, err := s.StartServer(ctxT(t), "echo", nil); !errors.Is(err, fs.ErrClosed) {
 		t.Errorf("start after close: %v, want fs.ErrClosed", err)
+	}
+}
+
+// stalled is a standard error nobody reads.
+type stalled struct {
+	once         sync.Once
+	entered, let chan struct{}
+}
+
+func (s *stalled) Write(p []byte) (int, error) {
+	s.once.Do(func() { close(s.entered) })
+	<-s.let
+	return len(p), nil
+}
+
+// A unit's end does not wait for whoever reads its standard error.
+func TestAUnitEndsThoughItsStandardErrorStalls(t *testing.T) {
+	f := newFake(t)
+	f.program = func(_ map[string]string, stdin io.Reader, _, stderr io.Writer) {
+		io.WriteString(stderr, "hello\n")
+		io.WriteString(stderr, "more\n")
+		io.Copy(io.Discard, stdin)
+	}
+	s := newSet(t, options(t, f), plain("echo"), secretive("api", "api.example.com"))
+	for _, name := range []string{"echo", "api"} {
+		sink := &stalled{entered: make(chan struct{}), let: make(chan struct{})}
+		defer close(sink.let)
+		p, err := s.StartServer(ctxT(t), name, sink)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-sink.entered
+		ended := make(chan struct{})
+		go func() { defer close(ended); p.Close(); p.Wait() }()
+		select {
+		case <-ended:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("%s: Close or Wait has not returned", name)
+		}
 	}
 }
 
@@ -388,9 +615,9 @@ func TestNewRefuses(t *testing.T) {
 		{"no command", with(func(u *Unit) { u.Command = nil }), true, "no command"},
 		{"empty program", with(func(u *Unit) { u.Command = []string{""} }), true, "no command"},
 		{"env name", with(func(u *Unit) { u.Env = map[string]string{"A=B": "x"} }), true, "not a variable name"},
-		{"secret name", with(func(u *Unit) { u.Secrets = map[string]string{secretValue: "x"} }), true, "a secret's name is not"},
+		{"secret name", with(func(u *Unit) { u.Secrets = map[string]Secret{secretValue: Value("x")} }), true, "a secret's name is not"},
 		{"both", with(func(u *Unit) { u.Env = map[string]string{"TOKEN": "x"} }), true, "TOKEN is given both"},
-		{"empty secret", with(func(u *Unit) { u.Secrets = map[string]string{"TOKEN": ""} }), true, "secret TOKEN is empty"},
+		{"no way to read a secret", with(func(u *Unit) { u.Secrets = map[string]Secret{"TOKEN": nil} }), true, "secret TOKEN has nothing"},
 		{"no hosts", with(func(u *Unit) { u.Hosts = nil }), true, "no network"},
 		{"any host", with(func(u *Unit) { u.Hosts = []string{"api.example.com", "*"} }), true, `the host "*"`},
 		{"no proxy", with(func(u *Unit) {}), false, "Options.Proxy"},
@@ -399,7 +626,9 @@ func TestNewRefuses(t *testing.T) {
 		{"host", with(func(u *Unit) { u.Hosts = []string{"https://a.example.com"} }), true, "network host"},
 		{"runtime", with(func(u *Unit) { u.Runtime = "vm" }), true, "not runsc, kata or runc"},
 		{"limits", with(func(u *Unit) { u.Limits.PIDs = -1 }), true, "pids"},
-		{"reserved", with(func(u *Unit) { u.Secrets = map[string]string{"PATH": secretValue} }), true, "cannot be a secret"},
+		{"reserved", with(func(u *Unit) { u.Secrets = map[string]Secret{"PATH": Value(secretValue)} }), true, "cannot be a secret"},
+		{"a secret and a tag", with(func(u *Unit) { u.Image = "example/serve:1" }), true, "must be named by digest"},
+		{"a secret and a short digest", with(func(u *Unit) { u.Image = "serve@sha256:abc" }), true, "must be named by digest"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -515,14 +744,14 @@ func TestDigest(t *testing.T) {
 	first := digest(base())
 
 	// The documented canonical form.
-	canon := `[{"name":"api","description":"d","image":"example/serve:1","command":["serve"],"env":[["A","1"],["B","2"]],"secrets":["TOKEN"],"hosts":["api.example.com"],"runtime":"runsc","runtime_name":"","user":"1000:1000","cpus":1,"memory_bytes":1073741824,"pids":256}]`
+	canon := `[{"name":"api","description":"d","image":"` + pinned + `","command":["serve"],"env":[["A","1"],["B","2"]],"secrets":["TOKEN"],"hosts":["api.example.com"],"runtime":"runsc","runtime_name":"","user":"1000:1000","cpus":1,"memory_bytes":1073741824,"pids":256}]`
 	sum := sha256.Sum256([]byte(canon))
 	if want := "sha256:" + hex.EncodeToString(sum[:]); first != want {
 		t.Errorf("digest %s, want that of %s", first, canon)
 	}
 
 	other := base()
-	other.Secrets = map[string]string{"TOKEN": "another value"}
+	other.Secrets = map[string]Secret{"TOKEN": Value("another value")}
 	if digest(other) != first {
 		t.Error("a secret's value is in the digest")
 	}
@@ -533,10 +762,10 @@ func TestDigest(t *testing.T) {
 	changes := map[string]func(*Unit){
 		"name":        func(u *Unit) { u.Name = "api2" },
 		"description": func(u *Unit) { u.Description = "e" },
-		"image":       func(u *Unit) { u.Image = "example/serve:2" },
+		"image":       func(u *Unit) { u.Image = "sha256:" + strings.Repeat("b", 64) },
 		"command":     func(u *Unit) { u.Command = []string{"serve", "-x"} },
 		"env":         func(u *Unit) { u.Env["A"] = "3" },
-		"secret name": func(u *Unit) { u.Secrets = map[string]string{"KEY": secretValue} },
+		"secret name": func(u *Unit) { u.Secrets = map[string]Secret{"KEY": Value(secretValue)} },
 		"hosts":       func(u *Unit) { u.Hosts = []string{"other.example.com"} },
 		"runtime":     func(u *Unit) { u.Runtime = container.RuntimeRunc },
 		"runtimeName": func(u *Unit) { u.RuntimeName = "runsc-x" },

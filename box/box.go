@@ -12,6 +12,7 @@ import (
 	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
+	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/workspace-mcp/check"
@@ -27,6 +28,9 @@ type Allow struct {
 	RW bool
 	// Persistent lets a make choose a persistent place.
 	Persistent bool
+	// Groups lets a make or a derive put its place in a group, on a network it shares with
+	// the other sessions' places of the same group. The maker must allow them too.
+	Groups bool
 }
 
 // Options are a box server's: the maker that makes the places, what a
@@ -45,9 +49,13 @@ type Options struct {
 	// (DockerMaker.Persistent). nil when the maker keeps none.
 	Persistent func(ctx context.Context, location string) (workspace.Made, bool, error)
 	// Request is the request every make starts from: the location, the
-	// image, the limits, the network. A make chooses only the mode and
-	// persistence, which Allow permits.
+	// image, the limits, the network. A make chooses only the mode,
+	// persistence and group, which Allow permits.
 	Request workspace.MakeRequest
+	// Ecosystems are the maker's (place.Ecosystems), by which a fetch refused at a host
+	// they do not list names the host and the person's setting for it, fetch_allow. nil
+	// leaves a failed fetch as the maker told it.
+	Ecosystems []ecosystem.Ecosystem
 	// Allow is what a session's make may choose.
 	Allow Allow
 	// Offer is the argv that runs the place's offering in the made place.
@@ -261,6 +269,23 @@ func (s *Server) Connect(ctx context.Context, t sdk.Transport) (*sdk.ServerSessi
 		return nil, errClosed
 	}
 	return ss, nil
+}
+
+// Dial connects to the server in process: it is the connect.Dialer of a harness
+// whose tools act in the box, and connect.Dialer(s.Dial) is any MCP client's
+// transport. Each client's connect makes a session of its own, which lives until
+// the client or the server closes it, whatever becomes of the connect's context: a
+// harness returns its place after its own context has ended.
+func (s *Server) Dial(context.Context) (sdk.Transport, error) { return inProcess{s}, nil }
+
+type inProcess struct{ s *Server }
+
+func (t inProcess) Connect(ctx context.Context) (sdk.Connection, error) {
+	client, server := sdk.NewInMemoryTransports()
+	if _, err := t.s.Connect(context.Background(), server); err != nil {
+		return nil, err
+	}
+	return client.Connect(ctx)
 }
 
 // offering is a new session and the offering that serves it: the lifecycle

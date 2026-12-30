@@ -287,7 +287,7 @@ func TestTheirOwnCheckDoesNotHideAProject(t *testing.T) {
 // What was derived at the start is not found again, also where its name was made
 // apart from another's.
 func TestAProjectListedAtTheStartIsNotFoundAgain(t *testing.T) {
-	dir := files(t, map[string]string{"a-b/go.mod": gomod, "a/b/go.mod": gomod, "a-b/sub/f": "", "a/b/sub/f": ""}, ".")
+	dir := files(t, map[string]string{"a-b/go.mod": gomod, "a-b/m.go": "package m\n", "a/b/go.mod": gomod, "a/b/m.go": "package m\n", "a-b/sub/f": "", "a/b/sub/f": ""}, ".")
 	derived, _, err := check.DiscoverEcosystem(context.Background(), os.DirFS(dir), check.EcosystemOptions{Enabled: []string{"go"}})
 	if err != nil || len(derived) != 4 {
 		t.Fatalf("derived %d, %v", len(derived), err)

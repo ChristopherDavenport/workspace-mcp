@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ChristopherDavenport/workspace-mcp/tools/taskguide"
+	tasktools "github.com/ChristopherDavenport/agentturn/tools/tasks"
 )
 
 // TestTheDescriptionSaysWhatTheModelHas checks the description promises
@@ -18,7 +18,7 @@ func TestTheDescriptionSaysWhatTheModelHas(t *testing.T) {
 		want []string
 		not  []string
 	}{
-		{name: "default", want: []string{"becomes a task", "Look at its output early with " + taskguide.OutputTool, taskguide.CancelTool, taskguide.ListTool}},
+		{name: "default", want: []string{"becomes a task", "Look at its output early with " + tasktools.OutputTool, tasktools.CancelTool, tasktools.ListTool}},
 		{name: "without tasks", opts: []ProcessOption{WithoutTasks()},
 			want: []string{"list shows the processes", "since you last read it", "stop ends one", "at most 120 seconds", "No message comes when a process ends", "do not poll it in a loop"},
 			not:  []string{"task", "comes to you", "end your turn"}},

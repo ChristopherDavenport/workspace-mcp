@@ -1,15 +1,19 @@
 package connect
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -356,8 +360,7 @@ func TestSSHErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeRemote(t)
-			defer func(d time.Duration) { sshCloseGrace = d }(sshCloseGrace)
-			sshCloseGrace = 200 * time.Millisecond
+			f.grace = 200 * time.Millisecond
 			err := dialProgram(t, f, "ssh://box/~/", tc.body)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%v\nwant it to hold %q", err, tc.want)
@@ -374,6 +377,63 @@ func TestSSHErrors(t *testing.T) {
 			t.Errorf("%v", err)
 		}
 	})
+}
+
+// gatedReader gives what r holds once the gate opens.
+type gatedReader struct {
+	gate <-chan struct{}
+	r    io.Reader
+}
+
+func (g gatedReader) Read(p []byte) (int, error) { <-g.gate; return g.r.Read(p) }
+
+// failingWriter opens the gate some time after a write has failed.
+type failingWriter struct {
+	io.WriteCloser
+	open func()
+}
+
+func (w failingWriter) Write(p []byte) (int, error) {
+	n, err := w.WriteCloser.Write(p)
+	if err != nil {
+		time.AfterFunc(100*time.Millisecond, w.open)
+	}
+	return n, err
+}
+
+// A client that finds the server gone as it writes, before what the server said
+// has been read, is told why all the same.
+func TestSSHWriteFailsFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+		held             bool // something else keeps the output open
+	}{
+		{name: "it failed", body: "echo 'it broke' >&2; exit 1", want: "the server ended before it answered: exit status 1; standard error: it broke"},
+		{name: "it said too much", body: "printf '{%070000d' 0; exit 0", want: "more than 65536 bytes before answering"},
+		{name: "its output is held", body: "sleep 5 2>/dev/null & echo 'it broke' >&2; exit 1", want: "exit status 1; standard error: it broke", held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeRemote(t)
+			f.grace = 200 * time.Millisecond
+			f.program("workspace-mcp", `[ "$1" = version ] && { echo workspace-mcp v1.2.3; exit 0; }`+"\n"+tc.body)
+			d := dialer(f, "/~/", Provision{Name: "workspace-mcp", Version: "v1.2.3"})
+			tr, err := d.dial(context.Background())
+			must(t, err)
+			s := tr.(*sshTransport).s
+			if !tc.held {
+				said, err := io.ReadAll(s.r)
+				must(t, err)
+				gate := make(chan struct{})
+				s.r = bufio.NewReader(gatedReader{gate, bytes.NewReader(said)})
+				s.proc.stdin = failingWriter{s.proc.stdin, sync.OnceFunc(func() { close(gate) })}
+			}
+			<-s.proc.done
+			_, err = Connect(context.Background(), tr, ConnectOptions{Name: "test", Version: "v0"})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%v\nwant it to hold %q", err, tc.want)
+			}
+		})
+	}
 }
 
 // The ssh on PATH is the one run when none is named.
@@ -429,9 +489,8 @@ func TestSSHDialCanceled(t *testing.T) {
 // An ssh that does not exit at the end of its input is terminated, and one
 // that ignores that is killed, with what it started.
 func TestSSHCloseLadder(t *testing.T) {
-	defer func(d time.Duration) { sshCloseGrace = d }(sshCloseGrace)
-	sshCloseGrace = 200 * time.Millisecond
 	f := newFakeRemote(t)
+	f.grace = 200 * time.Millisecond
 	d := &sshDialer{t: target(t, "ssh://box/srv"), o: f.options()}
 	for _, script := range []string{
 		"sleep 100 & echo $!; wait",

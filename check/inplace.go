@@ -124,17 +124,7 @@ func NewInPlace(f *tools.Files, stateDir string, kept int) (*InPlace, error) {
 	if err := os.Chmod(stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	p := &InPlace{files: f, stateDir: stateDir, kept: kept, mine: map[int]bool{}}
-	ents, err := os.ReadDir(runs)
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range ents {
-		if n, err := strconv.Atoi(e.Name()); err == nil && n > p.seq {
-			p.seq = n
-		}
-	}
-	return p, nil
+	return &InPlace{files: f, stateDir: stateDir, kept: kept, mine: map[int]bool{}}, nil
 }
 
 // errSeveralRepos is a plan whose commands run in more than one repository: no
@@ -364,53 +354,85 @@ const staleRun = 24 * time.Hour
 
 // newRunDir makes the directory of the next run. Another process serving the same
 // directory shares the state directory, so the number is taken by making the
-// directory, and a number that is taken (the directory exists) is passed over.
+// directory, and a number that is taken (the directory exists) is passed over. So
+// is one below the highest there is: the other may have had it and evicted it, and
+// a run's number must not come to name another run. Eviction leaves the highest; a
+// cancelled run takes its own away, which only a third process started then can
+// see as free.
 func (p *InPlace) newRunDir() (string, error) {
 	runs := filepath.Join(p.stateDir, "runs")
 	for range 1000 {
-		p.seq++
+		last, err := lastRun(runs)
+		if err != nil {
+			return "", err
+		}
+		p.seq = max(p.seq, last) + 1
 		dir := filepath.Join(runs, strconv.Itoa(p.seq))
-		err := os.Mkdir(dir, 0o700)
-		switch {
-		case err == nil:
+		if err := os.Mkdir(dir, 0o700); errors.Is(err, fs.ErrExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		// The other may have taken this number and gone past it since it was chosen.
+		if last, err = lastRun(runs); err == nil && last <= p.seq {
 			p.mine[p.seq] = true
 			return dir, nil
-		case errors.Is(err, fs.ErrExist):
-			continue
-		default:
+		}
+		_ = os.Remove(dir)
+		if err != nil {
 			return "", err
 		}
 	}
 	return "", errors.New("check: no free run number")
 }
 
-// evict removes the output of the runs older than the last kept, but only the runs
-// this process made and those that nothing has written to for a day: a run of
-// another process on this directory that may still be writing is never removed.
-func (p *InPlace) evict() {
-	runs := filepath.Join(p.stateDir, "runs")
+// runNumbers is the runs in runs, lowest first.
+func runNumbers(runs string) ([]int, error) {
 	ents, err := os.ReadDir(runs)
 	if err != nil {
-		return
+		return nil, err
 	}
 	var nums []int
 	for _, e := range ents {
-		if n, err := strconv.Atoi(e.Name()); err == nil {
+		if n, err := strconv.Atoi(e.Name()); err == nil && strconv.Itoa(n) == e.Name() {
 			nums = append(nums, n)
 		}
 	}
 	slices.Sort(nums)
-	for len(nums) > p.kept {
-		n := nums[0]
-		nums = nums[1:]
-		dir := filepath.Join(runs, strconv.Itoa(n))
-		if !p.mine[n] {
-			if info, err := os.Stat(dir); err != nil || time.Since(newest(dir, info.ModTime())) < staleRun {
-				continue
-			}
+	return nums, nil
+}
+
+// lastRun is the highest number of a run in runs, 0 when there is none.
+func lastRun(runs string) (int, error) {
+	nums, err := runNumbers(runs)
+	if len(nums) == 0 {
+		return 0, err
+	}
+	return nums[len(nums)-1], err
+}
+
+// evict removes the output of the runs older than the last kept, of the runs this
+// process made and those that nothing has written to for a day. A run of another
+// process that may still be writing is not removed, nor counted: it would push out
+// the run this process has just made.
+func (p *InPlace) evict() {
+	runs := filepath.Join(p.stateDir, "runs")
+	nums, err := runNumbers(runs)
+	if err != nil {
+		return
+	}
+	at := func(n int) string { return filepath.Join(runs, strconv.Itoa(n)) }
+	nums = slices.DeleteFunc(nums, func(n int) bool {
+		if p.mine[n] {
+			return false
 		}
-		_ = os.RemoveAll(dir)
-		delete(p.mine, n)
+		info, err := os.Stat(at(n))
+		return err != nil || time.Since(newest(at(n), info.ModTime())) < staleRun
+	})
+	for len(nums) > p.kept {
+		_ = os.RemoveAll(at(nums[0]))
+		delete(p.mine, nums[0])
+		nums = nums[1:]
 	}
 }
 

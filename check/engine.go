@@ -953,12 +953,33 @@ type checkArgs struct {
 }
 
 type outputArgs struct {
-	Run     int    `json:"run" desc:"The run's number, from a check result"`
-	Step    string `json:"step" desc:"build or run"`
-	Command int    `json:"command" desc:"The command's index in the step, from 0"`
-	Offset  int64  `json:"offset,omitempty" desc:"The byte to start at"`
-	Limit   int    `json:"limit,omitempty" desc:"The most bytes to read; the default and the most is 16384"`
-	Stamp   string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+	Run     runNumber `json:"run" desc:"The run's number, \"run\" in the check's result; not a task's id"`
+	Step    string    `json:"step" desc:"build or run"`
+	Command int       `json:"command" desc:"The command's index in the step, from 0"`
+	Offset  int64     `json:"offset,omitempty" desc:"The byte to start at"`
+	Limit   int       `json:"limit,omitempty" desc:"The most bytes to read; the default and the most is 16384"`
+	Stamp   string    `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+}
+
+// runNumber is the number of a run in a call's arguments. A model that has the id
+// of the task its check became tends to give that, so it is told where the number
+// is: by the facts claim, which a harness asks for before a schema is looked at.
+type runNumber int
+
+func (n *runNumber) UnmarshalJSON(b []byte) error {
+	var v int
+	if err := json.Unmarshal(b, &v); err != nil {
+		return fmt.Errorf("run is the run's number, not %s: the check's result has it as \"run\", and check_status gives the number of each check's last run", clipJSON(b))
+	}
+	*n = runNumber(v)
+	return nil
+}
+
+func clipJSON(b []byte) string {
+	if len(b) > 64 {
+		return "that"
+	}
+	return string(b)
 }
 
 // judge is the state a run ended in and, for a failure, which command and
@@ -1336,11 +1357,12 @@ func (e *Engine) checkOutput(a outputArgs) (agenttool.Result, error) {
 	if limit == 0 || limit > MaxOutputRead {
 		limit = MaxOutputRead
 	}
-	r, counter := e.st.run(a.Run)
-	if a.Run <= 0 || a.Run > counter {
-		return failed(fmt.Errorf("this session has made no run numbered %d", a.Run))
+	run := int(a.Run)
+	r, counter := e.st.run(run)
+	if run <= 0 || run > counter {
+		return failed(fmt.Errorf("this session has made no run numbered %d", run))
 	}
-	res := OutputRead{Run: a.Run, Step: a.Step, Command: a.Command, Offset: a.Offset}
+	res := OutputRead{Run: run, Step: a.Step, Command: a.Command, Offset: a.Offset}
 	if r != nil {
 		res.Definitive, res.NotDefinitive = r.definitive, r.notDef
 	} else {
@@ -1358,7 +1380,7 @@ func (e *Engine) checkOutput(a outputArgs) (agenttool.Result, error) {
 		}
 	}
 	switch {
-	case r == nil || a.Run <= counter-e.o.KeptRuns:
+	case r == nil || run <= counter-e.o.KeptRuns:
 		return expired("the maker keeps only the last runs, and this one is older")
 	case ended:
 		return expired("the place has ended")

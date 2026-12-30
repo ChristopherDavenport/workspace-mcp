@@ -26,8 +26,8 @@ build:
 # agentskill's YAML parser. Those three are allowed here and nothing
 # they bring in beyond that.
 #
-# agentredact's secrets module, which unit filters a unit's output with,
-# is allowed as that one module and not the rest of agentredact: it
+# agentredact's secrets module, which internal/redact filters the output of
+# servers and units with, is allowed as that one module and not the rest of agentredact: it
 # imports the standard library alone.
 #
 # mvdan.cc/sh, the parser of bash's grammar tools reads a command line
@@ -50,7 +50,7 @@ deps:
 	  | grep -v '^github.com/ChristopherDavenport/agentecosystem/internal/' \
 	  | grep -v '^github.com/ChristopherDavenport/agentpolicy' \
 	  | grep -v '^github.com/ChristopherDavenport/openresponses' \
-	  | grep -v '^github.com/ChristopherDavenport/agentturn$$' \
+	  | grep -v '^github.com/ChristopherDavenport/agentturn\(/tools/tasks\)\?$$' \
 	  | grep -v '^github.com/ChristopherDavenport/agentredact/secrets$$' \
 	  | grep -v '^github.com/modelcontextprotocol/go-sdk' \
 	  | grep -v '^github.com/google/jsonschema-go' \

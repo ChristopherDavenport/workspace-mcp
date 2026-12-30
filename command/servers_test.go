@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -25,7 +26,16 @@ import (
 const asServerEnv = "WORKSPACE_MCP_TEST_SERVER"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(asServerEnv) != "" {
+	switch os.Getenv(asServerEnv) {
+	case "":
+	case "proxied":
+		os.Exit(proxiedServer())
+	case "many":
+		os.Exit(manyTools())
+	case "silent":
+		_, _ = io.Copy(io.Discard, os.Stdin) // it never answers
+		os.Exit(0)
+	default:
 		os.Exit(testServer())
 	}
 	os.Exit(m.Run())
@@ -212,6 +222,7 @@ func TestServeRefusesAServersDeclaration(t *testing.T) {
 	}
 	cases := []refusal{
 		{"without --processes", []string{"--servers", outside}, "--servers needs --processes"},
+		{"--serve-servers without --servers", []string{"--serve-servers"}, "(--serve-servers) needs Servers (--servers)"},
 		{"inside the served directory", []string{"--processes", "--servers", inside}, "outside the served directory"},
 		{"a link into it", []string{"--processes", "--servers", intoDir}, "outside the served directory"},
 		{"a link inside it", []string{"--processes", "--servers", innerLink}, "outside the served directory"},
@@ -380,5 +391,24 @@ func TestADeclarationAnotherUserOwnsIsRefused(t *testing.T) {
 	}
 	if err := checkOwn(otherOwner{info}); err == nil || !strings.Contains(err.Error(), "not by this user") {
 		t.Errorf("another user's file: %v", err)
+	}
+}
+
+// TestAFileWithASecondHardLinkIsRefused: its other name may lie where the tools write.
+func TestAFileWithASecondHardLinkIsRefused(t *testing.T) {
+	for name, body := range map[string]string{
+		"servers":     `{"image": "i", "servers": [{"name": "a", "image": "x", "command": ["c"]}]}`,
+		"fetch_allow": `{"image": "i", "fetch_allow": {"go": ["a.example.com"]}}`,
+	} {
+		path := writeFile(t, t.TempDir(), "box.json", body)
+		if _, err := loadBoxConfig(path); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := os.Link(path, filepath.Join(t.TempDir(), "other")); err != nil {
+			t.Skipf("no hard links here: %v", err)
+		}
+		if _, err := loadBoxConfig(path); err == nil || !strings.Contains(err.Error(), "it has 2 hard links") || !strings.Contains(err.Error(), "cp f f.new && mv f.new f") {
+			t.Errorf("%s: error %v, want a refusal that names the hard links", name, err)
+		}
 	}
 }

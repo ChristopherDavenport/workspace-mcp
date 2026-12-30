@@ -56,7 +56,7 @@ func (m *svcFake) ServiceLogs(_ context.Context, _, name string, o workspace.Ser
 	if name != "db" {
 		return workspace.ServiceLog{}, workspace.ErrNoService
 	}
-	return workspace.ServiceLog{Text: "line one\x1b[2Jline two\n", Truncated: true, Next: "c1"}, nil
+	return workspace.ServiceLog{Text: "\xa9line one\x1b[2Jline two\n\xc3", Truncated: true, Next: "c1"}, nil
 }
 
 func (m *svcFake) RestartService(_ context.Context, _, name string) (workspace.ServiceStatus, error) {
@@ -278,7 +278,7 @@ func TestServiceLogsBoundsAndCleans(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := tools.Text(res)
-	if !strings.Contains(text, `"truncated":true`) || !strings.Contains(text, `"next":"c1"`) || strings.ContainsRune(text, 0x1b) {
+	if !strings.Contains(text, `"truncated":true`) || !strings.Contains(text, `"next":"c1"`) || strings.ContainsRune(text, 0x1b) || strings.ContainsRune(text, 0xfffd) {
 		t.Errorf("logs = %q", text)
 	}
 	if _, err := run(t, r, "service_logs", `{"name":"db","tail_bytes":10000000,"cursor":"c1"}`); err != nil {

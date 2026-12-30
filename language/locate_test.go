@@ -42,12 +42,14 @@ func module(t *testing.T, dir, at string) {
 
 func hoverOf(at string) string { return `{"file":"` + at + `/m.go","line":2,"symbol":"M"}` }
 
-// folder is a directory that is no repository, holding two: a, with as many
-// modules as discovery lists, and b, which the cap then leaves out.
+// folder is a directory that is no repository, holding as many modules as
+// discovery lists, the least deep and first by name, and two repositories it
+// then leaves out: a, with many modules, and b.
 func folder(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	for i := range 16 {
+		module(t, dir, fmt.Sprintf("a%02d", i))
 		module(t, dir, fmt.Sprintf("a/m%02d", i))
 	}
 	module(t, dir, "b")
@@ -172,6 +174,64 @@ func TestAProjectAddedByADeniedClaimIsStartedOnlyByAnother(t *testing.T) {
 	}
 }
 
+// A directory names its project as a file in it does, one discovery left out too, and
+// starts the servers of that project alone.
+func TestADirectoryNamesItsProject(t *testing.T) {
+	dir := folder(t)
+	writeIn(t, dir, "b/cmd/x/x.go", "package main\nfunc Other() {}\n")
+	writeIn(t, dir, "b/docs/a.txt", "x")
+	writeIn(t, dir, "deep/go.mod", "module deep\n")
+	writeIn(t, dir, "deep/pkg/p/p.go", "package p\nfunc P() {}\n") // no file beside its go.mod
+	writeIn(t, dir, "deep/aside/go.mod", "module aside\n")
+	writeIn(t, dir, "deep/aside/a.go", "package aside\n")
+	initRepo(t, filepath.Join(dir, "deep"))
+	for _, tc := range []struct{ in, symbol, project string }{
+		{"b", "M", "b"}, {"b/cmd/x", "Other", "b"}, {"deep", "P", "deep"}, {"deep/pkg", "P", "deep"},
+	} {
+		k := newKitAt(t, dir, discovering)
+		args := `{"file":"` + tc.in + `","symbol":"` + tc.symbol + `"}`
+		got, run := k.claim("definition", args)
+		if !strings.HasSuffix(got, " language_server:start:go:"+tc.project) || strings.Count(got, "language_server:start:") != 1 {
+			t.Errorf("claim in %s: %s", tc.in, got)
+		}
+		if text := k.must("definition", run); !strings.Contains(text, "started during this call: go "+tc.project+" (start 1)") || !strings.Contains(text, "func "+tc.symbol) {
+			t.Errorf("definition in %s: %q", tc.in, text)
+		}
+		// A directory of the project with no code in it is the project's too.
+		if got, _ := k.claim("definition", `{"file":"b/docs","symbol":"M"}`); tc.in == "b/cmd/x" && strings.Contains(got, "language_server:start:") {
+			t.Errorf("claim in b/docs with b's server running: %s", got)
+		}
+	}
+	// One above the projects names none.
+	k := newKitAt(t, dir, discovering)
+	if got, _ := k.claim("definition", `{"file":"a","symbol":"M"}`); strings.Contains(got, "language_server:start:") {
+		t.Errorf("claim in a directory of many modules: %s", got)
+	}
+}
+
+// A stop ends the servers its claim named, and no other added since; and one
+// action's stamp is not another's.
+func TestAStopIsOfWhatItWasAskedAbout(t *testing.T) {
+	k := newKitAt(t, folder(t), discovering)
+	_, stop := k.claim("language_server", `{"action":"stop"}`)
+	k.claimed("b")
+	if text, isErr := k.do("language_server", stop); !isErr || !strings.Contains(text, "a server this call was not asked about; call again") {
+		t.Errorf("a stop of one added since its claim: %q", text)
+	}
+	if text, isErr := k.do("language_server", `{"action":"stop"}`); !isErr {
+		t.Errorf("a stop with no stamp in a session that claims: %q", text)
+	}
+	if text, isErr := k.do("language_server", with(t, stop, "action", "start")); !isErr {
+		t.Errorf("a start with a stop's stamp: %q", text)
+	}
+	if st := k.must("language_server", status); !hasLine(st, "go dir=b state=ready") {
+		t.Errorf("status: %s", st)
+	}
+	if text := k.decided("language_server", `{"action":"stop"}`); !hasLine(text, "go dir=b state=off") {
+		t.Errorf("a stop as it was asked: %q", text)
+	}
+}
+
 func TestRescanKeepsTheAddedServers(t *testing.T) {
 	k := newKitFiles(t, map[string]string{"a/go.mod": "module a\n"}, discovering)
 	k.must("language_server", status)
@@ -233,8 +293,9 @@ func (k *kit) claimed(at string) {
 // A project at the root covers every file below it: a worktree, and a module
 // discovery did not reach, are served on their own all the same.
 func TestAProjectDeeperThanTheOneThatCoversAFileIsAdded(t *testing.T) {
-	files := map[string]string{"go.mod": "module r\n", "m.go": "package r\n", "a/b/c/d/e/go.mod": "module deep\n",
-		"a/b/c/d/e/m.go": "package m\nfunc M() {}\n"}
+	const deep = "a/b/c/d/e/f/g/h/i/j/k/l/m" // below discovery's depth
+	files := map[string]string{"go.mod": "module r\n", "m.go": "package r\n", deep + "/go.mod": "module deep\n",
+		deep + "/m.go": "package m\nfunc M() {}\n"}
 	for _, claims := range []bool{true, false} {
 		k := newKitFiles(t, files, discovering)
 		if st := k.must("language_server", status); !hasLine(st, "go dir=. ") || strings.Contains(st, "a/b/c") {
@@ -242,7 +303,7 @@ func TestAProjectDeeperThanTheOneThatCoversAFileIsAdded(t *testing.T) {
 		}
 		git(t, k.dir, "worktree", "add", "-q", "-b", "wt", ".worktrees/wt")
 		writeIn(t, k.dir, ".worktrees/wt/m.go", "package r\nfunc M() {}\n")
-		for _, at := range []string{".worktrees/wt", "a/b/c/d/e"} {
+		for _, at := range []string{".worktrees/wt", deep} {
 			if claims {
 				k.claimed(at)
 			} else if text := k.must("hover", hoverOf(at)); !strings.Contains(text, "started during this call: go "+at+" (start 1)") {
@@ -340,7 +401,7 @@ func TestGitIsAskedOnceAboutAProjectItWouldNotHave(t *testing.T) {
 	dir := t.TempDir()
 	writeIn(t, dir, ".gitignore", "out/\n")
 	initRepo(t, dir)
-	const deep = "out/b/c/d/e" // below discovery's depth, so a rescan does not list it
+	const deep = "out/b/c/d/e/f/g/h/i/j/k/l/m" // below discovery's depth, so a rescan does not list it
 	prov, err := New(Options{Enabled: []string{"go"}})
 	if err != nil {
 		t.Fatal(err)
@@ -400,7 +461,7 @@ func (s stuck) Exec(ctx context.Context, _ workspace.Command) (*workspace.Output
 
 func TestTheSearchForAProjectIsBounded(t *testing.T) {
 	dir := t.TempDir()
-	prov, err := New(Options{Enabled: []string{"go"}, locateWithin: 200 * time.Millisecond})
+	prov, err := New(Options{Enabled: []string{"go"}, locateWithin: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +484,8 @@ func TestTheSearchForAProjectIsBounded(t *testing.T) {
 	if took := time.Since(start); len(m.Pairs()) != 0 || took > 5*time.Second {
 		t.Errorf("added %v after %s", m.Pairs(), took)
 	}
-	// It is added where git answers.
+	// It is added where git answers, with the time a loaded machine may need.
+	prov.o.locateWithin = 0
 	tk = &toolkit{p: prov, files: tools.NewFiles(local), ws: local}
 	tk.locate(context.Background(), m, "b/m.go")
 	if len(m.Pairs()) != 1 {

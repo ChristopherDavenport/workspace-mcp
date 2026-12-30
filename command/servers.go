@@ -17,6 +17,7 @@ import (
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 
 	"github.com/ChristopherDavenport/workspace-mcp/handshake"
+	"github.com/ChristopherDavenport/workspace-mcp/internal/redact"
 )
 
 // The MCP servers serve --servers declares: programs the served workspace
@@ -187,9 +188,9 @@ func servedProgram(path, dir string) (bool, error) {
 }
 
 // openOwn opens the file at path to read it, refusing a link, a file that is
-// not regular, one this user does not own and one that a group or others may
-// write. The checks are made on the file that was opened, so what is read is
-// what was checked.
+// not regular, one this user does not own, one that a group or others may
+// write and one with another name besides (a hard link). The checks are made on
+// the file that was opened, so what is read is what was checked.
 func openOwn(path string) (*os.File, error) {
 	// O_NONBLOCK so that opening a FIFO does not wait for a writer.
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -225,6 +226,10 @@ func checkOwn(info fs.FileInfo) error {
 	if perm := info.Mode().Perm(); perm&0o022 != 0 {
 		return fmt.Errorf("it is writable by group or others (mode %#o)", perm)
 	}
+	// Under its other name it may lie where the tools write, and no path says so.
+	if n := uint64(st.Nlink); n > 1 {
+		return fmt.Errorf("it has %d hard links, so it can be changed under another name; give it a file of its own: cp f f.new && mv f.new f", n)
+	}
 	return nil
 }
 
@@ -232,7 +237,7 @@ func checkOwn(info fs.FileInfo) error {
 // whose methods it keeps, and a workspace.ServerProvider of them.
 type withServers struct {
 	*workspace.Local
-	offering *workspace.Offering
+	offering *redact.Offering // no secrets: for the cleaning of standard error
 }
 
 var (
@@ -255,7 +260,7 @@ func declare(local *workspace.Local, servers []handshake.DeclaredServer, program
 			Command: workspace.Command{Args: append([]string{programs[i]}, s.Args...), Env: env},
 		}
 	}
-	offering, err := workspace.Offer(local, offered)
+	offering, err := redact.Offer(local, offered)
 	if err != nil {
 		return withServers{}, err
 	}

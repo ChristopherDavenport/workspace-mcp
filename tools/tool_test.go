@@ -259,6 +259,11 @@ func TestSchemas(t *testing.T) {
 			}
 		}
 	}
+	for _, w := range []agenttool.Tool{Write(newWS(t, t.TempDir())), Edit(newWS(t, t.TempDir()))} {
+		if !agenttool.IsBarrier(w) || agenttool.IsSequential(w) {
+			t.Errorf("%s is no barrier, or sequential", w.Name())
+		}
+	}
 	if b := Bash(newWS(t, t.TempDir())); !agenttool.IsBarrier(b) || agenttool.IsSequential(b) {
 		t.Error("bash should be a barrier, not sequential")
 	}
@@ -518,6 +523,25 @@ func TestAutoAllowedGoDoesNotSwitchToolchains(t *testing.T) {
 	out, _ := call(context.Background(), b, `{"command":"go env GOTOOLCHAIN && true"}`)
 	if !strings.Contains(out, "auto") {
 		t.Errorf("an approved go command's GOTOOLCHAIN was changed: %q", out)
+	}
+}
+
+// A relative cd goes where the check read it to, whatever CDPATH the person
+// has.
+func TestBashRunsWithoutThePersonsCDPATH(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	for _, d := range []string{dir, other} {
+		if err := os.Mkdir(filepath.Join(d, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CDPATH", other)
+	b := Bash(newWS(t, dir))
+	for _, args := range []string{`{"command":"cd sub && pwd"}`, stamped(t, dir, "cd sub && pwd")} {
+		out, err := call(context.Background(), b, args)
+		if err != nil || strings.Contains(out, other) || !strings.Contains(out, "[exit 0]") {
+			t.Errorf("%s: %q, %v", args, out, err)
+		}
 	}
 }
 

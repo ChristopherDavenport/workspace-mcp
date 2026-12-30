@@ -139,13 +139,17 @@ func (s *session) makePlace(ctx context.Context, a makeArgs) (agenttool.Result, 
 	case a.Persistent && !o.Allow.Persistent:
 		return failed(errors.New("persistent is not allowed: this server's Options.Allow.Persistent is off"), nil)
 	}
+	group, err := groupArgs{a.Group, a.Member}.request(o.Allow)
+	if err != nil {
+		return failed(err, nil)
+	}
 	end, err := s.begin()
 	if err != nil {
 		return failed(err, nil)
 	}
 	defer end()
 	req := o.Request
-	req.Mode, req.Persistent = mode, a.Persistent
+	req.Mode, req.Persistent, req.Group = mode, a.Persistent, group
 	loc := req.Location
 	abandon := func(ctx context.Context, id string) error {
 		_, err := o.Maker.Abandon(ctx, id)

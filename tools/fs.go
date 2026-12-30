@@ -301,7 +301,9 @@ type WriteArgs struct {
 	Stamp string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
-// Write returns a tool that creates or replaces a file.
+// Write returns a tool that creates or replaces a file. It is a barrier
+// (agenttool.Barrier): a call after it in the same response, whichever tool's,
+// sees the file as written.
 func Write(ws *Files) agenttool.Tool {
 	return exactArgs[WriteArgs](writeTool(ws, agenttool.WithFacts(pathFacts(ws, "write", "path", ""))))
 }
@@ -319,7 +321,7 @@ func writeTool(ws *Files, claim agenttool.Option) agenttool.Tool {
 				return "", err
 			}
 			return fmt.Sprintf("wrote %d bytes to %s", len(in.Content), rel), nil
-		}, claim)
+		}, agenttool.WithBarrier(), claim)
 }
 
 // EditArgs are the arguments of the edit tool.
@@ -332,7 +334,8 @@ type EditArgs struct {
 	Stamp string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
-// Edit returns a tool that replaces one exact occurrence of a string.
+// Edit returns a tool that replaces one exact occurrence of a string. It is a
+// barrier, as Write's is.
 func Edit(ws *Files, opts ...ReadOption) agenttool.Tool {
 	return exactArgs[EditArgs](editTool(ws, agenttool.WithFacts(pathFacts(ws, "edit", "path", "")), opts...))
 }
@@ -368,7 +371,7 @@ func editTool(ws *Files, claim agenttool.Option, opts ...ReadOption) agenttool.T
 				return "", err
 			}
 			return editedLines(rel, out, at, len(in.New)), nil
-		}, claim)
+		}, agenttool.WithBarrier(), claim)
 }
 
 // editContext is how many lines edit shows before and after the lines

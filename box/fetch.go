@@ -55,6 +55,7 @@ func (s *session) fetchTool() agenttool.Tool {
 			}
 			return s.asTask(ctx, func(tctx context.Context) (agenttool.Result, error) {
 				r, err := s.srv.o.Maker.Fetch(tctx, m.ID, req)
+				s.srv.nameRefused(&r, req.Ecosystem)
 				return done(r, err)
 			}, runningAs(toolFetch))
 		},

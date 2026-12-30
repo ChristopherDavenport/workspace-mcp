@@ -54,7 +54,8 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, vso serve
 	host := fs.String("host", "", "the machine the workspace is on, as the session records it: a host name or ssh alias, never user@, since it lands in session files a program may publish; the default for --kind local is this machine's host name, and for another kind none")
 	instance := fs.String("instance", "", "the file system's instance as the session records it: a container's ID, set when a restart gives a new file system")
 	project := fs.String("project", "", "the project's identity where --ref is not it, such as a box's name beside its image's digest; the default is the ref")
-	serversFile := fs.String("servers", "", "a JSON file declaring MCP servers a client may start, each run in --dir ({\"servers\":[{\"name\",\"description\",\"command\",\"args\",\"env\"}]}); needs --processes; outside --dir, owned by this user and writable by no other; each command an absolute path or a bare name, of a program outside --dir; no secrets, since the client can run commands here")
+	serversFile := fs.String("servers", "", "a JSON file declaring MCP servers a client may start, each run in --dir ({\"servers\":[{\"name\",\"description\",\"command\",\"args\",\"env\"}]}); needs --processes or --serve-servers; outside --dir, owned by this user and writable by no other; each command an absolute path or a bare name, of a program outside --dir; no secrets, since the client can run commands here")
+	serveServers := fs.Bool("serve-servers", false, "start the servers --servers declares and serve their tools among this server's, each as <server>__<tool>, for a client that does not start them itself; --servers then does not need --processes. Off by default. The start waits for the servers, "+proxyStart.String()+" at the most, and one that does not start is named in the place statement")
 	languageServers := fs.String("language-servers", "", "the language servers a query or language_server start may start, as a comma list of ecosystems ("+strings.Join(languageNames(), ", ")+") or all; empty offers no language tools. A language server runs the project's code to analyse it, so naming an ecosystem here is the consent to start its server; nothing starts one but a query or language_server start; needs a workspace that starts processes")
 	checksFile := fs.String("checks", "", "a JSON file naming checks the model may run in place ({\"checks\":{name:{plan,description}},\"check_kept_runs\":N,\"check_clip_bytes\":N}, the box config's shape): read once at start from this machine, outside --dir; each runs its plan's commands in --dir through the workspace, so its result says definitive:false; restore, remove, baseline and refuse_writes are refused. The file and its commands are out of reach of the file tools, not of bash, which runs as the same user on this machine; one serve process shares its check state across all its sessions")
 	projectFile := fs.String("project-file", "off", "on or off (the default): read workspace.md files in --dir at start: the checks they declare (run in place as you, over files this session can write: never definitive, and the first line of each check's claim is check:project:<hash of the file>, so a harness can ask before running a changed file) and their text, which is shown with the place statement as the project's. Off by default because a served directory has no one to ask: turning it on is the consent to run the commands a workspace.md names. Services a workspace.md names are never started here. Your --checks and the shipped ecosystem checks win over a project's check of the same name")
@@ -148,8 +149,8 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, vso serve
 	env := tools.DefaultEnv(passEnv)
 	var servers []handshake.DeclaredServer
 	if *serversFile != "" {
-		if !*processes {
-			fmt.Fprintf(std.Err, "%s: --servers needs --processes, through which a client starts a server\n", name)
+		if !*processes && !*serveServers {
+			fmt.Fprintf(std.Err, "%s: --servers needs --processes, through which a client starts a server, or --serve-servers\n", name)
 			return ServeOptions{}, serveOptions{}, 2
 		}
 		s, err := loadServers(*serversFile, *dirFlag)
@@ -239,7 +240,7 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, vso serve
 	so = ServeOptions{
 		Dir: *dirFlag, Processes: *processes, MaxRead: *maxRead, Place: made, Observe: *observe, Env: env,
 		Kind: *kind, Ref: *ref, Host: *host, Instance: *instance, Project: *project,
-		Servers: servers, Language: language, LanguageMax: *languageMax,
+		Servers: servers, ServeServers: *serveServers, Language: language, LanguageMax: *languageMax,
 		Checks: fileChecks, CheckKeptRuns: fileKept, CheckClipBytes: fileClip, EcosystemChecks: ecosystem,
 		ProjectFile: *projectFile == "on", Stderr: std.Err,
 	}
@@ -292,9 +293,12 @@ type ServeOptions struct {
 	// Kind, Ref, Host, Instance and Project are what the session records of the workspace, as
 	// serve's --kind, --ref, --host, --instance and --project say; Kind empty is local.
 	Kind, Ref, Host, Instance, Project string
-	// Servers are the MCP servers a client may start (--servers' file); they need Processes.
-	// A nil slice declares none.
+	// Servers are the MCP servers a client may start (--servers' file); they need Processes or
+	// ServeServers. A nil slice declares none.
 	Servers []handshake.DeclaredServer
+	// ServeServers starts Servers and serves their tools among the offering's, each as
+	// <server>__<tool>, for a client that does not start them itself.
+	ServeServers bool
 	// Language are the ecosystems whose language servers may start, as language.Resolve takes
 	// them (names, or "all"); none offers no language tools.
 	Language []string
@@ -366,13 +370,15 @@ func (so ServeOptions) validate(o Options) (serveOptions, error) {
 	}
 	var programs []string
 	if so.Servers != nil {
-		if !so.Processes {
-			return bad("Servers needs Processes, through which a client starts a server")
+		if !so.Processes && !so.ServeServers {
+			return bad("Servers needs Processes, through which a client starts a server, or ServeServers")
 		}
 		var err error
 		if programs, err = resolveCommands(so.Servers, env, dir); err != nil {
 			return bad("Servers: %v", err)
 		}
+	} else if so.ServeServers {
+		return bad("ServeServers (--serve-servers) needs Servers (--servers)")
 	}
 	if so.LanguageMax < 0 {
 		return bad("LanguageMax %d is negative", so.LanguageMax)
@@ -419,7 +425,7 @@ func (so ServeOptions) validate(o Options) (serveOptions, error) {
 	return serveOptions{
 		dir: dir, processes: so.Processes, maxRead: so.MaxRead, place: so.Place, observe: so.Observe, env: env, local: so.Local,
 		kind: kind, ref: ref, host: so.Host, instance: so.Instance, project: so.Project,
-		servers: so.Servers, programs: programs, language: language, languageMax: so.LanguageMax,
+		servers: so.Servers, programs: programs, serveServers: so.ServeServers, language: language, languageMax: so.LanguageMax,
 		checks: checks, ecosystem: ecosystem, projectFile: so.ProjectFile, checkKept: kept, checkClip: clip, checkState: o.CheckStateDir, stderr: so.Stderr,
 	}, nil
 }
@@ -437,6 +443,7 @@ type serveOptions struct {
 	kind, ref, host, instance, project string
 	servers                            []handshake.DeclaredServer // nil is no declaration
 	programs                           []string                   // what each server's command names
+	serveServers                       bool                       // serve the servers' tools too
 	language                           []string                   // the ecosystems whose language servers may start, resolved; none offers no language tools
 	languageMax                        int                        // the most language servers running at once; 0 is the library's default
 	checks                             map[string]check.Check     // the checks that run in place; none offers no check tools
@@ -639,6 +646,16 @@ func assemble(ctx context.Context, o Options, so serveOptions) (*assembled, erro
 		sets = append(sets, func(toolset.Env) (toolset.Set, error) { return eng.Set(), nil })
 		made = withNotes(made, eng.Notes())
 	}
+	// Last, so that nothing between fails with the servers started. They end before the
+	// workspace they run in does.
+	var servers *proxied
+	if sp, ok := ws.(workspace.ServerProvider); ok && so.serveServers {
+		if servers, err = startProxied(ctx, sp, proxyStart, so.stderr); err != nil {
+			return nil, errors.Join(err, (&assembled{prov: prov, ws: ws}).close())
+		}
+		sets = append(sets, servers.builder())
+		made = withNotes(made, servers.notes)
+	}
 	env := toolset.Env{Workspace: ws, Files: files, MaxReadBytes: so.maxRead}
 	srv, err := offer.NewServer(offer.ServeOptions{
 		Name:         defaultName,
@@ -654,26 +671,31 @@ func assemble(ctx context.Context, o Options, so serveOptions) (*assembled, erro
 		ServersDigest: digest,
 	}, env, sets...)
 	if err != nil {
-		var perr error
-		if prov != nil {
-			perr = prov.Close()
-		}
-		return nil, errors.Join(err, perr, ws.Close())
+		return nil, errors.Join(err, (&assembled{servers: servers, prov: prov, ws: ws}).close())
 	}
-	return &assembled{srv: srv, prov: prov, ws: ws}, nil
+	return &assembled{srv: srv, servers: servers, prov: prov, ws: ws}, nil
 }
 
 // assembled is what serve offers for a directory and its options: the server of the sets, the
-// language provider it started and the workspace, which end in that order.
+// declared servers and the language provider it started, and the workspace, which end in that
+// order. All but the workspace may be nil.
 type assembled struct {
-	srv  *offer.Server
-	prov *lang.Provider
-	ws   workspace.Workspace
+	srv     *offer.Server
+	servers *proxied
+	prov    *lang.Provider
+	ws      workspace.Workspace
 }
 
-// close ends the sessions' tools, then the language servers, then the workspace.
+// close ends the sessions' tools, then the declared servers, then the language servers, then the
+// workspace.
 func (a *assembled) close() error {
-	err := a.srv.Close()
+	var err error
+	if a.srv != nil {
+		err = a.srv.Close()
+	}
+	if a.servers != nil {
+		err = errors.Join(err, a.servers.close())
+	}
 	if a.prov != nil {
 		err = errors.Join(err, a.prov.Close())
 	}

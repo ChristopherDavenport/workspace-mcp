@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -161,6 +162,16 @@ func (o ConnectOptions) questions() mcpclient.Option {
 // command's is a new process started as the first was; a URL's is a
 // new client of the same endpoint.
 type Dialer func(ctx context.Context) (sdk.Transport, error)
+
+// Connect dials and connects, which makes a Dialer a transport: one that dials
+// only as its client connects, and anew each time it does.
+func (d Dialer) Connect(ctx context.Context) (sdk.Connection, error) {
+	t, err := d(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return t.Connect(ctx)
+}
 
 // Remote is the executor NewServer serves, reached over MCP: a server
 // in a container or on another host, its tools' facts and replay claims
@@ -359,6 +370,11 @@ func connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*conn, sha
 		opts = append(opts, mcpclient.WithRecords(handshake.MakerRecordNS))
 	}
 	c, err := mcpclient.Connect(ctx, t, opts...)
+	if st, ok := t.(*sshTransport); ok && err != nil && ctx.Err() == nil {
+		// The client asks twice, and tells of the second call alone, which
+		// finds the connection closed.
+		err = cmp.Or(st.s.lost(), err)
+	}
 	if err != nil {
 		return nil, shape{}, fmt.Errorf("executor: %w", err)
 	}
@@ -979,7 +995,9 @@ func (r *Remote) readFiles(ctx context.Context, f func(*sdk.ClientSession) error
 // task only while the session that started it lasts: a session on
 // another connection finds it lost (agenttool.ErrTaskLost), as the
 // in-process background tool finds its process lost once the session
-// that started it has ended. A read, so a connection lost under it is
+// that started it has ended. The started record's ref goes with the question,
+// and the executor ends the process it names, one that a harness left running
+// when it was killed with the executor it ran, and says so in the error. A read, so a connection lost under it is
 // dialed again once.
 func (r *Remote) ResumeTask(ctx context.Context, tool string, started agenttool.Background) (agenttool.Task, error) {
 	var task agenttool.Task

@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -112,6 +113,10 @@ func (w *connTask) wakeLocked() {
 
 // About is what the executor's task says it is about.
 func (w *connTask) About() string { return agenttool.AboutOf(w.inner) }
+
+// Ref is the executor's task's: what ends its work once the executor that ran
+// it is gone (ResumeTask).
+func (w *connTask) Ref() json.RawMessage { return agenttool.TaskRefOf(w.inner) }
 
 // Wrapper is the Remote that handed w out (taskwrap.Task).
 func (w *connTask) Wrapper() any { return w.r }

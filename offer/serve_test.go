@@ -214,6 +214,41 @@ func TestAnOlderExecutorIsWarnedOfWhenTheSessionSetALimit(t *testing.T) {
 	}
 }
 
+// A client that ends its session before the server is closed leaves the
+// close of its tools to the server, whose Close says what failed in it.
+func TestCloseGivesTheErrorOfAnEndedSessionsTools(t *testing.T) {
+	left := errors.New("a command may still run")
+	var built atomic.Int32
+	srv, _ := limitServer(t, 0, func(toolset.Env) (toolset.Set, error) {
+		// The first is NewServer's own check.
+		first := built.Add(1) == 1
+		return toolset.Set{ID: acmeSet, Version: "1", Tools: []agenttool.Tool{plain("held", agenttool.WithCloser(func() error {
+			if first {
+				return nil
+			}
+			return left
+		}))}}, nil
+	})
+	ctx := context.Background()
+	st, ct := sdk.NewInMemoryTransports()
+	ss, err := srv.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := connect.Connect(ctx, ct, connect.ConnectOptions{Name: "workspace-mcp", Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	ss.Close()
+	ss.Wait()
+	for range 2 {
+		if err := srv.Close(); !errors.Is(err, left) {
+			t.Errorf("Close: %v, want %v", err, left)
+		}
+	}
+}
+
 // Each session's tools are built for it and closed when it ends, so
 // that many sessions leave none behind; Close closes the tools of the
 // sessions still open.

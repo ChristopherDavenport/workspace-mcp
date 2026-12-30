@@ -9,9 +9,9 @@ package command
 // model adds runs and is in changed. The image needs sh, git and go.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -171,8 +171,8 @@ func checkedBox(t *testing.T, image, repo string) (names []string, call func(str
 	if err := os.WriteFile(cfgPath, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stderr := &bytes.Buffer{}
-	bs, err := Options{}.NewBoxServer(ctx, BoxServerOptions{Config: cfgPath, Dir: repo, Self: bin, Stderr: stderr})
+	stderr := &lockedBuffer{}
+	bs, err := boxFrom(ctx, Options{}, cfgPath, repo, bin, nil, func(line string) { fmt.Fprintln(stderr, line) })
 	if err != nil {
 		t.Fatalf("the box server: %v", err)
 	}

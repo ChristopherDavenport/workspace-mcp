@@ -32,6 +32,7 @@ type fakeMaker struct {
 	mu         sync.Mutex
 	reqs       []workspace.MakeRequest
 	made       []string
+	fetchRes   *workspace.FetchResult // what Fetch answers; nil is a fetch that landed
 	fetched    []fetchCall
 	returned   []string
 	abandoned  []string
@@ -163,6 +164,9 @@ func (m *fakeMaker) Fetch(_ context.Context, id string, req workspace.FetchReque
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.fetched = append(m.fetched, fetchCall{id: id, req: req})
+	if m.fetchRes != nil {
+		return *m.fetchRes, nil
+	}
 	return workspace.FetchResult{Ran: true, Output: fakeFetchOutput, Files: []string{"sub/out.txt"}}, nil
 }
 
@@ -604,6 +608,45 @@ func TestPersistentIsRefusedUnlessAllowed(t *testing.T) {
 	}
 	if made, _, _ := m.recorded(); len(made) != 0 {
 		t.Errorf("the maker made %v for a refused make", made)
+	}
+}
+
+func TestAGroupIsRefusedUnlessAllowedAndNamed(t *testing.T) {
+	for _, tc := range []struct{ name, args, want string }{
+		{"off", `{"group":"site","member":"web"}`, "Allow.Groups"},
+		{"no member", `{"group":"site"}`, "given together"},
+		{"no group", `{"member":"web"}`, "given together"},
+		{"a bad name", `{"group":"a.b","member":"web"}`, "not a group name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newFakeMaker(t)
+			o := testOptions(m)
+			o.Allow.Groups = tc.name != "off"
+			if _, err := mk(t, client(t, newBox(t, o)), tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("make %s gave %v; want an error naming %s", tc.args, err, tc.want)
+			}
+			if made, _, _ := m.recorded(); len(made) != 0 {
+				t.Errorf("the maker made %v for a refused make", made)
+			}
+		})
+	}
+}
+
+func TestAGroupReachesTheMaker(t *testing.T) {
+	m := newFakeMaker(t)
+	o := testOptions(m)
+	o.Allow.Groups = true
+	srv := newBox(t, o)
+	if _, err := mk(t, client(t, srv), `{"group":"site","member":"web"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mk(t, client(t, srv), `{}`); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.reqs) != 2 || m.reqs[0].Group == nil || *m.reqs[0].Group != (workspace.PlaceGroup{Name: "site", Member: "web"}) || m.reqs[1].Group != nil {
+		t.Errorf("the maker was asked %+v; want the first in the group and the second in none", m.reqs)
 	}
 }
 

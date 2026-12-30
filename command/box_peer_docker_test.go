@@ -16,9 +16,9 @@ package command
 // AGENTWORKSPACE_CHECKOUT_RUNTIME when set, and is skipped without it.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,8 +94,8 @@ func TestDockerBoxPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var stderr bytes.Buffer
-	bs, err := Options{}.NewBoxServer(ctx, BoxServerOptions{Config: cfgPath, Dir: repo, Self: bin, Stderr: &stderr})
+	var stderr lockedBuffer
+	bs, err := boxFrom(ctx, Options{}, cfgPath, repo, bin, nil, func(line string) { fmt.Fprintln(&stderr, line) })
 	if err != nil {
 		t.Fatalf("the box server: %v", err)
 	}

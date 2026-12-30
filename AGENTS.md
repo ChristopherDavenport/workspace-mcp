@@ -25,14 +25,16 @@ until it is switched to this one.
   package (with the `fileutil` it imports; `tools/shell.go` reads a bash line
   outside the safe subset with it) and the standard library.
   `agentturn` is required directly, by `internal/bind`'s binding of sets to
-  agenttool tools, which `connect` and `offer` share, and comes in through
-  `agentpolicy` too. `command` also imports agentworkspace's
+  agenttool tools, which `connect` and `offer` share, and by `tools`, whose
+  background tool names the task tools in its `tools/tasks`' words, and comes
+  in through `agentpolicy` too. `command` also imports agentworkspace's
   `checkout` and `container` (the box command's docker maker and its egress proxy) and
   `compose` (the nested module that reads a services file), with `box` and `unit`. `unit`
-  imports agentworkspace's root and `container`, and agentredact's `secrets`
+  imports agentworkspace's root and `container`. `internal/redact` alone
+  imports agentredact's `secrets`
   module (`github.com/ChristopherDavenport/agentredact/secrets`, which
   imports the standard library alone; no other part of agentredact is
-  allowed), which filters what a secret-holding unit writes. The SDK's own
+  allowed), which filters what a secret-holding server or unit writes. The SDK's own
   requirements (`google/jsonschema-go`, `segmentio/asm` and
   `segmentio/encoding`, `yosida95/uritemplate/v3`, and the
   `golang.org/x` modules `oauth2`, `sync`, `sys/cpu` and `time`) are
@@ -57,12 +59,11 @@ until it is switched to this one.
   read-only git queries a harness runs in a workspace for snapshots,
   status and checkout following (`checkout.go`, `gitdiff.go`,
   `gitstatus.go`).
-- `tools/taskguide`: the names and the guidance the harness gives the
-  model about work that runs as a task (the background tool's results).
 - `toolset`: what a set of tools is, apart from any harness: `Env` (what
   a set is built for), `Set` and `Builder`, and `Standard`, the standard
   set (`StandardID`, `StandardVersion`). A `Set` may carry a `Close`, which the
-  executor that built it calls once at its own close. It imports `tools` only, and
+  executor that built it calls once at its own close, and a `Beside`: what it gives a
+  tool of another set when both are built (text to end its result), which `internal/bind` applies and neither set knows of. It imports `tools` only, and
   `tools` never imports it.
 - `language`: the language server tools, machine 3 of agentworkspace's
   `docs/proposals/behaviours.md`, over agentecosystem's `lsp.Manager`: the set
@@ -75,8 +76,10 @@ until it is switched to this one.
   project of a file a call names (`lsp.Locate`), when it is deeper than the pair that covers
   the file or none does, is held to git (`tools.GitTop`: a repository in the workspace that
   does not ignore it) and added (`Manager.Add`), while the claim is made and as the call
-  runs (`locate`). Tools only: nothing is pushed, no event and nothing
-  attached to a write's result. Its tools' text is one `path:line:col: text`
+  runs (`locate`). The tools about a symbol take its name alone (`find.go`). The set
+  adds, by `toolset.Beside`, the errors not there at the last look to the result of an
+  edit or a write (`edits.go`: bounded in time and size, starting no server, failing no
+  edit, silent where a cut list could make an old error look new); no event is pushed. Its tools' text is one `path:line:col: text`
   a line with a first line for what the model must know. `command`'s `serve`
   offers it with `--language-servers`, and `command.Options.AllowStart` is a
   Go caller's start policy. A server's own words (hover text, what a failed
@@ -96,7 +99,9 @@ until it is switched to this one.
   them. It also holds the process and task methods a server offers
   (`process.go`, `tasks.go`, `files.go`), and `Maker`, the client of the
   maker offering (`maker.go`), which calls the tools by name through the
-  executor and does not import `maker`. A client names the harness sets it asks for
+  executor and does not import `maker`. `Box` (`box.go`) is the client of a box server's own tools, over a `Caller`: a `Remote`,
+  or an `mcpclient` connection (`CallerOf`), and `summary.go` the words of what a return brought back. Both clients
+  call through `callOwn`. A new argument of the box's `make` or `derive` is a field of `BoxMake` or `BoxDerive`, sent only when set. A client names the harness sets it asks for
   (`ConnectOptions.Sets`, `InProcessAsking`, `MakerSetID`), and `Remote.Serves` answers from
   the filtered offering. Only a client that names one takes the failure records of the server's tools
   (`handshake.MakerRecordNS`), so `box`, which names none to the program in its place, passes none on. A server's question goes to the call's elicitor, or, with
@@ -107,7 +112,21 @@ until it is switched to this one.
   probe, cache and copy (`provision.go`) and the connection (`ssh.go`).
   Every script it sends is one line of POSIX sh inside `sh -c '...'`, with
   no `!` or backslash, so fish and csh read it too, and every value in it
-  goes through `shellQuote`.
+  goes through `shellQuote`. `Remote.Workspace` (`workspace.go`) is the
+  connection as a `workspace.Workspace`, read-only, whose commands and
+  servers start in the executor.
+- `servers`: the one start of an MCP server that is a command in a workspace:
+  `Transport` (one, anew at each connect) and `Offer` (several, by name), over
+  a `workspace.Starter`, which is this machine's or a `connect.Workspace`. A
+  server's secrets are looked up in this process and refused unless the
+  workspace is a `workspace.Local` (`Unwrap` is followed): names of variables
+  never go over the wire, or a client could ask for any. It imports neither
+  `connect` nor `offer`, and holds no permission: a harness decides before it calls.
+- `internal/redact`: what `servers`, `unit` and `command` (`--servers`) offer their servers through: the
+  secrets filter on standard output, and for standard error a writer
+  (`writer.go`) that cleans (`internal/clean`), then redacts, and holds back only
+  an end that may be the start of a secret, in any spelling the filter knows. It
+  never waits for who reads: its queue is bounded, and a server's end by a grace.
 - `offer`: the server of an offering. `NewServer` serves each session its
   own tool sets, built over an `Env` at the read limit the session asked
   for, and `Handler` serves the same over streamable HTTP (`serve.go`,
@@ -122,9 +141,14 @@ until it is switched to this one.
   made one line and capped; a project's text, `Place.ProjectText`, is the exception: each
   line prefixed `  | `, under its own cap), `Declared` reads the ecosystems a local project
   declares at its root and below (the one reading `command`'s box names its ecosystems by),
+  `Ecosystems` is the shipped ecosystems with the hosts the person's `fetch_allow` adds,
   and `Observe` runs each ecosystem's version command through the
   workspace's `Exec` from `/`. `offer` serves the statement and `connect`
   reads it. It imports no harness's package.
+- `rules`: the matchers a harness gives agentpolicy for the tools served here. A
+  table and no server's statement, so a rule holds while the server is away. It
+  imports agentpolicy alone, so its list of tools is spelled out, and its test holds
+  it against what is served: a new tool is added to it.
 - `internal/bind`: the binding both sides share. A `Local` builds a
   session's sets in one process (`Build`, with `Sets`, `Records` and
   `Inner`), and `ToolOf` and `Bind` turn an executor's tools into agenttool
@@ -173,7 +197,7 @@ until it is switched to this one.
   whole, and project files) to the new id. A place found again runs the recorded checks (`ecochecks.go`), never ones
   read from its own tree; with no record they are read from the tree and no pass is definitive. The record is written
   only from a place just made. A refusal of these calls carries
-  a stable reason (`reason.go`, `connect.Reason`).
+  a stable reason (`reason.go`, `connect.Reason`). `Server.Dial` is the server's in-process connection.
   `http.go` serves the server over HTTP (`Server.HTTPHandler`): one box session for each MCP
   session (`connection.go`'s `Conn`, ended with it), the listener's token as every request's bearer (any other
   waits a second for its 401, at most eight at once, then 429), loopback Host and no Origin; `command`'s
@@ -185,9 +209,10 @@ until it is switched to this one.
   had services reports its failures in fixed sentences (a reference to `OnError`), and the set
   `workspace-mcp/service` (`services`, `service_logs`, `service_restart`) runs over the maker's `ServiceRunner`.
 - `unit`: MCP servers in containers of their own (a box's units): a `Set` of
-  `Unit`s over `container.Starter`, offered with `workspace.Offer` and
-  agentredact's `secrets` filter, with each unit's place statement and the
-  digest of the declaration. It imports agentworkspace's root and
+  `Unit`s over `container.Starter`, offered through `internal/redact`, with each unit's place statement and the
+  digest of the declaration. A unit's one starter is kept, and its secrets (`Secret`, a function) are read at each start
+  into an offering of that start alone, so a process is redacted of what it was given. `Sweep` (`sweep.go`) removes what
+  dead units with the program's labels left; `command` and harnesses call it. It imports agentworkspace's root and
   `container`, and nothing of `box`.
 - `maker`: the maker offering: a `workspace.Maker`'s methods as seven MCP
   tools, served outside the place: `Set` (a set for the harness: `make`, `return`,
@@ -202,11 +227,16 @@ until it is switched to this one.
   a name of its own (`Main`, `Serve`, `Box`, with its name, version, tool
   sets and the words that reach it, in `Options`): `serve`, which serves a
   directory's sets over MCP on standard input and output, with the MCP
-  servers `--servers` declares, and `box`, which
+  servers `--servers` declares (`proxy.go` serves their tools too with `--serve-servers`, for a client that
+  starts none: started once for all sessions, their own words kept to the log and out of the statement, and
+  nothing they say of their tools or ask passed on as serve's), and `box`, which
   serves package `box` the same way from a JSON config, with its hidden
   `box egress`, the place's egress proxy, and `box export-skill`. Linking
   it brings in `box` and agentworkspace's `checkout` and `container`, the
-  docker code. It imports neither `bundle` nor `toolbundle`.
+  docker code. It imports neither `bundle` nor `toolbundle`. `NewBoxServer` is the one assembly of a box server
+  (`boxserver.go`): from a `BoxConfig` value and what only a Go caller can give (`BoxServerOptions`). A config
+  file is `boxFile`: the value, and the members a file alone has, held to its own checks by `loadBox`. A harness
+  maps its own config to the value and builds no `box.Options` itself.
 - `cmd/workspace-mcp`: the command, through `toolbundle.Main` over `bundle`:
   each tool as a subcommand, `export-skill`, `facts`, `schema`, `help` and
   `version`, with `command`'s `serve` and `box` beside them.
@@ -228,7 +258,9 @@ until it is switched to this one.
   names it and agenttool checks the arguments; there is no per-harness
   name.
 - A new file tool gets a claim (`WithFacts`) that names only its own
-  tool's subjects, and a case in the cross-workspace tests
+  tool's subjects, and, if it prints what a file holds, an implied `read`
+  of each file it is pointed at (`grepFacts`); and a case in the
+  cross-workspace tests
   (`tools/helpers_test.go`'s `served` and `tunneled`).
 - Tests are table-driven and offline. The ssh dialer's run against a fake
   ssh (`connect/sshfake_test.go`), never a real host; the test binary is

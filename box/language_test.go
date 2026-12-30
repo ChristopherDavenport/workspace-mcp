@@ -97,7 +97,7 @@ func TestTheLanguageSetIsRelayedFromThePlaceWithParity(t *testing.T) {
 		}
 	}
 	joined := strings.Join(texts, "\n")
-	for _, want := range []string{"a language server runs the project's code", "nothing starts one but a query or language_server start", "diagnostics are read with the diagnostics tool", "enforced only by the container"} {
+	for _, want := range []string{"a server runs the project's code", "nothing starts one but a query or language_server start", "by a symbol's name rather than grep", "enforced only by the container"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("the statement lacks %q: %v", want, texts)
 		}

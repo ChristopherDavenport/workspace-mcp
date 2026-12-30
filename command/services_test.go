@@ -40,8 +40,8 @@ func TestDecodeBoxConfigServices(t *testing.T) {
 }
 
 func TestBoxPlanSetsTheServiceOptions(t *testing.T) {
-	cfg := boxConfig{Image: "i", Services: &ServicesConfig{File: "c.yaml", Images: []string{"postgres:*"}, ReadySeconds: 30, VolumeBytes: 4096, Max: 2}}
-	opts, _, _, err := Options{}.boxPlan(context.Background(), cfg, t.TempDir(), "/bin/self")
+	cfg := BoxConfig{Image: "i", Services: &ServicesConfig{File: "c.yaml", Images: []string{"postgres:*"}, ReadySeconds: 30, VolumeBytes: 4096, Max: 2}}
+	opts, _, _, err := Options{}.boxPlan(context.Background(), BoxServerOptions{Config: cfg, Dir: t.TempDir()}, "/bin/self")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestBoxPlanSetsTheServiceOptions(t *testing.T) {
 	if s.ReadyWithin.Seconds() != 30 || s.VolumeBytes != 4096 || s.Caps.MaxServices != 2 || len(s.Caps.Images) != 1 || s.Caps.Images[0] != "postgres:*" {
 		t.Errorf("services options = %+v", s)
 	}
-	if opts, _, _, _ := (Options{}).boxPlan(context.Background(), boxConfig{Image: "i"}, t.TempDir(), "/bin/self"); len(opts.Services.Caps.Images) != 0 {
+	if opts, _, _, _ := (Options{}).boxPlan(context.Background(), BoxServerOptions{Config: BoxConfig{Image: "i"}, Dir: t.TempDir()}, "/bin/self"); len(opts.Services.Caps.Images) != 0 {
 		t.Errorf("no services config gave %+v", opts.Services)
 	}
 }

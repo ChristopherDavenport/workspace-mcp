@@ -8,6 +8,7 @@ package connect
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -237,7 +238,7 @@ func (d *sshDialer) serve(ctx context.Context, c *sshChosen) (sdk.Transport, err
 	if err != nil {
 		return nil, d.errorf("", "starting ssh: %w", err)
 	}
-	s := &sshStream{d: d, proc: proc, r: bufio.NewReader(proc.stdout)}
+	s := &sshStream{d: d, proc: proc, r: bufio.NewReader(proc.stdout), settled: make(chan struct{})}
 	stop := context.AfterFunc(ctx, proc.kill)
 	err = s.awaitReady()
 	if !stop() {
@@ -250,9 +251,8 @@ func (d *sshDialer) serve(ctx context.Context, c *sshChosen) (sdk.Transport, err
 	return &sshTransport{s}, nil
 }
 
-// sshCloseGrace is how long ssh is given to exit at each step of its end. A
-// var for the tests.
-var sshCloseGrace = 5 * time.Second
+// sshCloseGrace is how long ssh is given to exit at each step of its end.
+const sshCloseGrace = 5 * time.Second
 
 // sshProc is a running ssh, in a process group of its own.
 type sshProc struct {
@@ -260,6 +260,7 @@ type sshProc struct {
 	stdin  io.WriteCloser
 	stdout *os.File
 	stderr *tailBuffer
+	grace  time.Duration // sshCloseGrace, or the options'
 
 	done chan struct{} // closed once it is waited for
 	err  error         // the wait's, set before done is closed
@@ -288,7 +289,7 @@ func (d *sshDialer) start(script string) (*sshProc, error) {
 		stdin.Close()
 		return nil, err
 	}
-	p := &sshProc{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr, done: make(chan struct{})}
+	p := &sshProc{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr, grace: cmp.Or(d.o.grace, sshCloseGrace), done: make(chan struct{})}
 	go func() {
 		p.err = cmd.Wait()
 		close(p.done)
@@ -322,15 +323,15 @@ func (p *sshProc) close() error {
 	p.once.Do(func() {
 		defer p.stdout.Close()
 		p.stdin.Close()
-		if p.exited(sshCloseGrace) {
+		if p.exited(p.grace) {
 			return
 		}
 		p.signal(syscall.SIGTERM)
-		if p.exited(sshCloseGrace) {
+		if p.exited(p.grace) {
 			return
 		}
 		p.kill()
-		if !p.exited(sshCloseGrace) {
+		if !p.exited(p.grace) {
 			p.closeErr = errors.New("ssh did not end when killed")
 		}
 	})
@@ -340,7 +341,7 @@ func (p *sshProc) close() error {
 // status is the exit status of a process that ended on its own, or is
 // killed here for not ending: -1 for a signal.
 func (p *sshProc) status() (code int, err error) {
-	if !p.exited(sshCloseGrace) {
+	if !p.exited(p.grace) {
 		p.kill()
 		<-p.done
 	}
@@ -366,8 +367,8 @@ type sshStream struct {
 
 	pending []byte // the first message, not yet read
 
-	mu       sync.Mutex
-	answered bool // the first message has arrived
+	settled chan struct{} // closed once the first message, or its lack, is read
+	err     error         // why there is none, set before settled is closed
 }
 
 // line reads the next line, its newline included, or what there is of one at
@@ -455,9 +456,6 @@ func (s *sshStream) awaitMessage() error {
 		line, tooLong, err := s.line(limit)
 		if !tooLong && isMessage(line) {
 			s.pending = line
-			s.mu.Lock()
-			s.answered = true
-			s.mu.Unlock()
 			return nil
 		}
 		if len(line) > 0 {
@@ -471,17 +469,26 @@ func (s *sshStream) awaitMessage() error {
 	}
 }
 
-func (s *sshStream) hasAnswered() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.answered
+// lost is why the server ended before it answered, once that is known; nil
+// when it answered, or may yet.
+func (s *sshStream) lost() error {
+	select {
+	case <-s.settled:
+		return s.err
+	default:
+		return nil
+	}
 }
 
 func (s *sshStream) Read(p []byte) (int, error) {
-	if !s.hasAnswered() {
-		if err := s.awaitMessage(); err != nil {
-			return 0, err
-		}
+	select {
+	case <-s.settled:
+	default:
+		s.err = s.awaitMessage()
+		close(s.settled)
+	}
+	if s.err != nil {
+		return 0, s.err
 	}
 	if len(s.pending) > 0 {
 		n := copy(p, s.pending)
@@ -497,11 +504,19 @@ type sshWriter struct{ s *sshStream }
 
 func (w sshWriter) Write(p []byte) (int, error) {
 	n, err := w.s.proc.stdin.Write(p)
-	if err != nil && !w.s.hasAnswered() && errors.Is(err, syscall.EPIPE) {
-		// The server ended before it was written to: say why.
-		return n, w.s.ended()
+	if err == nil {
+		return n, nil
 	}
-	return n, err
+	// The reader alone says why, from all the server said: the client closes
+	// the connection, and with it what is not read yet, once this returns.
+	select {
+	case <-w.s.settled:
+	case <-time.After(w.s.proc.grace):
+		// Something ssh started holds its output open.
+		w.s.proc.stdout.Close()
+		<-w.s.settled
+	}
+	return n, cmp.Or(w.s.lost(), err)
 }
 
 func (w sshWriter) Close() error { return w.s.proc.close() }

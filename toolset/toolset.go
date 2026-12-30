@@ -7,6 +7,8 @@
 package toolset
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 
@@ -70,6 +72,8 @@ type Set struct {
 	// only when the session asked for it by ID (handshake.Asked.Sets), and
 	// an offering a session is given names it only then.
 	Harness bool
+	// Beside is what the set gives tools of the other sets it is offered with.
+	Beside []Beside
 	// Close, when set, is called once when the executor that built the set closes,
 	// after its tools are closed, and when a set is refused. It is for what the set
 	// owns alone. A builder that serves each session of a server (offer builds the
@@ -77,6 +81,20 @@ type Set struct {
 	// language.Provider.OwnedBuilder is the builder that sets it, for a harness that
 	// builds the language set in process.
 	Close func() error
+}
+
+// Beside is what one set gives a tool of another when an executor has both, so
+// that neither knows the other: a language server's set ends an edit's result with
+// the errors it brought. A tool no set has is passed over.
+type Beside struct {
+	// Tool is the other set's tool.
+	Tool string
+	// Around is called with the arguments of each call of the tool before it runs,
+	// so it should be quick: the call may fail. What it returns, unless nil, is
+	// called once the tool has answered with no error, and the text it gives,
+	// unless empty, ends the result. It decides nothing about the call and cannot
+	// fail it.
+	Around func(ctx context.Context, args json.RawMessage) func(ctx context.Context) string
 }
 
 // Builder makes a set for an Env. It is called once for each session, so

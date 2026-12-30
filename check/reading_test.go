@@ -115,6 +115,19 @@ func TestPassingOutputAndTheDisagreements(t *testing.T) {
 	}
 }
 
+// Text where go test's JSON was asked for holds no test event: nothing says a test
+// ran, so the run has failed though its command exited 0, and what it printed is shown.
+func TestOutputWithNoTestEventHasFailed(t *testing.T) {
+	rep, _ := runRecorded(t, "gotest-text.txt", 0, "go-test-json")
+	said, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.State != StateFailed || !strings.Contains(string(said), "example.com/x") {
+		t.Errorf("%s", said)
+	}
+}
+
 func TestProjectTextIsCleanedAndFailuresAreCapped(t *testing.T) {
 	dir := t.TempDir()
 	var b strings.Builder

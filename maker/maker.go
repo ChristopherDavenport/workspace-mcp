@@ -245,7 +245,14 @@ type MakeArgs struct {
 	From       []workspace.ResumeFrom `json:"from,omitempty" desc:"Earlier work to resume: each a path relative to the location and a branch in that repository"`
 	Network    *NetworkArgs           `json:"network,omitempty" desc:"The place's network. Empty is none, which has no route out; the maker refuses a mode it does not allow"`
 	Persistent bool                   `json:"persistent,omitempty" desc:"Keep the place across sessions: a sweep leaves it running while its container runs, and a later call finds it again by its location. A place over the same location is refused until this one is returned or abandoned"`
+	Group      *GroupArgs             `json:"group,omitempty" desc:"Put the place in a group, on a network it shares with the group's other places. Empty is none; the maker refuses it when it does not allow groups"`
 	Stamp      string                 `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+}
+
+// GroupArgs are a place's group as make's arguments name it (workspace.PlaceGroup's fields).
+type GroupArgs struct {
+	Name   string `json:"name" desc:"The group: a lowercase letter, then lowercase letters, digits and hyphens, at most 20"`
+	Member string `json:"member" desc:"The place's own name in it, by which the others reach it, as <member>.internal"`
 }
 
 // NetworkArgs are a place's network as make's arguments name it: the mode
@@ -261,6 +268,9 @@ func (a MakeArgs) request() workspace.MakeRequest {
 		Persistent: a.Persistent}
 	if a.Network != nil {
 		req.Network = &workspace.PlaceNetwork{Mode: a.Network.Mode, Hosts: a.Network.Hosts}
+	}
+	if a.Group != nil {
+		req.Group = &workspace.PlaceGroup{Name: a.Group.Name, Member: a.Group.Member}
 	}
 	return req
 }

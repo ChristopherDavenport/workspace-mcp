@@ -67,7 +67,7 @@ func Render(p workspace.Place) string {
 		add(label("Isolation", i.Source) + ": " + strings.Join(parts, "; ") + ".")
 	}
 	if n := p.Network; n != nil {
-		add(label("Network", n.Source) + ": " + network(n))
+		add(label("Network", n.Source) + ": " + network(n, len(p.Services) > 0))
 	}
 	if f := p.Files; f != nil {
 		if len(f.Mounts) == 0 {
@@ -264,8 +264,9 @@ func projectLines(s string, max int) (string, bool) {
 	return strings.TrimRight(s, "\n"), clipped
 }
 
-// network is the network member's text, after its label.
-func network(n *workspace.Network) string {
+// network is the network member's text, after its label. services says the statement lists
+// some; an internal network without any is a group's, which a note describes.
+func network(n *workspace.Network, services bool) string {
 	switch n.Mode {
 	case workspace.NetworkNone:
 		return "none; nothing outside the place is reachable."
@@ -276,7 +277,10 @@ func network(n *workspace.Network) string {
 		}
 		return "allow to the hosts " + joined(hosts, ", ") + "; nothing else is reachable."
 	case workspace.NetworkInternal:
-		return "internal network: the services below and nothing else; no route out."
+		if !services {
+			return "internal network: only what the notes name; no route out."
+		}
+		return "internal network: the services below, what the notes name and nothing else; no route out."
 	case workspace.NetworkHost:
 		return "host; the place shares the user's own network."
 	}

@@ -159,7 +159,7 @@ func Build(env toolset.Env, builders ...toolset.Builder) (*Local, error) {
 	if env.Files == nil && env.Workspace != nil {
 		env.Files = tools.NewFiles(env.Workspace)
 	}
-	x := &Local{ws: env.Workspace, byName: map[string]agenttool.Tool{}, owner: map[string]string{}, harness: map[string]bool{}, asked: map[string]bool{}}
+	x := &Local{ws: env.Workspace, byName: map[string]agenttool.Tool{}, owner: map[string]string{}, harness: map[string]bool{}, beside: map[string][]besideOf{}, asked: map[string]bool{}}
 	for _, b := range builders {
 		set, err := b(env)
 		if err == nil {
@@ -170,7 +170,27 @@ func Build(env toolset.Env, builders ...toolset.Builder) (*Local, error) {
 			return nil, err
 		}
 	}
+	x.besides()
 	return x, nil
+}
+
+// besides gives each tool what the other sets have for it (toolset.Set.Beside):
+// the tool served is an adapter over x, whose Call does it.
+func (x *Local) besides() {
+	for name, all := range x.beside {
+		x.beside[name] = slices.DeleteFunc(all, func(b besideOf) bool { return b.Around == nil || b.set == x.owner[name] })
+	}
+	for i, t := range x.tools {
+		if len(x.beside[t.Name()]) > 0 {
+			x.inner[i] = (&Set{x: x}).adapter(t)
+		}
+	}
+}
+
+// besideOf is a set's Beside, with the set's ID.
+type besideOf struct {
+	toolset.Beside
+	set string
 }
 
 // add adds set's tools to x, in the set's order, or refuses the whole set
@@ -196,7 +216,11 @@ func (x *Local) add(set toolset.Set) error {
 	if set.Harness {
 		x.harness[set.ID] = true
 	}
+	for _, b := range set.Beside {
+		x.beside[b.Tool] = append(x.beside[b.Tool], besideOf{b, set.ID})
+	}
 	for _, t := range set.Tools {
+		x.built = append(x.built, t)
 		x.inner = append(x.inner, t)
 		x.tools = append(x.tools, ToolOf(set.ID, t, slices.Contains(set.ReadOnly, t.Name())))
 		x.byName[t.Name()] = t
@@ -243,6 +267,8 @@ type Local struct {
 	sets   []handshake.SetID // the sets built, in order, whether or not each built a tool
 	tools  []Tool
 	inner  []agenttool.Tool
+	built  []agenttool.Tool      // the sets' own, which inner is but for what beside changes
+	beside map[string][]besideOf // what sets give a tool of another, by its name
 	byName map[string]agenttool.Tool
 	owner  map[string]string // the set ID of each tool's name
 	// harness are the IDs of the sets marked for the harness, and asked those of them the
@@ -330,7 +356,22 @@ func (x *Local) Call(ctx context.Context, c Call) (agenttool.Result, error) {
 	if err != nil {
 		return agenttool.Result{}, err
 	}
-	return t.Execute(ctx, c.Call)
+	var after []func(context.Context) string
+	for _, b := range x.beside[c.Tool] {
+		if fn := b.Around(ctx, c.Args); fn != nil {
+			after = append(after, fn)
+		}
+	}
+	res, err := t.Execute(ctx, c.Call)
+	if err != nil || res.IsError || res.Task != nil || len(res.Output.Parts) > 0 {
+		return res, err
+	}
+	for _, fn := range after {
+		if s := fn(ctx); s != "" {
+			res.Output.Text += "\n" + s
+		}
+	}
+	return res, nil
 }
 
 func (x *Local) Descriptor() workspace.Descriptor {
@@ -366,7 +407,7 @@ func (x *Local) Inner() []agenttool.Tool {
 // Close closes the tools that hold something, once.
 func (x *Local) Close() error {
 	x.once.Do(func() {
-		x.closeErr = agenttool.Set(x.inner).Close()
+		x.closeErr = agenttool.Set(x.built).Close()
 		// The sets' own closes, last added first.
 		for _, c := range slices.Backward(x.closes) {
 			x.closeErr = errors.Join(x.closeErr, c())

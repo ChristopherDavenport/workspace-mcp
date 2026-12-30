@@ -2,6 +2,7 @@ package box
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -226,8 +227,8 @@ func (l *lazy) Call(ctx context.Context, c bind.Call) (agenttool.Result, error) 
 		return agenttool.Result{}, err
 	}
 	res, err := x.Call(ctx, c)
-	if res.Task != nil && !plainID(res.Task.ID()) {
-		res.Task = unnamed(res.Task)
+	if res.Task != nil {
+		res.Task = relayed(res.Task)
 	}
 	return res, err
 }
@@ -254,20 +255,30 @@ func plainID(id string) bool {
 	return true
 }
 
-// unnamedTask is a relayed task without its id, which the box's server then
-// serves under a fresh one (mcpserver.TasksOptions.FindTask).
-type unnamedTask struct{ agenttool.Task }
+// relayedTask is a task of the place as the box serves it: under its id when
+// that is a plain one, and otherwise without one, for the box's server to give it
+// a fresh one (mcpserver.TasksOptions.FindTask). It has no ref: the place's
+// processes end with the place, and a ref is the word of the place's program too,
+// which a harness would hand to whatever background tool it resumes with, on the
+// person's own machine perhaps.
+type relayedTask struct{ agenttool.Task }
 
-func (unnamedTask) ID() string      { return "" }
-func (u unnamedTask) About() string { return agenttool.AboutOf(u.Task) }
-func (unnamedTask) Wrapper() any    { return nil }
+func (r relayedTask) ID() string {
+	if id := r.Task.ID(); plainID(id) {
+		return id
+	}
+	return ""
+}
+func (r relayedTask) About() string      { return agenttool.AboutOf(r.Task) }
+func (relayedTask) Ref() json.RawMessage { return nil }
+func (relayedTask) Wrapper() any         { return nil }
 
-// unnamed is t as an unnamedTask, with the optional interfaces t has.
-func unnamed(t agenttool.Task) agenttool.Task {
+// relayed is t as a relayedTask, with the optional interfaces t has.
+func relayed(t agenttool.Task) agenttool.Task {
 	answers, _ := t.(agenttool.TaskAnswerer)
 	output, _ := t.(agenttool.TaskOutput)
 	notifies, _ := t.(agenttool.TaskNotifier)
-	return taskwrap.With(unnamedTask{t}, answers, output, notifies)
+	return taskwrap.With(relayedTask{t}, answers, output, notifies)
 }
 
 // BatchFacts reads the place's claims of the calls in one request when the

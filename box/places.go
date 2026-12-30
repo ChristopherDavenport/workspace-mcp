@@ -169,8 +169,9 @@ func need[T any](m workspace.Maker, what string) (T, error) {
 	return v, nil
 }
 
-// derive gets the session a new place from a snapshot of the place from.
-func (s *session) derive(ctx context.Context, from string) (agenttool.Result, error) {
+// derive gets the session a new place from a snapshot of the place from, in the group g names
+// and in no other: its source's is not its own.
+func (s *session) derive(ctx context.Context, from string, g groupArgs) (agenttool.Result, error) {
 	maker := s.srv.o.Maker
 	d, err := need[workspace.Deriver](maker, "deriving a place")
 	if err != nil {
@@ -179,6 +180,10 @@ func (s *session) derive(ctx context.Context, from string) (agenttool.Result, er
 	pp, err := need[workspace.PeerPlaces](maker, "resting and dropping a derived place")
 	if err == nil {
 		err = checkID(from)
+	}
+	var group *workspace.PlaceGroup
+	if err == nil {
+		group, err = g.request(s.srv.o.Allow)
 	}
 	if err != nil {
 		return failed(err, nil)
@@ -207,7 +212,7 @@ func (s *session) derive(ctx context.Context, from string) (agenttool.Result, er
 	// tree) is the derived place's too; with none, the derived place has none either. It is
 	// taken before the maker is asked: a source that ends meanwhile forgets it.
 	rec, kept := s.srv.keptChecks(from)
-	made, err := d.Derive(ctx, from, workspace.DeriveRequest{})
+	made, err := d.Derive(ctx, from, workspace.DeriveRequest{Group: group})
 	if err != nil {
 		s.srv.unhold(s, slot)
 		return s.giveUp(ctx, "", drop, deriveError(err), nil)
@@ -376,8 +381,10 @@ func (s *session) derived(ctx context.Context, of string) (agenttool.Result, err
 }
 
 type deriveArgs struct {
-	From  string `json:"from" desc:"The id of a place a session of this server holds"`
-	Stamp string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
+	From   string `json:"from" desc:"The id of a place a session of this server holds"`
+	Group  string `json:"group,omitempty" desc:"Put the new place in this group, as make's group does. A place derived from a member is in no group without it"`
+	Member string `json:"member,omitempty" desc:"With group: the new place's own name in it"`
+	Stamp  string `json:"stamp,omitempty" desc:"Set by the harness; leave it out"`
 }
 
 type placeArgs struct {
@@ -414,8 +421,14 @@ func (s *session) placesSet() toolset.Builder {
 			Tools: []agenttool.Tool{
 				tool(toolDerive,
 					"Make the session's place a new one from a snapshot of a running place, held by another session: a copy, never wider than its source, whose work reaches another place only when it is brought, or the person's repository when it is landed. Answers as make does. A session has one place.",
-					func(ctx context.Context, a deriveArgs) (agenttool.Result, error) { return s.derive(ctx, a.From) },
-					func(a deriveArgs) agenttool.Facts { return claim(toolDerive, a.From) }),
+					func(ctx context.Context, a deriveArgs) (agenttool.Result, error) {
+						return s.derive(ctx, a.From, groupArgs{a.Group, a.Member})
+					},
+					func(a deriveArgs) agenttool.Facts {
+						f := claim(toolDerive, a.From)
+						f.Calls = append(f.Calls, groupArgs{a.Group, a.Member}.facts()...)
+						return f
+					}),
 				tool(toolReopen,
 					"Make the session's place one that exists and that no session holds: a derived place at rest. Answers as make does. A session has one place.",
 					func(ctx context.Context, a placeArgs) (agenttool.Result, error) { return s.reopen(ctx, a.Place) },

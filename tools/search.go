@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -317,7 +318,55 @@ type GrepArgs struct {
 // around them when asked, or the files that match, or a count a file.
 // It searches path and each of paths, and its facts claim names each.
 func Grep(ws *Files) agenttool.Tool {
-	return exactArgs[GrepArgs](grepTool(ws, agenttool.WithFacts(pathsFacts(ws, "grep", "."))))
+	return exactArgs[GrepArgs](grepTool(ws, agenttool.WithFacts(grepFacts(ws))))
+}
+
+// grepFacts is grep's facts claim: pathsFacts, and, since grep prints what it
+// searches, the read of each path it is pointed at, marked implied, so a deny
+// or ask rule for read reaches it and no allow of read is needed. An include
+// that is one name is also a read of that name under each path. A search from
+// above a file does not name it, and the root is not claimed.
+func grepFacts(f *Files) func(context.Context, json.RawMessage) (agenttool.Facts, error) {
+	paths := pathsFacts(f, "grep", ".")
+	v := f.view()
+	return func(ctx context.Context, args json.RawMessage) (agenttool.Facts, error) {
+		if err := exactKeys(args, "include"); err != nil {
+			return agenttool.Facts{}, err
+		}
+		facts, err := paths(ctx, args)
+		if err != nil {
+			return agenttool.Facts{}, err
+		}
+		var in GrepArgs
+		if err := json.Unmarshal(args, &in); err != nil {
+			return agenttool.Facts{}, err
+		}
+		var named []agenttool.FactCall
+		if in.Include != "" && !strings.ContainsAny(in.Include, `*?[{\`) {
+			bases := searchPaths(in.Path, in.Paths)
+			// One with a / is matched from the root (includeMatch).
+			if len(bases) == 0 || strings.Contains(in.Include, "/") {
+				bases = []string{"."}
+			}
+			for _, base := range bases {
+				calls, err := pathsCalls(v, ".", []string{path.Join(base, in.Include)}, true)
+				if err != nil {
+					return agenttool.Facts{}, err
+				}
+				named = append(named, calls...)
+			}
+		}
+		for _, c := range append(slices.Clone(facts.Calls), named...) {
+			var p struct{ Path string }
+			// A call that names a tool is a question already (LinksUnknown).
+			if c.Tool != "" || json.Unmarshal(c.Args, &p) != nil || p.Path == "." {
+				continue
+			}
+			c.Tool, c.Implied = "read", true
+			facts.Calls = append(facts.Calls, c)
+		}
+		return facts, nil
+	}
 }
 
 // literalBar is grep's note for a search that found nothing with \| in
