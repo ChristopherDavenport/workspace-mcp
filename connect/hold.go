@@ -132,14 +132,17 @@ func (r *Remote) holds() bool {
 // End ends the Remote's hold, and with it its work, and closes the Remote: its
 // open tasks end as cancelled. It is for a program that gives the workspace up.
 // A hold whose connection is lost is joined again first; a Remote that has been
-// told another program has its hold (ErrTaken) does not end it. When the
-// executor could not be told, the error says so and the Remote stays open, so
-// that the caller may try again, or Close, which leaves the hold. On a Remote
-// with no hold it is Close.
+// told another program has its hold (ErrTaken) does not end it. It waits at
+// most ConnectOptions.RedialTimeout, and when the executor could not be told by
+// then, the error says so and the Remote stays open, so that the caller may try
+// again, or Close, which leaves the hold. On a Remote with no hold it is Close.
 func (r *Remote) End(ctx context.Context) error {
 	if !r.holds() {
 		return r.Close()
 	}
+	// A link that brings nothing back is not waited on for longer.
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.opts.RedialTimeout, redialTimeout))
+	defer cancel()
 	// Ending a hold twice is ending it once, so it is sent again on a new
 	// connection when this one turns out to be lost.
 	err := r.read(ctx, func(cn *conn) error {

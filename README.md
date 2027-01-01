@@ -190,6 +190,17 @@ the hold's bound for running work passes with no connection. `ResumeTask` with
 its record finds it again; a session that takes tasks has no other way to it
 through `background`, which only starts.
 
+An executor that is alive and says nothing is noticed. The `Remote` pings a
+connection that has a hold (`ConnectOptions.KeepAlive`, every 15 seconds by
+default) and gives up on one that answers nothing for a minute, calls in flight
+or not: long, since giving up fails the calls in flight, and an executor may be
+slow under what it builds. `Close` and `End` wait on such a link no longer than
+bounds of their own. Over HTTP a silent executor is not noticed.
+
+A `Remote` without a hold is pinged only when `KeepAlive` is set, and then only
+over HTTP or where the protocol is older than 2026-07-28: the SDK does not
+start its pings under that one.
+
 ### Declared MCP servers
 
 `--servers F` declares MCP servers that a client may start in the workspace and

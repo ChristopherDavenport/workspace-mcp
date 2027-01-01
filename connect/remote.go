@@ -53,8 +53,19 @@ type ConnectOptions struct {
 	// Name and Version are the client's implementation, the program's.
 	Name, Version string
 	// KeepAlive, when positive, is how often the client pings the
-	// executor: over HTTP (KeepAlive), so the server does not close the
-	// session as idle. A ping that fails closes the connection.
+	// executor. Over HTTP (KeepAlive) that is so the server does not close
+	// the session as idle, and a ping that fails closes the connection. Over
+	// a command or ssh the SDK pings only where the protocol is older than
+	// 2026-07-28, so under that one a Remote without a hold is not pinged,
+	// whatever this says.
+	//
+	// A Remote that asks for a hold (Hold) over a command or ssh does not give
+	// this to the SDK. Once it has the hold it pings the connection itself,
+	// every KeepAlive, or every 15 seconds when it is zero, calls in flight or
+	// not: a ping that gets no answer within a minute, with nothing else heard
+	// meanwhile, is a lost connection. So an executor that is alive and silent
+	// is noticed within a minute and this, and one that is only slow is not
+	// given up on. Over HTTP a silent executor is not noticed this way.
 	KeepAlive time.Duration
 	// Warn, when set, is told in a line that the connection was lost
 	// and made again, or that the executor that answered was refused;
@@ -291,13 +302,17 @@ type conn struct {
 	// closes, which would otherwise wait for them; its cause says why.
 	procs    context.Context
 	endProcs context.CancelCauseFunc
-	// gone is closed once the connection is lost: its session ended, or a
-	// request of a Remote with a hold gave up on it.
+	// gone is closed once the connection is lost: its session ended, or it
+	// was found not to answer. closing is closed when close is called.
 	gone     chan struct{}
 	goneOnce sync.Once
-	// lost says a probe found the connection gone, whose session has still to
-	// end.
+	closing  chan struct{}
+	// lost says a probe found a connection with no link gone, whose session
+	// has still to end.
 	lost atomic.Bool
+	// link is the connection's, where it has a hold and can be cut: it is
+	// then pinged for silence, and cut once it is lost. nil otherwise.
+	link *link
 
 	closeOnce sync.Once
 	closeErr  error
@@ -405,12 +420,29 @@ func (r *Remote) joined(asked *handshake.AskedHold, hold *handshake.Hold) {
 // connect makes one connection over t and checks it (remoteOf). asked is the
 // hold the session asks for, nil for none.
 func connect(ctx context.Context, t sdk.Transport, o ConnectOptions, asked *handshake.AskedHold) (*conn, shape, error) {
+	var (
+		l      *link
+		dialed = t
+	)
+	// A connection that may be given a hold can be cut. Not over HTTP.
+	if asked != nil && !overHTTP(t) {
+		l = newLink(t)
+		dialed = l
+		// So that a connection given up on does not wait for its transport.
+		defer context.AfterFunc(ctx, l.cut)()
+	}
+	// Where the link does the pinging the SDK does not: its own gives up on one
+	// late answer, and then waits for the calls in flight all the same.
+	keepAlive := o.KeepAlive
+	if l != nil {
+		keepAlive = 0
+	}
 	opts := []mcpclient.Option{
 		mcpclient.WithClaims(),
 		o.questions(),
 		mcpclient.WithClientInfo(o.Name, o.Version),
 		mcpclient.WithClientOptions(sdk.ClientOptions{
-			KeepAlive: o.KeepAlive,
+			KeepAlive: keepAlive,
 			// What the session asks of the executor, the same on every
 			// connection. The executor uses no other capability of a
 			// client's but the elicitation mcpclient adds (by form and URL,
@@ -445,7 +477,7 @@ func connect(ctx context.Context, t sdk.Transport, o ConnectOptions, asked *hand
 	if len(o.Sets) > 0 {
 		opts = append(opts, mcpclient.WithRecords(handshake.MakerRecordNS))
 	}
-	c, err := mcpclient.Connect(ctx, t, opts...)
+	c, err := mcpclient.Connect(ctx, dialed, opts...)
 	if st, ok := t.(*sshTransport); ok && err != nil && ctx.Err() == nil {
 		// The client asks twice, and tells of the second call alone, which
 		// finds the connection closed.
@@ -464,13 +496,18 @@ func connect(ctx context.Context, t sdk.Transport, o ConnectOptions, asked *hand
 		cn.hold = nil
 	}
 	cn.procs, cn.endProcs = context.WithCancelCause(context.Background())
-	cn.gone = make(chan struct{})
+	cn.gone, cn.closing = make(chan struct{}), make(chan struct{})
 	go func() {
 		c.Session().Wait()
 		cn.drop()
 		// Whatever still waits on a process of the session is done.
 		cn.endProcs(errProcessLost)
 	}()
+	// Only a hold makes a lost connection one to give up on and join again.
+	if l != nil && cn.hold != nil {
+		cn.link = l
+		go cn.watchSilence(cmp.Or(o.KeepAlive, silentEvery))
+	}
 	return cn, sh, nil
 }
 
@@ -687,10 +724,21 @@ func (cn *conn) isLost() bool {
 // drop marks cn as lost.
 func (cn *conn) drop() { cn.goneOnce.Do(func() { close(cn.gone) }) }
 
+// cut gives up on cn's link, which ends the requests in flight on it, and marks
+// cn as lost. A connection with no link is only marked.
+func (cn *conn) cut() {
+	cn.drop()
+	cn.endProcs(errProcessLost)
+	if cn.link != nil {
+		cn.link.cut()
+	}
+}
+
 // close ends cn's process requests, with cause, and then the
 // connection, once.
 func (cn *conn) close(cause error) error {
 	cn.closeOnce.Do(func() {
+		close(cn.closing)
 		cn.endProcs(cause)
 		cn.closeErr = cn.c.Close()
 	})
@@ -758,6 +806,9 @@ func (r *Remote) redial(a *attempt, old *conn) {
 	go func() {
 		defer close(closed)
 		if old != nil {
+			if old.link != nil {
+				old.cut()
+			}
 			old.close(errProcessLost)
 		}
 	}()
@@ -865,12 +916,16 @@ func (r *Remote) lostUnder(cn *conn, err error) bool {
 	if errors.As(err, &answered) {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-	defer cancel()
-	if cn.c.Session().Ping(ctx, nil) == nil {
+	// A connection with a link is cut only once it is found not to answer for
+	// silentWait (watchSilence), or fails a ping at once.
+	switch err := cn.ping(probeTimeout); {
+	case err == nil, cn.link != nil && errors.Is(err, context.DeadlineExceeded):
 		return false
+	case cn.link != nil:
+		cn.cut()
+	default:
+		cn.lost.Store(true)
 	}
-	cn.lost.Store(true)
 	r.mu.Lock()
 	if r.cur == cn && !r.closed {
 		r.cur = nil
@@ -1253,6 +1308,10 @@ func (r *Remote) close(leaving bool) error {
 		r.cur = nil
 		open := slices.Collect(maps.Keys(r.tasks))
 		r.mu.Unlock()
+		// The bound of it all on a link that is dead or silent.
+		if cn != nil && cn.link != nil {
+			defer time.AfterFunc(closeWait, cn.cut).Stop()
+		}
 		// At once: over a dead link each waits out its timeout.
 		var ending sync.WaitGroup
 		for _, w := range open {
