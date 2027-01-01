@@ -79,6 +79,7 @@ func TestServeRefusesBadWorkspaceFlags(t *testing.T) {
 		{"pass-env with a space", []string{"--pass-env", "A B"}, "not a variable name"},
 		{"pass-env with a tab", []string{"--pass-env", "A\tB"}, "not a variable name"},
 		{"an empty pass-env", []string{"--pass-env", ""}, "not a variable name"},
+		{"pass-env with holds", []string{"--holds", "--pass-env", "A_TOKEN"}, "--pass-env does not go with --holds"},
 		{"both place flags", []string{"--place", "/nowhere", "--place-json", made}, "give one"},
 		{"a place-json that is not JSON", []string{"--place-json", "{"}, "--place-json: not a place statement"},
 		{"a place-json that is not made", []string{"--place-json", `{"files":{"source":"declared"}}`}, `--place-json: files: source "declared"`},

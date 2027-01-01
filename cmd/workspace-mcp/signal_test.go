@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -20,7 +21,10 @@ import (
 const asProgramEnv = "WORKSPACE_MCP_RUN_AS_PROGRAM"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(asProgramEnv) != "" {
+	// A holder (serve --holds) has no variable of the process that started it but
+	// the user's own, so it is known by its words.
+	holder := len(os.Args) == 3 && os.Args[1] == "serve" && strings.HasPrefix(os.Args[2], "--holder=")
+	if os.Getenv(asProgramEnv) != "" || holder {
 		os.Exit(run(os.Args))
 	}
 	os.Exit(m.Run())

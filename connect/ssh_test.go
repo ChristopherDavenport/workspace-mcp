@@ -717,6 +717,9 @@ func TestSSHServeScriptChecks(t *testing.T) {
 		{"file, old program", old, SSHOptions{Checks: "/etc/c.json"}, checksUnsupported, []string{"no --checks flag"}, []string{"ws-ready", "ran "}},
 		{"file, program with only ecosystem checks", onlyEco, SSHOptions{Checks: "/etc/c.json"}, checksUnsupported, []string{"no --checks flag"}, []string{"ws-ready"}},
 		{"ecosystems, program with only ecosystem checks", onlyEco, SSHOptions{EcosystemChecks: []string{"go"}}, 0, []string{"ws-ready"}, nil},
+		{"holds", prog("holds", "Usage of serve:\n  -holds\n  -dir string"), SSHOptions{Holds: true}, 0, []string{"ws-ready", "--holds"}, nil},
+		{"holds, old program", old, SSHOptions{Holds: true}, holdsUnsupported, []string{"no --holds flag"}, []string{"ws-ready", "ran "}},
+		{"no holds asked", old, SSHOptions{}, 0, []string{"ws-ready"}, []string{"--holds"}},
 	} {
 		s, err := script(tc.program, tc.o)
 		if err != nil {

@@ -297,12 +297,19 @@ func listenUnix(path string) (net.Listener, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	// Where others may enter the directory, the socket is 0600 from the start.
 	// The umask is the process's, not this call's: it is set for the Listen alone and
 	// put back at once, and this runs before the process serves anything (no other
 	// goroutine makes a file meanwhile), so no file made by another part gets 0600 by it.
-	old := syscall.Umask(0o177)
+	// A holder's directory is 0700, and it has started its servers by now.
+	fi, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		defer syscall.Umask(syscall.Umask(0o177))
+	}
 	ln, err := net.Listen("unix", path)
-	syscall.Umask(old)
 	if err != nil {
 		return nil, err
 	}

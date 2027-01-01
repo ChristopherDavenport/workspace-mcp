@@ -193,6 +193,12 @@ const (
 	HoldID = "hold-id"
 	// HoldEnded: the hold this session had was ended.
 	HoldEnded = "hold-ended"
+	// HoldServer: the work is held by a server of another version or other
+	// options, which does not give way while work runs.
+	HoldServer = "hold-server"
+	// HoldUnreachable: the server could not reach, or start, what holds the
+	// work. Unlike the others it may pass, and a client tries again.
+	HoldUnreachable = "hold-unreachable"
 )
 
 // Refusal is the data of the JSON-RPC error a server refuses a hold with.

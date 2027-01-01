@@ -240,7 +240,14 @@ until it is switched to this one.
   directory's sets over MCP on standard input and output, with the MCP
   servers `--servers` declares (`proxy.go` serves their tools too with `--serve-servers`, for a client that
   starts none: started once for all sessions, their own words kept to the log and out of the statement, and
-  nothing they say of their tools or ask passed on as serve's), and `box`, which
+  nothing they say of their tools or ask passed on as serve's). With `serve --holds` (`holder.go`) the program a
+  client starts only passes its standard streams, byte for byte, over a unix socket to one holder process for the
+  directory, which it looks for at both places its socket may be (`holderSockets`) and starts
+  (`serve --holder=SOCKET`, no flag) when there is none: a flock makes it one, it keeps
+  of its starter's environment `holderEnv` and no descriptor, and ends when it has no connection and no hold. A serve
+  of other options or another program it refuses, which that serve tells its client as a `handshake.Refusal`
+  (`refuse`), or, with no connection and no work running, gives way to. A serve that cannot reach or start a
+  holder answers its client with why too (`hold-unreachable`, which is tried again). And `box`, which
   serves package `box` the same way from a JSON config, with its hidden
   `box egress`, the place's egress proxy, and `box export-skill`. Linking
   it brings in `box` and agentworkspace's `checkout` and `container`, the
@@ -275,9 +282,10 @@ until it is switched to this one.
   (`tools/helpers_test.go`'s `served` and `tunneled`).
 - Tests are table-driven and offline. The ssh dialer's run against a fake
   ssh (`connect/sshfake_test.go`), never a real host; the test binary is
-  the program they provision (`connect/main_test.go`). `TestSSHLive`, behind
-  the `ssh` build tag and off without `WORKSPACE_MCP_SSH_TARGET`, dials a
-  real sshd, as the `SSH (sshd)` CI job does. The `docker` build tag holds
+  the program they provision (`connect/main_test.go`). `TestSSHLive` and
+  `TestSSHLiveHold`, behind the `ssh` build tag and off without
+  `WORKSPACE_MCP_SSH_TARGET`, dial a real sshd, as the `SSH (sshd)` CI job
+  does. The `docker` build tag holds
   the tests that need a docker daemon, skipped without
   `AGENTWORKSPACE_CHECKOUT_IMAGE`; the `Units (docker)` CI job runs
   `TestDockerUnits` and `TestDockerUnitsSweep`.

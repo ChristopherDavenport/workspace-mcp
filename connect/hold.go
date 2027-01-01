@@ -93,6 +93,8 @@ func refusedAs(err error) error {
 	switch {
 	case r.Reason == handshake.HoldTaken:
 		return said(ErrTaken.Error(), ErrTaken, ErrRefused, coded)
+	case r.Reason == handshake.HoldUnreachable:
+		return said(words(err), ErrUnreachable, coded)
 	case strings.HasPrefix(r.Reason, "hold-"):
 		return said(words(err), ErrRefused, coded)
 	}
