@@ -99,6 +99,11 @@ type Offering struct {
 	// session: the profile and each unit's envelope. A server sets it
 	// never; a box host adds it to the answer it gives.
 	Box json.RawMessage `json:"box,omitempty"`
+	// Hold says the session has the hold it asked for (Asked.Hold), and
+	// whether it was found or is new. nil when the client asked for none, or
+	// the server offers none: the session's tools then end with its
+	// connection.
+	Hold *Hold `json:"hold,omitempty"`
 }
 
 // Asked is the client's capability: what the session asks of the server,
@@ -116,7 +121,91 @@ type Asked struct {
 	// that does not know the member serves what it served before, which holds
 	// no harness set.
 	Sets []string `json:"sets,omitempty"`
+	// Hold asks that what the session keeps, its tools, the processes they
+	// started and their tasks, outlast the connection (AskedHold). A server
+	// that offers no holds ignores the member, and its offering has none
+	// (Offering.Hold).
+	Hold *AskedHold `json:"hold,omitempty"`
 }
+
+// AskedHold is the hold a session asks for. A later connection that asks for
+// the same one gets the same tools and finds the tasks under their own ids.
+// Only the connection's own calls end with it. One connection has a hold at a
+// time: a new one takes it over from one still open, which is closed. It must
+// ask for the harness sets the hold was made with and take tasks or not as the
+// one that made it did, or it is refused; it reads files up to the hold's own
+// read limit, which its offering says.
+//
+// The id is no secret: whoever may connect to the server may take, or end, any
+// hold whose id it names.
+type AskedHold struct {
+	// ID is the client's choice: 1 to MaxHoldID bytes, with no control
+	// character.
+	ID string `json:"id"`
+	// Client is an id the client makes for itself and sends on each of its
+	// connections, at most MaxHoldID bytes. It tells the client's own joins
+	// from another's.
+	Client string `json:"client,omitempty"`
+	// Again says the client joins again, after its connection was lost. When
+	// the hold was last joined by another client, it is refused (HoldTaken),
+	// and the one that has it is left alone. Without it, as from a program that
+	// takes a session up from its record, the join takes the hold over.
+	Again bool `json:"again,omitempty"`
+}
+
+// MaxHoldID is the most bytes of a hold's id, and of a client's.
+const MaxHoldID = 128
+
+// Hold is what a server says of the hold a session has.
+type Hold struct {
+	// ID is the id the client asked for.
+	ID string `json:"id"`
+	// Found says the server had the hold: its tools, processes and tasks are
+	// as they are now. False, the hold is new, and no task or process of an
+	// earlier one under this id is here.
+	Found bool `json:"found"`
+	// IdleMs is how long, in milliseconds, the server keeps the hold with no
+	// connection and nothing to keep. It is also how long after the last
+	// connection leaves the result of ended work is kept, when a connection that
+	// had the hold sent a request after the work ended. Whether a result was
+	// read is not asked.
+	IdleMs int64 `json:"idleMs"`
+	// WorkingMs is how long it keeps the hold with no connection while work
+	// runs, after which the work is ended; and how long from its end the result
+	// of work is kept that no connection has sent a request after, so that what
+	// ends in the night is there in the morning. A connection that stays is kept no result
+	// longer than that. Zero is no bound on running work; an ended result is
+	// still kept no longer than a day, or IdleMs where that is longer.
+	WorkingMs int64 `json:"workingMs"`
+}
+
+// The reasons a refusal about a hold carries, which a client reads without
+// matching text (Refusal).
+const (
+	// HoldTaken: another connection has the hold now.
+	HoldTaken = "hold-taken"
+	// HoldTerms: the hold was made for other harness sets, or for a session
+	// that differs in taking tasks.
+	HoldTerms = "hold-terms"
+	// HoldCap: the server has as many holds as it may, and this one is new.
+	HoldCap = "hold-cap"
+	// HoldID: the ask's ids are not ids.
+	HoldID = "hold-id"
+	// HoldEnded: the hold this session had was ended.
+	HoldEnded = "hold-ended"
+)
+
+// Refusal is the data of the JSON-RPC error a server refuses a hold with.
+type Refusal struct {
+	Reason string `json:"reason"`
+}
+
+// HoldEndMethod is the request that ends a hold and the work it holds, for a
+// client that has given the workspace up: parameters {"hold": id}, result
+// {"ended": bool}, false when the server has no such hold. A server that
+// offers no holds does not serve it. Any session of the server may send it for
+// any id.
+const HoldEndMethod = "workspace/hold/end"
 
 // AsksSet says the client asks for the harness set with the ID.
 func (a Asked) AsksSet(id string) bool { return slices.Contains(a.Sets, id) }

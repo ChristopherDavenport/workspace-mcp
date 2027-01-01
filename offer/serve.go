@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/ChristopherDavenport/agenttool"
@@ -101,12 +102,23 @@ type ServeOptions struct {
 	// Validate, both checked when the server is built. A client believes a
 	// statement only as far as it trusts the server.
 	ServerStatements map[string]workspace.Place
+	// Holds, when set, offers holds with its bounds: a session that asks for
+	// one by id (handshake.Asked.Hold) has its tools, their processes and
+	// their tasks kept when its connection ends, for a later session that asks
+	// for the same id. nil, the default, offers none.
+	//
+	// A hold's id is no secret: whoever may connect may take and end any hold.
+	// So a server that keeps its callers apart, as box's does, or Handler with
+	// more than one principal, offers none, or puts the caller into the id
+	// itself before this package sees it.
+	Holds *HoldOptions
 }
 
 // Server is an executor's MCP server, NewServer's: each session it
 // serves has an MCP server of its own, whose tools are built for that
 // session when it initializes, at the read limit it asked for, and
-// closed when it ends. Every session shares the workspace, the
+// closed when it ends, but for those of a hold (ServeOptions.Holds),
+// which end with the hold. Every session shares the workspace, the
 // tools.Files over it (and so the lock its writes take), the files
 // served and, when ServeOptions.Processes is set, the process methods.
 type Server struct {
@@ -124,12 +136,17 @@ type Server struct {
 	// tools' place (ServeOptions.ServerStatements), by name.
 	servers []serverStatement
 
+	// bounds are the holds' (ServeOptions.Holds), with their defaults; holds
+	// are those there are, guarded by mu, nil when none is offered.
+	bounds HoldOptions
+	holds  map[string]*hold
+
 	stop     chan struct{} // closed by Close
 	mu       sync.Mutex
 	middle   []sdk.Middleware
 	sessions map[*sdk.ServerSession]*sessionTools
 	closed   bool
-	// closing counts the tools of ended sessions being closed, which
+	// closing counts the tools of ended sessions and holds being closed, which
 	// Close waits for; closeErr is the last error of one, guarded by mu.
 	closing  sync.WaitGroup
 	closeErr error
@@ -139,10 +156,13 @@ type Server struct {
 // (mcpserver.AddTasks); a var for the tests, which record them.
 var addTasks = mcpserver.AddTasks
 
-// sessionTools are one session's tools.
+// sessionTools are one session's tools: its own, or those of the hold it has,
+// att being its having of it.
 type sessionTools struct {
 	x       *bind.Local
 	maxRead int64
+	hold    *hold
+	att     *attachment
 }
 
 // NewServer serves the tools of sets, built for each session over env as
@@ -163,6 +183,13 @@ type sessionTools struct {
 // Two sets may not offer one tool name: a session refuses them, and so
 // NewServer does, building the tools once at the ceiling and closing
 // them, before any session comes.
+//
+// With o.Holds, a session that asks for a hold (handshake.Asked.Hold) has
+// the hold's tools instead, built when the hold is made. Its connection's end
+// ends its calls in flight, and nothing else the tools keep: the hold ends
+// when a client ends it (handshake.HoldEndMethod), when no session has had it
+// for as long as o.Holds says, or when the Server closes. The processes of the
+// process methods stay the session's.
 //
 // It also serves env's workspace's files, read-only, as resources under
 // wire.FilesURITemplate (mcpworkspace.ServeFiles). When o.Processes is
@@ -189,6 +216,13 @@ func NewServer(o ServeOptions, env toolset.Env, sets ...toolset.Builder) (*Serve
 	s := &Server{o: o, sets: sets, env: env, ceiling: o.MaxReadBytes, sessions: map[*sdk.ServerSession]*sessionTools{}, stop: make(chan struct{})}
 	if s.ceiling == 0 {
 		s.ceiling = tools.DefaultMaxRead
+	}
+	if o.Holds != nil {
+		bounds, err := o.Holds.bounds()
+		if err != nil {
+			return nil, err
+		}
+		s.bounds, s.holds = bounds, map[string]*hold{}
 	}
 	d := o.Descriptor
 	if d == (workspace.Descriptor{}) {
@@ -226,6 +260,9 @@ func NewServer(o ServeOptions, env toolset.Env, sets ...toolset.Builder) (*Serve
 	if err := x.Close(); err != nil {
 		return nil, err
 	}
+	if s.holds != nil {
+		go s.sweepHolds()
+	}
 	if s.starts {
 		s.procs = mcpworkspace.NewProcesses(env.Workspace)
 		if o.Done != nil {
@@ -259,12 +296,14 @@ func readLimit(ceiling, asked int64, ok bool) int64 {
 
 // build builds the tools at the read limit maxRead, and the offering that
 // says them. tasks says the session takes MCP Tasks, which decides what
-// the background tool offers (toolset.Env's NoTasks).
-func (s *Server) build(maxRead int64, tasks bool, asked []string) (*bind.Local, handshake.Offering, error) {
+// the background tool offers (toolset.Env's NoTasks); process are more
+// options for it.
+func (s *Server) build(maxRead int64, tasks bool, asked []string, process ...tools.ProcessOption) (*bind.Local, handshake.Offering, error) {
 	env := s.env
 	env.MaxReadBytes = maxRead
 	env.Served = true
 	env.NoTasks = !tasks
+	env.Process = append(slices.Clip(env.Process), process...)
 	x, err := bind.Build(env, s.sets...)
 	if err != nil {
 		return nil, handshake.Offering{}, err
@@ -272,6 +311,11 @@ func (s *Server) build(maxRead int64, tasks bool, asked []string) (*bind.Local, 
 	// A harness set is served, listed and offered only to a session that asked for it by
 	// ID: what Sets, Records and Inner give from here on leaves the others out.
 	x.Ask(asked...)
+	return x, s.offering(x, maxRead), nil
+}
+
+// offering says x, tools built at the read limit maxRead.
+func (s *Server) offering(x *bind.Local, maxRead int64) handshake.Offering {
 	o := handshake.Offering{
 		Version: handshake.Version, Descriptor: s.desc, Project: s.o.Project,
 		Sets: append([]handshake.SetID{}, x.Sets()...), Tools: []handshake.Tool{},
@@ -290,11 +334,11 @@ func (s *Server) build(maxRead int64, tasks bool, asked []string) (*bind.Local, 
 	if s.starts {
 		b := wire.DefaultBounds()
 		o.Start = &b
-		if _, o.Servers = env.Workspace.(workspace.ServerProvider); o.Servers {
+		if _, o.Servers = s.env.Workspace.(workspace.ServerProvider); o.Servers {
 			o.ServersDigest = s.o.ServersDigest
 		}
 	}
-	return x, o, nil
+	return o
 }
 
 // AddReceivingMiddleware wraps the requests of every session connected
@@ -468,6 +512,14 @@ func (c *stoppingConn) Close() error {
 	return c.Connection.Close()
 }
 
+// Holds is how many holds there are (ServeOptions.Holds): a program that is
+// there only for them ends when there are none.
+func (s *Server) Holds() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.holds)
+}
+
 // Sessions are the sessions that have initialized and not ended.
 func (s *Server) Sessions() []*sdk.ServerSession {
 	s.mu.Lock()
@@ -483,12 +535,12 @@ func (s *Server) endSession(ss *sdk.ServerSession) {
 	}
 }
 
-// Close closes the tools of every session that has not ended, waits
-// for those of the sessions that have, and refuses another session;
-// the sessions themselves are their transports' to end. Its error is
-// that of the tools it closed, and the last there was in closing those
-// of a session that had ended: a command that may still run, for one.
-// The caller closes the workspace after it.
+// Close closes the tools of every session that has not ended, ends every hold
+// with its work, waits for those of the sessions and holds that have ended,
+// and refuses another session; the sessions themselves are their transports'
+// to end. Its error is that of the tools it closed, and the last there was in
+// closing those of a session or a hold that had ended: a command that may
+// still run, for one. The caller closes the workspace after it.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	if !s.closed {
@@ -497,11 +549,26 @@ func (s *Server) Close() error {
 	s.closed = true
 	open := slices.Collect(maps.Values(s.sessions))
 	clear(s.sessions)
+	held := slices.Collect(maps.Values(s.holds))
+	clear(s.holds)
+	atts := make([]*attachment, len(held))
+	for i, h := range held {
+		atts[i] = h.att
+	}
 	s.mu.Unlock()
 	var errs []error
 	for _, st := range open {
-		errs = append(errs, st.x.Close())
+		if st.hold == nil {
+			errs = append(errs, st.x.Close())
+		}
 	}
+	ended := make([]error, len(held))
+	var wg sync.WaitGroup
+	for i, h := range held {
+		wg.Go(func() { ended[i] = h.finish(atts[i], errServerClosed) })
+	}
+	wg.Wait()
+	errs = append(errs, ended...)
 	s.closing.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -562,11 +629,21 @@ func (s *Server) session() (*sdk.Server, error) {
 	if err := mcpserver.AddTools(srv); err != nil {
 		return nil, err
 	}
+	if s.holds != nil {
+		end := func(_ context.Context, ss *sdk.ServerSession, p *holdEndParams) (*holdEnded, error) {
+			return s.endHold(ss, p)
+		}
+		if err := sdk.AddReceivingCustomMethod(srv, handshake.HoldEndMethod, end); err != nil {
+			return nil, err
+		}
+	}
 	srv.AddReceivingMiddleware(b.middleware)
 	return srv, nil
 }
 
-// findTask is the FindTask of a session's tasks. It finds nothing, so an id
+// findTask is the FindTask of a session's tasks. A session that has a hold
+// finds the tasks of it, those that earlier connections started among them,
+// under their own ids. Any other it finds nothing of, so an id
 // the server does not serve is still not found. When the client gives the ref it
 // kept of the task (agenttool.TaskRef), a process left running by a server that
 // was killed is ended through the background tool, whose resumer reads the ref,
@@ -580,15 +657,20 @@ func (s *Server) session() (*sdk.Server, error) {
 // It is set too for what setting it does to a task a tool hands back, as a relay's
 // does (package box): the task is served under its own id, the one the tool's text
 // names, and not a fresh one that nothing the model reads names. What mcpserver asks for that holds here:
-// the server is one session's (session, ensure), so it has one caller, and a
-// task keeps the id it came with. That ids are unique is the relayed program's
+// the server is one session's (session, ensure), so it has one caller at a time
+// (a hold is one session's at a time too), and a task keeps the id it came with. That ids are unique is the relayed program's
 // word, and need not be true: a task whose id is served already gets a fresh one.
 // What an id may hold is the relay's to check, as package box does.
 func (b *builder) findTask(ctx context.Context, id string) (agenttool.Task, error) {
 	ref := agenttool.LostTaskRefFrom(ctx)
 	b.mu.Lock()
-	x := b.x
+	x, h := b.x, b.hold
 	b.mu.Unlock()
+	if h != nil {
+		if t := h.task(id); t != nil {
+			return t, nil
+		}
+	}
 	if len(ref) == 0 || x == nil {
 		return nil, nil
 	}
@@ -613,6 +695,8 @@ type builder struct {
 	done  bool
 	setOf map[string]handshake.SetID // each tool's set, by the tool's name, for the listing's _meta
 	x     *bind.Local                // the session's tools, for the gate
+	hold  *hold                      // the hold the session has, nil for none
+	att   *attachment                // its having of it
 }
 
 // gate refuses a tools/call whose tool is of a harness set the session did not ask
@@ -652,6 +736,22 @@ func (b *builder) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 				return nil, err
 			}
 		}
+		// A request of a session that has a hold ends when the session loses
+		// it, and is refused once it has. The one that ends the hold is not:
+		// ending waits for the others.
+		if h, att := b.attached(); att != nil && !initialize && method != handshake.HoldEndMethod {
+			entered, done, err := att.enter(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer done()
+			ctx = entered
+			// A ping, which a client sends by itself, and a notification are
+			// no look at what has ended.
+			if method != "ping" && !strings.HasPrefix(method, "notifications/") {
+				b.s.asked(h, att)
+			}
+		}
 		res, err := next(ctx, method, req)
 		if err != nil {
 			return res, err
@@ -671,6 +771,13 @@ func (b *builder) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 		}
 		return res, nil
 	}
+}
+
+// attached is the session's hold and its having of it, nil when it has none.
+func (b *builder) attached() (*hold, *attachment) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hold, b.att
 }
 
 // listing sets each tool's set in a tools/list result's _meta.
@@ -739,23 +846,52 @@ func (b *builder) build(ss *sdk.ServerSession, req sdk.Request) (handshake.Offer
 	if err != nil {
 		return handshake.Offering{}, err
 	}
-	x, o, err := s.build(readLimit(s.ceiling, asked.MaxReadBytes, ok), takesTasks(ss, req), asked.Sets)
-	if err != nil {
+	maxRead, tasks := readLimit(s.ceiling, asked.MaxReadBytes, ok), takesTasks(ss, req)
+	var (
+		x   *bind.Local
+		o   handshake.Offering
+		h   *hold
+		att *attachment
+	)
+	if asked.Hold != nil && s.holds != nil {
+		if err := checkAsked(*asked.Hold); err != nil {
+			return handshake.Offering{}, err
+		}
+		var joined handshake.Hold
+		if h, att, joined, err = s.join(ss, *asked.Hold, termsOf(tasks, asked.Sets), maxRead); err != nil {
+			return handshake.Offering{}, err
+		}
+		x = h.x
+		o = s.offering(x, h.maxRead)
+		o.Hold = &joined
+	} else if x, o, err = s.build(maxRead, tasks, asked.Sets); err != nil {
 		return handshake.Offering{}, err
 	}
-	if err := mcpserver.AddTools(b.srv, x.Inner()...); err != nil {
-		x.Close()
+	// giveUp lets go of what was got for a session that does not start.
+	giveUp := func() {
+		if h != nil {
+			s.leave(h, att)
+		} else {
+			x.Close()
+		}
+	}
+	served := x.Inner()
+	if h != nil {
+		served = h.noting(served)
+	}
+	if err := mcpserver.AddTools(b.srv, served...); err != nil {
+		giveUp()
 		return handshake.Offering{}, err
 	}
 	b.setOf = setOfTools(x)
-	b.x = x
+	b.x, b.hold, b.att = x, h, att
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		x.Close()
+		giveUp()
 		return handshake.Offering{}, errServerClosed
 	}
-	s.sessions[ss] = &sessionTools{x: x, maxRead: o.MaxReadBytes}
+	s.sessions[ss] = &sessionTools{x: x, maxRead: o.MaxReadBytes, hold: h, att: att}
 	b.srv.AddReceivingMiddleware(s.middle...)
 	// Added after the tools, so it wraps the middleware they bring, which
 	// sets each listed tool's _meta afresh.
@@ -770,16 +906,17 @@ func (b *builder) build(ss *sdk.ServerSession, req sdk.Request) (handshake.Offer
 		s.mu.Lock()
 		st, ok := s.sessions[ss]
 		delete(s.sessions, ss)
-		if ok {
+		if ok && st.hold == nil {
 			s.closing.Add(1)
 		}
 		s.mu.Unlock()
-		if ok {
-			if err := st.x.Close(); err != nil {
-				s.mu.Lock()
-				s.closeErr = err
-				s.mu.Unlock()
-			}
+		switch {
+		case !ok:
+		case st.hold != nil:
+			// The hold keeps the tools; only what was the connection's ends.
+			s.leave(st.hold, st.att)
+		default:
+			s.closeFailed(st.x.Close())
 			s.closing.Done()
 		}
 	}()

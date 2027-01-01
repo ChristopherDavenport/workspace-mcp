@@ -135,7 +135,10 @@ until it is switched to this one.
   (not listed, not offered), and the builder's `gate` refuses a call to such a tool in words that
   name no set. The key is the tool of its set (`bind.Local.Hidden`), never the request's bare name;
   one implementation serves `box`, the maker offering and `serve`. Its non-test code does not import `connect`, and `connect`
-  does not import `offer`.
+  does not import `offer`. With `ServeOptions.Holds` (`hold.go`) a session that names a hold (`Asked.Hold`) has the
+  hold's tools, which outlast its connection: a later connection is a new MCP session over them, whose `findTask`
+  finds the hold's tasks under their own ids. No message of one connection is relayed to another. One connection has a
+  hold at a time; what is the connection's (its calls in flight, the process methods' processes) ends with it.
 - `place`: the place statement's text and its observations. `Render` is
   the one fixed rendering of a `workspace.Place` (one line per member, text
   made one line and capped; a project's text, `Place.ProjectText`, is the exception: each
