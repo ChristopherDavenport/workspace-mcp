@@ -1240,6 +1240,11 @@ looks for `ecosystem-checks` and the `-checks` flag line in `serve -h` only when
 the checks run on the remote in place and are never definitive. `--project-file`
 and `--servers` are not passed (a project's file needs an ask the remote cannot make).
 
+**What a command there is not given.** Besides the variables that look like
+credentials, `SSH_CLIENT` and `SSH2_CLIENT`: with either, a command's bash reads
+`~/.bashrc` again, and with it what the file exports above its test for an
+interactive shell. The server has that already from its own start.
+
 **How it ends.** Closing the connection closes the server's standard input,
 which ends it and the processes it started; an ssh that does not then exit is
 terminated and then killed. A network that drops ends ssh at this end within

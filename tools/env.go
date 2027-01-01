@@ -36,6 +36,13 @@ var pathVars = set("GOOGLE_APPLICATION_CREDENTIALS", "KUBECONFIG", "DOCKER_CONFI
 // urlWithPassword is a URL carrying user:password@.
 var urlWithPassword = regexp.MustCompile(`://[^/@\s:]*:[^/@\s]+@`)
 
+// sshdVars make a bash that is not interactive read ~/.bashrc, as one run by
+// sshd does, when it is the first shell (SHLVL). A command given them would
+// read that file again, and a credential exported there would come back past
+// what ChildEnv removed. The environment a program over ssh starts with has
+// what that file gives already.
+var sshdVars = set("SSH_CLIENT", "SSH2_CLIENT")
+
 // isSecret reports whether a variable looks like a credential, by its
 // name and, for a URL, by its value.
 func isSecret(name, value string) bool {
@@ -60,7 +67,9 @@ func isSecret(name, value string) bool {
 }
 
 // ChildEnv is base without its credentials: every variable isSecret
-// names, and every one in secrets, except those in pass. Bash commands
+// names, and every one in secrets, except those in pass. SSH_CLIENT and
+// SSH2_CLIENT are left out too, unless in pass: with them bash reads
+// ~/.bashrc again, which may export a credential. Bash commands
 // and MCP servers get this environment, so a test, a build script or a
 // server cannot read the provider's key from it. secrets are variable
 // names to drop beyond what isSecret recognises: a key whose variable the
@@ -72,7 +81,7 @@ func ChildEnv(base, pass []string, secrets ...string) []string {
 	out := make([]string, 0, len(base))
 	for _, kv := range base {
 		name, value, _ := strings.Cut(kv, "=")
-		if (isSecret(name, value) || extra[name]) && !keep[name] {
+		if (isSecret(name, value) || extra[name] || sshdVars[name]) && !keep[name] {
 			continue
 		}
 		out = append(out, kv)
