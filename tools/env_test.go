@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -71,5 +73,42 @@ func TestBashDoesNotHandOverTheKeys(t *testing.T) {
 	out, _ = call(context.Background(), Bash(newWSEnv(t, t.TempDir(), DefaultEnv([]string{"MY_SERVICE_TOKEN"}))), `{"command":"echo $MY_SERVICE_TOKEN $OPENAI_API_KEY"}`)
 	if !strings.Contains(out, "tok-leak-3") || strings.Contains(out, "sk-leak") {
 		t.Errorf("pass_env: %q", out)
+	}
+}
+
+// A bash run by sshd reads ~/.bashrc although it is not interactive, and knows
+// it by SSH_CLIENT or SSH2_CLIENT. A command given either would have again what
+// that file exports, a credential ChildEnv had removed among it.
+func TestBashDoesNotReadBashrcAgain(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte("export MY_SERVICE_TOKEN=tok-bashrc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	// bash reads the file only as the first shell; these are set back after.
+	for _, name := range []string{"SHLVL", "SSH_CLIENT", "SSH2_CLIENT", "MY_SERVICE_TOKEN"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	const command = `{"command":"echo \"[$MY_SERVICE_TOKEN|$SSH_CLIENT$SSH2_CLIENT]\""}`
+	for _, name := range []string{"SSH_CLIENT", "SSH2_CLIENT"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "192.0.2.1 50000 22")
+			// Passed by name, it is kept, and this says what this bash does with it.
+			out, err := call(context.Background(), Bash(newWSEnv(t, t.TempDir(), DefaultEnv([]string{name}))), command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out, "[tok-bashrc|192.0.2.1") {
+				t.Skipf("this bash does not read ~/.bashrc for %s: %q", name, out)
+			}
+			out, err = call(context.Background(), Bash(newWSEnv(t, t.TempDir(), DefaultEnv(nil))), command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out, "[|]") {
+				t.Errorf("a command had %q", out)
+			}
+		})
 	}
 }
