@@ -115,9 +115,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$HOME/wsmcp-project"
-          go test -tags ssh -count=1 -v -run '^TestSSHLive$' ./connect 2>&1 | tee "$RUNNER_TEMP/ssh-live.log"
+          go test -tags ssh -count=1 -v -run '^TestSSHLive(Hold)?$' ./connect 2>&1 | tee "$RUNNER_TEMP/ssh-live.log"
           # A skipped test passes go test, and must not pass here.
-          grep -q -e '^--- PASS: TestSSHLive' "$RUNNER_TEMP/ssh-live.log"
+          grep -q -e '^--- PASS: TestSSHLive ' "$RUNNER_TEMP/ssh-live.log"
+          grep -q -e '^--- PASS: TestSSHLiveHold ' "$RUNNER_TEMP/ssh-live.log"
       - name: The sshd's log
         if: failure()
         run: cat "$RUNNER_TEMP/sshd/sshd.log"

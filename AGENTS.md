@@ -282,9 +282,10 @@ until it is switched to this one.
   (`tools/helpers_test.go`'s `served` and `tunneled`).
 - Tests are table-driven and offline. The ssh dialer's run against a fake
   ssh (`connect/sshfake_test.go`), never a real host; the test binary is
-  the program they provision (`connect/main_test.go`). `TestSSHLive`, behind
-  the `ssh` build tag and off without `WORKSPACE_MCP_SSH_TARGET`, dials a
-  real sshd, as the `SSH (sshd)` CI job does. The `docker` build tag holds
+  the program they provision (`connect/main_test.go`). `TestSSHLive` and
+  `TestSSHLiveHold`, behind the `ssh` build tag and off without
+  `WORKSPACE_MCP_SSH_TARGET`, dial a real sshd, as the `SSH (sshd)` CI job
+  does. The `docker` build tag holds
   the tests that need a docker daemon, skipped without
   `AGENTWORKSPACE_CHECKOUT_IMAGE`; the `Units (docker)` CI job runs
   `TestDockerUnits` and `TestDockerUnitsSweep`.
