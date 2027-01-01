@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -30,8 +31,7 @@ type serverEntry struct {
 	Command     string            `json:"command"`
 	Args        []string          `json:"args"`
 	Env         map[string]string `json:"env"`
-	// Secrets is read so that it can be refused with its reason.
-	Secrets json.RawMessage `json:"secrets"`
+	Secrets     []string          `json:"secrets"`
 }
 
 // loadServers reads the declaration at path for a server of dir: one JSON
@@ -39,8 +39,7 @@ type serverEntry struct {
 // file says which programs run, so it must be outside dir, where the tools
 // could rewrite it, and be a regular file, not a link, that this user owns
 // and that no group or other may write. A name is one
-// workspace.ValidServerName takes, given once, and a command is not empty. A
-// server with secrets is refused.
+// workspace.ValidServerName takes, given once, and a command is not empty.
 func loadServers(path, dir string) ([]handshake.DeclaredServer, error) {
 	if in, err := within(path, dir); err != nil {
 		return nil, err
@@ -74,8 +73,6 @@ func loadServers(path, dir string) ([]handshake.DeclaredServer, error) {
 			return nil, fmt.Errorf("server name %q: want 1 to 32 lowercase letters, digits and inner hyphens", s.Name)
 		case seen[s.Name]:
 			return nil, fmt.Errorf("server %q is declared twice", s.Name)
-		case s.Secrets != nil:
-			return nil, fmt.Errorf("server %q has secrets, which a server declared here may not: its client can run commands in the same workspace, and read them there; run it as a box unit instead", s.Name)
 		case s.Command == "":
 			return nil, fmt.Errorf("server %q has no command", s.Name)
 		}
@@ -85,9 +82,64 @@ func loadServers(path, dir string) ([]handshake.DeclaredServer, error) {
 			}
 		}
 		seen[s.Name] = true
-		out = append(out, handshake.DeclaredServer{Name: s.Name, Description: s.Description, Command: s.Command, Args: s.Args, Env: s.Env})
+		out = append(out, handshake.DeclaredServer{Name: s.Name, Description: s.Description, Command: s.Command, Args: s.Args, Env: s.Env, Secrets: s.Secrets})
 	}
 	return out, nil
+}
+
+// secretName is a variable's name as a shell takes one, which a secret's must
+// be (agentworkspace's Offer).
+var secretName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// serverSecrets reads from this process's environment the variables each server
+// names as secrets, as "NAME=value", in the servers' order. Each is a
+// variable's name, given once, that the server's env does not set: anything
+// else is the error, of the declaration. One that is not set, or not to a value
+// that can be redacted (redact.Env), is its server's alone: lacking has why, in
+// the servers' order, and that server has no value. Neither names a value.
+func serverSecrets(servers []handshake.DeclaredServer) (secrets [][]string, lacking []error, err error) {
+	secrets, lacking = make([][]string, len(servers)), make([]error, len(servers))
+	for i, s := range servers {
+		for j, name := range s.Secrets {
+			switch _, inEnv := s.Env[name]; {
+			case !secretName.MatchString(name):
+				return nil, nil, fmt.Errorf("server %q: secret %q is not a variable name", s.Name, name)
+			case slices.Contains(s.Secrets[:j], name):
+				return nil, nil, fmt.Errorf("server %q names the secret %s twice", s.Name, name)
+			case inEnv:
+				return nil, nil, fmt.Errorf("server %q: %s is a secret and is in env too", s.Name, name)
+			}
+		}
+		env, err := redact.Env(s.Secrets, os.LookupEnv)
+		if err != nil {
+			lacking[i] = fmt.Errorf("server %q: secret %w", s.Name, err)
+			continue
+		}
+		secrets[i] = env
+	}
+	return secrets, lacking, nil
+}
+
+// passedSecret refuses a variable that is a server's secret, which no command
+// is given, and that --pass-env names, which every command is given.
+func passedSecret(servers []handshake.DeclaredServer, passEnv []string) error {
+	for _, s := range servers {
+		for _, name := range s.Secrets {
+			if slices.Contains(passEnv, name) {
+				return fmt.Errorf("server %q: %s is its secret, which no command here is given, and --pass-env names it", s.Name, name)
+			}
+		}
+	}
+	return nil
+}
+
+// withoutSecrets is a copy of env with no variable that a server names as a
+// secret, whatever the name looks like.
+func withoutSecrets(env []string, servers []handshake.DeclaredServer) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.ContainsFunc(servers, func(s handshake.DeclaredServer) bool { return slices.Contains(s.Secrets, name) })
+	})
 }
 
 // resolveCommands is the program each server's command names, in the servers'
@@ -237,7 +289,8 @@ func checkOwn(info fs.FileInfo) error {
 // whose methods it keeps, and a workspace.ServerProvider of them.
 type withServers struct {
 	*workspace.Local
-	offering *redact.Offering // no secrets: for the cleaning of standard error
+	offering *redact.Offering // redacts a server's secrets and cleans its standard error
+	lacking  map[string]error // the servers that cannot be given their secrets, and why
 }
 
 var (
@@ -246,32 +299,49 @@ var (
 )
 
 // declare is local offering servers, each run in its directory with its
-// environment and the server's variables over it. programs are what their
-// commands name, in the servers' order (resolveCommands).
-func declare(local *workspace.Local, servers []handshake.DeclaredServer, programs []string) (withServers, error) {
+// environment and the server's variables and secrets over it. programs are what
+// their commands name (resolveCommands), secrets their secrets' values and
+// lacking why a server has none (serverSecrets), all in the servers' order. A
+// server that lacks one is offered, and does not start.
+func declare(local *workspace.Local, servers []handshake.DeclaredServer, programs []string, secrets [][]string, lacking []error) (withServers, error) {
 	offered := make([]workspace.OfferedServer, len(servers))
+	without := map[string]error{}
 	for i, s := range servers {
 		var env []string
 		for _, name := range slices.Sorted(maps.Keys(s.Env)) {
 			env = append(env, name+"="+s.Env[name])
 		}
+		env = append(env, secrets[i]...)
 		offered[i] = workspace.OfferedServer{
 			Server:  workspace.Server{Name: s.Name, Description: s.Description},
 			Command: workspace.Command{Args: append([]string{programs[i]}, s.Args...), Env: env},
+			Secrets: s.Secrets,
+		}
+		if lacking[i] != nil {
+			// Offer wants a value for each name it is given.
+			without[s.Name], offered[i].Secrets = lacking[i], nil
 		}
 	}
 	offering, err := redact.Offer(local, offered)
 	if err != nil {
 		return withServers{}, err
 	}
-	return withServers{Local: local, offering: offering}, nil
+	return withServers{Local: local, offering: offering, lacking: without}, nil
 }
 
 func (w withServers) Servers(ctx context.Context) ([]workspace.Server, error) {
-	return w.offering.Servers(ctx)
+	list, err := w.offering.Servers(ctx)
+	for i := range list {
+		// A server that holds a secret when it runs is marked all the same.
+		list[i].Secrets = list[i].Secrets || w.lacking[list[i].Name] != nil
+	}
+	return list, err
 }
 
 func (w withServers) StartServer(ctx context.Context, name string, stderr io.Writer) (workspace.Process, error) {
+	if err := w.lacking[name]; err != nil {
+		return nil, err
+	}
 	return w.offering.StartServer(ctx, name, stderr)
 }
 

@@ -44,8 +44,13 @@ func TestMain(m *testing.M) {
 }
 
 // testServer is an MCP server with one tool, where, which answers where it
-// runs: its directory, its arguments and its MODE and WSMCP_PASSED variables.
+// runs: its directory, its arguments and its MODE, WSMCP_PASSED_TOKEN and
+// WSMCP_HELD variables. One that holds WSMCP_HELD writes it to standard error
+// too.
 func testServer() int {
+	if v := os.Getenv("WSMCP_HELD"); v != "" {
+		fmt.Fprintln(os.Stderr, "holding", v)
+	}
 	srv := sdk.NewServer(&sdk.Implementation{Name: "where", Version: "1"}, nil)
 	sdk.AddTool(srv, &sdk.Tool{Name: "where", Description: "Where the server runs."},
 		func(context.Context, *sdk.CallToolRequest, struct{}) (*sdk.CallToolResult, any, error) {
@@ -53,7 +58,7 @@ func testServer() int {
 			if err != nil {
 				return nil, nil, err
 			}
-			text := fmt.Sprintf("dir=%s args=%q mode=%s passed=%s", wd, os.Args[1:], os.Getenv("MODE"), os.Getenv("WSMCP_PASSED_TOKEN"))
+			text := fmt.Sprintf("dir=%s args=%q mode=%s passed=%s held=%s", wd, os.Args[1:], os.Getenv("MODE"), os.Getenv("WSMCP_PASSED_TOKEN"), os.Getenv("WSMCP_HELD"))
 			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: text}}}, nil, nil
 		})
 	if err := srv.Run(context.Background(), &sdk.StdioTransport{}); err != nil {
@@ -120,7 +125,7 @@ func TestADeclaredServerIsStartedThroughTheConnection(t *testing.T) {
 			text = tc.Text
 		}
 	}
-	if want := fmt.Sprintf("dir=%s args=%q mode=ro passed=seen", dir, []string{"--ro"}); text != want {
+	if want := fmt.Sprintf("dir=%s args=%q mode=ro passed=seen held=", dir, []string{"--ro"}); text != want {
 		t.Errorf("the tool answered %q, want %q", text, want)
 	}
 }
@@ -147,7 +152,7 @@ func TestDeclaredServersKeepTheWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer local.Close()
-	w, err := declare(local, []handshake.DeclaredServer{{Name: "a", Command: "a"}}, []string{"/usr/bin/a"})
+	w, err := declare(local, []handshake.DeclaredServer{{Name: "a", Command: "a"}}, []string{"/usr/bin/a"}, [][]string{nil}, []error{nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,8 +250,7 @@ func TestServeRefusesAServersDeclaration(t *testing.T) {
 		"no name":                   {`{"servers":[{"command":"a"}]}`, `server name ""`},
 		"a name declared twice":     {`{"servers":[{"name":"a","command":"a"},{"name":"a","command":"b"}]}`, `"a" is declared twice`},
 		"no command":                {`{"servers":[{"name":"a","command":""}]}`, `"a" has no command`},
-		"secrets":                   {`{"servers":[{"name":"a","command":"a","secrets":["T"]}]}`, "run it as a box unit"},
-		"an empty secrets":          {`{"servers":[{"name":"a","command":"a","secrets":null}]}`, "run it as a box unit"},
+		"secrets that are no list":  {`{"servers":[{"name":"a","command":"a","secrets":{"T":"v"}}]}`, "not a servers declaration"},
 		"a variable with an =":      {`{"servers":[{"name":"a","command":"a","env":{"A=B":"c"}}]}`, `env "A=B" is not a variable name`},
 	} {
 		cases = append(cases, refusal{name, []string{"--processes", "--servers", writeServers(t, body[0])}, body[1]})

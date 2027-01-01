@@ -130,7 +130,8 @@ until it is switched to this one.
   workspace is a `workspace.Local` (`Unwrap` is followed): names of variables
   never go over the wire, or a client could ask for any. It imports neither
   `connect` nor `offer`, and holds no permission: a harness decides before it calls.
-- `internal/redact`: what `servers`, `unit` and `command` (`--servers`) offer their servers through: the
+- `internal/redact`: what `servers`, `unit` and `command` (`--servers`) offer their servers through,
+  and the one reading of a server's secrets from a lookup (`Env`): the
   secrets filter on standard output, and for standard error a writer
   (`writer.go`) that cleans (`internal/clean`), then redacts, and holds back only
   an end that may be the start of a secret, in any spelling the filter knows. It
@@ -240,7 +241,10 @@ until it is switched to this one.
   directory's sets over MCP on standard input and output, with the MCP
   servers `--servers` declares (`proxy.go` serves their tools too with `--serve-servers`, for a client that
   starts none: started once for all sessions, their own words kept to the log and out of the statement, and
-  nothing they say of their tools or ask passed on as serve's). With `serve --holds` (`holder.go`) the program a
+  nothing they say of their tools or ask passed on as serve's; an entry's `secrets` are read from serve's own
+  environment in `validate`, which `InProcess` shares (`serverSecrets`), given to that server alone and taken
+  out of the tools' environment (`withoutSecrets`), and no value goes into a statement, digest or error; one
+  that is not set stops its server alone (`withServers.lacking`), and only standard error names it). With `serve --holds` (`holder.go`) the program a
   client starts only passes its standard streams, byte for byte, over a unix socket to one holder process for the
   directory, which it looks for at both places its socket may be (`holderSockets`) and starts
   (`serve --holder=SOCKET`, no flag) when there is none: a flock makes it one, it keeps

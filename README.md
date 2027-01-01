@@ -279,9 +279,9 @@ object, with no unknown field and nothing after it:
 
 A name is 1 to 32 lowercase letters, digits and inner hyphens, given once, and
 `command` is required. Each server runs in `--dir`, with the environment the
-tools' processes have and `env` over it. `env` holds no secret: a client of
-this server can run commands in the same workspace and read it, so an entry
-with `secrets` is refused. The file says which programs run, so it must lie
+tools' processes have and `env` over it. `env` is for what is not secret, since
+it is part of the declaration; a token goes in `secrets`
+([below](#a-servers-secrets)). The file says which programs run, so it must lie
 outside `--dir`, be a regular file and not a link, be owned by the user running
 `serve`, and be writable by no group or other. The server's offering carries a
 digest of the whole declaration (commands, arguments and variables included),
@@ -299,6 +299,34 @@ from its working directory (`python -m`, a config file there) runs what the
 tools may have written: declare only programs that do not. A program that looks
 up another by name, as a `#!/usr/bin/env` script does, searches the whole
 `PATH`, so keep relative entries and entries inside `--dir` out of it.
+
+#### A server's secrets
+
+`secrets` names variables of `serve`'s own environment that one server needs:
+
+```json
+{"servers": [
+  {"name": "tracker", "command": "/usr/bin/tracker-mcp", "secrets": ["TRACKER_TOKEN"]}
+]}
+```
+
+- Each is read when `serve` starts. One that is not set, or has no line of 8
+  bytes or more, stops its server alone: the server is still declared, starting
+  it fails with an error that names the variable, and `serve` says so once on
+  standard error (with `--serve-servers`, in the place statement too, among the
+  servers left out). What is wrong in the file ends `serve`: a name that is no
+  variable's, one named twice, one in `env` too, one `--pass-env` names.
+- That server is given it. The tools' commands, the process methods and the
+  other servers are not, whatever the name looks like, so `--pass-env` may not
+  name it; nor may the entry's `env`.
+- What the server writes, on standard output and standard error, has each value
+  replaced by `[REDACTED NAME]`. This is a backstop: a value it encodes
+  otherwise passes.
+- The digest covers the names, and no value.
+
+A client that can run commands here runs them as the same user as the servers, so
+a command that looks for a value can still find it, in `/proc` for one. `secrets`
+keeps it from being handed out and from the record, and promises no more.
 
 #### Their tools for any client
 
@@ -345,7 +373,8 @@ network, and the token is read there.
 ```json
 {"servers": [
   {"name": "tracker", "command": "workspace-mcp",
-   "args": ["bridge", "--token-file", "/run/secrets/tracker", "https://mcp.example.com/mcp"]}
+   "args": ["bridge", "--token-env", "TRACKER_TOKEN", "https://mcp.example.com/mcp"],
+   "secrets": ["TRACKER_TOKEN"]}
 ]}
 ```
 
@@ -354,8 +383,10 @@ cancels, the server's questions, list changes and what it does not know. It is
 not a client of its own, so the program that starts it is what the server
 speaks to.
 
-- The token is read from `--token-env NAME` or `--token-file F` at each start,
-  one newline at its end cut, and sent as `Authorization: Bearer`. It is at
+- The token is read at each start, as a rule from `--token-env NAME`, a variable
+  of the workspace's environment, and else from `--token-file F`. A `--servers`
+  entry gets the variable as one of its [`secrets`](#a-servers-secrets). One
+  newline at the token's end is cut, and sent as `Authorization: Bearer`. It is at
   least 8 bytes, with no control character. Without either flag none is sent.
 - The token goes to the URL's scheme, host and port only. A redirect to another
   origin is refused, and nothing is sent there.
@@ -1409,7 +1440,8 @@ interactive shell. The server has that already from its own start.
 the remote, which a `bridge` entry of that `servers.json` names with
 `--token-file`. It needs no variable, and a new token is read at the bridge's
 next start. A variable has to be set where a login that is not interactive
-reads it, and the connection made anew after a change. With sshd's defaults:
+reads it, the entry naming it in its `secrets`, and the connection made anew
+after a change. With sshd's defaults:
 
 | Where it is set, on the remote | The server there has it |
 | --- | --- |

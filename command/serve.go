@@ -54,7 +54,7 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, vso serve
 	host := fs.String("host", "", "the machine the workspace is on, as the session records it: a host name or ssh alias, never user@, since it lands in session files a program may publish; the default for --kind local is this machine's host name, and for another kind none")
 	instance := fs.String("instance", "", "the file system's instance as the session records it: a container's ID, set when a restart gives a new file system")
 	project := fs.String("project", "", "the project's identity where --ref is not it, such as a box's name beside its image's digest; the default is the ref")
-	serversFile := fs.String("servers", "", "a JSON file declaring MCP servers a client may start, each run in --dir ({\"servers\":[{\"name\",\"description\",\"command\",\"args\",\"env\"}]}); needs --processes or --serve-servers; outside --dir, owned by this user and writable by no other; each command an absolute path or a bare name, of a program outside --dir; no secrets, since the client can run commands here")
+	serversFile := fs.String("servers", "", "a JSON file declaring MCP servers a client may start, each run in --dir ({\"servers\":[{\"name\",\"description\",\"command\",\"args\",\"env\"}]}); needs --processes or --serve-servers; outside --dir, owned by this user and writable by no other; each command an absolute path or a bare name, of a program outside --dir. A server's \"secrets\" name variables of this program's environment, which that server alone is given and whose values are redacted from what it writes; a server with one that is not set does not start; a command here that looks for one can still find it, as it runs as the same user")
 	serveServers := fs.Bool("serve-servers", false, "start the servers --servers declares and serve their tools among this server's, each as <server>__<tool>, for a client that does not start them itself; --servers then does not need --processes. Off by default. The start waits for the servers, "+proxyStart.String()+" at the most, and one that does not start is named in the place statement")
 	languageServers := fs.String("language-servers", "", "the language servers a query or language_server start may start, as a comma list of ecosystems ("+strings.Join(languageNames(), ", ")+") or all; empty offers no language tools. A language server runs the project's code to analyse it, so naming an ecosystem here is the consent to start its server; nothing starts one but a query or language_server start; needs a workspace that starts processes")
 	checksFile := fs.String("checks", "", "a JSON file naming checks the model may run in place ({\"checks\":{name:{plan,description}},\"check_kept_runs\":N,\"check_clip_bytes\":N}, the box config's shape): read once at start from this machine, outside --dir; each runs its plan's commands in --dir through the workspace, so its result says definitive:false; restore, remove, baseline and refuse_writes are refused. The file and its commands are out of reach of the file tools, not of bash, which runs as the same user on this machine; one serve process shares its check state across all its sessions")
@@ -161,6 +161,12 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, vso serve
 		s, err := loadServers(*serversFile, *dirFlag)
 		if err == nil {
 			_, err = resolveCommands(s, env, *dirFlag)
+		}
+		if err == nil {
+			_, _, err = serverSecrets(s)
+		}
+		if err == nil {
+			err = passedSecret(s, passEnv)
 		}
 		if err != nil {
 			fmt.Fprintf(std.Err, "%s: --servers %s: %v\n", name, *serversFile, err)
@@ -311,7 +317,9 @@ type ServeOptions struct {
 	// serve's --kind, --ref, --host, --instance and --project say; Kind empty is local.
 	Kind, Ref, Host, Instance, Project string
 	// Servers are the MCP servers a client may start (--servers' file); they need Processes or
-	// ServeServers. A nil slice declares none.
+	// ServeServers. A nil slice declares none. A server's Secrets are read from this process's
+	// environment, given to that server alone, and taken out of Env. A server with one that is
+	// not set, or too short to redact, does not start, and Stderr is told.
 	Servers []handshake.DeclaredServer
 	// ServeServers starts Servers and serves their tools among the offering's, each as
 	// <server>__<tool>, for a client that does not start them itself.
@@ -386,6 +394,8 @@ func (so ServeOptions) validate(o Options) (serveOptions, error) {
 		env = tools.DefaultEnv(nil)
 	}
 	var programs []string
+	var secrets [][]string
+	var lacking []error
 	if so.Servers != nil {
 		if !so.Processes && !so.ServeServers {
 			return bad("Servers needs Processes, through which a client starts a server, or ServeServers")
@@ -394,6 +404,10 @@ func (so ServeOptions) validate(o Options) (serveOptions, error) {
 		if programs, err = resolveCommands(so.Servers, env, dir); err != nil {
 			return bad("Servers: %v", err)
 		}
+		if secrets, lacking, err = serverSecrets(so.Servers); err != nil {
+			return bad("Servers: %v", err)
+		}
+		env = withoutSecrets(env, so.Servers)
 	} else if so.ServeServers {
 		return bad("ServeServers (--serve-servers) needs Servers (--servers)")
 	}
@@ -442,7 +456,7 @@ func (so ServeOptions) validate(o Options) (serveOptions, error) {
 	return serveOptions{
 		dir: dir, processes: so.Processes, maxRead: so.MaxRead, place: so.Place, observe: so.Observe, env: env, local: so.Local,
 		kind: kind, ref: ref, host: so.Host, instance: so.Instance, project: so.Project,
-		servers: so.Servers, programs: programs, serveServers: so.ServeServers, language: language, languageMax: so.LanguageMax,
+		servers: so.Servers, programs: programs, secrets: secrets, lacking: lacking, serveServers: so.ServeServers, language: language, languageMax: so.LanguageMax,
 		checks: checks, ecosystem: ecosystem, projectFile: so.ProjectFile, checkKept: kept, checkClip: clip, checkState: o.CheckStateDir, stderr: so.Stderr,
 	}, nil
 }
@@ -460,6 +474,8 @@ type serveOptions struct {
 	kind, ref, host, instance, project string
 	servers                            []handshake.DeclaredServer // nil is no declaration
 	programs                           []string                   // what each server's command names
+	secrets                            [][]string                 // each server's secrets, as NAME=value
+	lacking                            []error                    // why a server cannot be given its secrets, nil where it can
 	serveServers                       bool                       // serve the servers' tools too
 	language                           []string                   // the ecosystems whose language servers may start, resolved; none offers no language tools
 	languageMax                        int                        // the most language servers running at once; 0 is the library's default
@@ -576,11 +592,17 @@ func assemble(ctx context.Context, o Options, so serveOptions) (*assembled, erro
 		digest string
 	)
 	if so.servers != nil {
-		declared, err := declare(local, so.servers, so.programs)
+		declared, err := declare(local, so.servers, so.programs, so.secrets, so.lacking)
 		if err != nil {
 			return nil, errors.Join(err, local.Close())
 		}
 		ws, digest = declared, handshake.ServersDigest(so.servers)
+		// With ServeServers the start below fails, and says so.
+		for _, err := range so.lacking {
+			if err != nil && !so.serveServers && so.stderr != nil {
+				fmt.Fprintf(so.stderr, "%s: --servers: %v, so that server does not start\n", defaultName, err)
+			}
+		}
 	}
 	files := tools.NewFiles(ws)
 	sets, err := o.sets(ws, files)

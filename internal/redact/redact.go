@@ -8,6 +8,7 @@ package redact
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -116,6 +117,24 @@ func valuesOf(s workspace.OfferedServer) map[string]string {
 		}
 	}
 	return values
+}
+
+// Env is each of names with the value lookup gives it, as "NAME=value": what a
+// server that names them as secrets is given. A name that is not set, or whose
+// value cannot be redacted (Check), is an error that names it, and no value.
+func Env(names []string, lookup func(string) (string, bool)) ([]string, error) {
+	var env []string
+	for _, name := range names {
+		value, _ := lookup(name)
+		if value == "" {
+			return nil, fmt.Errorf("%s is not set", name)
+		}
+		if err := Check(value); err != nil {
+			return nil, fmt.Errorf("%s %w", name, err)
+		}
+		env = append(env, name+"="+value)
+	}
+	return env, nil
 }
 
 // New replaces every part (parts) of each of values, by the secrets' names, as
