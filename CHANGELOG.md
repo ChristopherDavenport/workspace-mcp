@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.39 - 2027-01-01
 
 - Added: `bridge [--token-env NAME | --token-file F] URL`, an MCP server over standard input and output that relays to the streamable HTTP server at URL, so that a server reached by URL is used from inside a workspace, over its network, with a token read there. A `--servers` entry can run it. The token goes to the URL's origin only and is replaced in what the bridge writes; its errors name the origin alone. The bridge sends nothing a second time, though a redirect the server answers with is followed: a tool call that failed says whether it was not sent, was refused, or may have run. No sign-in (OAuth). `command.Bridge` runs it.
 - Changed: a `--servers` entry may name `secrets`, variables of `serve`'s own environment that its server alone is given, where it was refused. No command or other server is given one, and what the server writes is redacted of them. One that is not set, or too short to redact, leaves its server declared and not startable, which `serve` says; the other servers work. A command in the workspace that looks for a value can still find it, as it runs as the same user. `handshake.DeclaredServer.Secrets` holds the names, which the declaration's digest covers when there are some; the digest of a declaration with none is as before.
