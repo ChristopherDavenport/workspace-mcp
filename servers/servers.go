@@ -152,16 +152,9 @@ func (s Server) secrets(ws workspace.Starter) ([]string, error) {
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
-	var env []string
-	for _, name := range s.Secrets {
-		value, _ := lookup(name)
-		if value == "" {
-			return nil, fmt.Errorf("%w %s is not set", ErrSecret, name)
-		}
-		if err := redact.Check(value); err != nil {
-			return nil, fmt.Errorf("%w %s %w", ErrSecret, name, err)
-		}
-		env = append(env, name+"="+value)
+	env, err := redact.Env(s.Secrets, lookup)
+	if err != nil {
+		return nil, fmt.Errorf("%w %w", ErrSecret, err)
 	}
 	return env, nil
 }

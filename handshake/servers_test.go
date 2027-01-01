@@ -30,6 +30,25 @@ func TestServersDigestIsOfTheCanonicalForm(t *testing.T) {
 	}
 }
 
+// TestServersDigestOfSecrets: the names of secrets are in the form, sorted, as
+// its last member, and an empty list is as none.
+func TestServersDigestOfSecrets(t *testing.T) {
+	const form = `[{"name":"a","description":"","command":"c","args":[],"env":[],"secrets":["A","B"]}]`
+	sum := sha256.Sum256([]byte(form))
+	s := []DeclaredServer{{Name: "a", Command: "c", Secrets: []string{"B", "A"}}}
+	if got, want := ServersDigest(s), "sha256:"+hex.EncodeToString(sum[:]); got != want {
+		t.Errorf("digest %s, want %s, of %s", got, want, form)
+	}
+	if !slices.Equal(s[0].Secrets, []string{"B", "A"}) {
+		t.Errorf("the caller's names were sorted: %q", s[0].Secrets)
+	}
+	none := []DeclaredServer{{Name: "a", Command: "c"}}
+	empty := []DeclaredServer{{Name: "a", Command: "c", Secrets: []string{}}}
+	if ServersDigest(none) != ServersDigest(empty) {
+		t.Error("an empty list of secrets changes the digest")
+	}
+}
+
 // TestServersDigestChangesWithEachMemberAndNotWithOrder: every member of a
 // server, and the set of servers, change the digest; the order of the servers
 // does not.
@@ -59,6 +78,9 @@ func TestServersDigestChangesWithEachMemberAndNotWithOrder(t *testing.T) {
 			return s
 		}},
 		{"a variable's value", func(s []DeclaredServer) []DeclaredServer { s[0].Env["MODE"] = "rw"; return s }},
+		{"a secret", func(s []DeclaredServer) []DeclaredServer { s[0].Secrets = []string{"T"}; return s }},
+		{"a secret's name", func(s []DeclaredServer) []DeclaredServer { s[0].Secrets = []string{"U"}; return s }},
+		{"two secrets", func(s []DeclaredServer) []DeclaredServer { s[0].Secrets = []string{"T", "U"}; return s }},
 		{"a server removed", func(s []DeclaredServer) []DeclaredServer { return s[:1] }},
 		{"a server added", func(s []DeclaredServer) []DeclaredServer {
 			return append(s, DeclaredServer{Name: "z", Command: "z"})

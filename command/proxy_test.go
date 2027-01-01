@@ -329,7 +329,7 @@ func TestAServersToolsAreCapped(t *testing.T) {
 	}
 	defer local.Close()
 	s := declaredSelf(t, "many", "many")
-	ws, err := declare(local, []handshake.DeclaredServer{s}, []string{s.Command})
+	ws, err := declare(local, []handshake.DeclaredServer{s}, []string{s.Command}, [][]string{nil}, []error{nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +377,7 @@ func TestASilentServerDoesNotHoldServe(t *testing.T) {
 	}
 	defer local.Close()
 	s := declaredSelf(t, "mute", "silent")
-	ws, err := declare(local, []handshake.DeclaredServer{s}, []string{s.Command})
+	ws, err := declare(local, []handshake.DeclaredServer{s}, []string{s.Command}, [][]string{nil}, []error{nil})
 	if err != nil {
 		t.Fatal(err)
 	}

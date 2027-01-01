@@ -8,8 +8,8 @@
 // teaches a model to call it. The command line is built by the bundle
 // package with toolbundle; see its documentation for what it leaves out.
 //
-// serve and box are package command's, which a program links to offer the
-// same under a command of its own.
+// serve, box and bridge are package command's, which a program links to offer
+// the same under a command of its own.
 //
 // A stop signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) ends the call or the
 // server that is running, and the processes it started with it. SIGHUP is not
@@ -66,7 +66,7 @@ func run(args []string) int {
 	// The bundle's tools act in the current directory. Its workspace is
 	// closed once the program has returned, so a process a bash call left
 	// running ends with the call.
-	b, ws, err := bundle.Standard(".", serveCommand(), boxCommand())
+	b, ws, err := bundle.Standard(".", serveCommand(), boxCommand(), bridgeCommand())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "workspace-mcp: %v\n", err)
 		return 1
@@ -88,7 +88,7 @@ func run(args []string) int {
 }
 
 // commandsLine names the commands the usage does not list.
-const commandsLine = "Also: serve, which serves the tools over MCP on standard input and output (serve --help lists its flags), box, which serves a box over MCP the same way (box --help lists its flags), and export-skill <dir>, which writes the Agent Skill."
+const commandsLine = "Also: serve, which serves the tools over MCP on standard input and output (serve --help lists its flags), box, which serves a box over MCP the same way (box --help lists its flags), bridge, which relays MCP to a server at a URL (bridge --help lists its flags), and export-skill <dir>, which writes the Agent Skill."
 
 // usageRequest reports whether args asks for the usage: no command at all,
 // or help with no tool named.
@@ -116,6 +116,17 @@ func boxCommand() toolbundle.Command {
 		Name: "box",
 		Run: func(ctx context.Context, p toolbundle.Program, args []string) int {
 			return command.Box(ctx, args, stdio(p), command.Options{})
+		},
+	}
+}
+
+// bridgeCommand is the bridge command as a command of the bundle
+// (command.Bridge), which ends with standard input or its context.
+func bridgeCommand() toolbundle.Command {
+	return toolbundle.Command{
+		Name: "bridge",
+		Run: func(ctx context.Context, p toolbundle.Program, args []string) int {
+			return command.Bridge(ctx, args, stdio(p), command.Options{})
 		},
 	}
 }

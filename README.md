@@ -97,6 +97,7 @@ workspace-mcp serve [--dir D] [--processes] [--max-read N] [--place F | --place-
                     [--pass-env NAME]... [--servers F [--serve-servers]]
                     [--holds]
 workspace-mcp box --config F [--dir D] [--max-read N] [--allow-rw] [--allow-persistent]
+workspace-mcp bridge [--token-env NAME | --token-file F] URL
 workspace-mcp <tool> [flags]        read, write, edit, glob, grep, ls or bash
 workspace-mcp export-skill <dir>    write <dir>/workspace-mcp/SKILL.md
 workspace-mcp facts <tool> [flags]  what a call would touch
@@ -278,9 +279,9 @@ object, with no unknown field and nothing after it:
 
 A name is 1 to 32 lowercase letters, digits and inner hyphens, given once, and
 `command` is required. Each server runs in `--dir`, with the environment the
-tools' processes have and `env` over it. `env` holds no secret: a client of
-this server can run commands in the same workspace and read it, so an entry
-with `secrets` is refused. The file says which programs run, so it must lie
+tools' processes have and `env` over it. `env` is for what is not secret, since
+it is part of the declaration; a token goes in `secrets`
+([below](#a-servers-secrets)). The file says which programs run, so it must lie
 outside `--dir`, be a regular file and not a link, be owned by the user running
 `serve`, and be writable by no group or other. The server's offering carries a
 digest of the whole declaration (commands, arguments and variables included),
@@ -298,6 +299,34 @@ from its working directory (`python -m`, a config file there) runs what the
 tools may have written: declare only programs that do not. A program that looks
 up another by name, as a `#!/usr/bin/env` script does, searches the whole
 `PATH`, so keep relative entries and entries inside `--dir` out of it.
+
+#### A server's secrets
+
+`secrets` names variables of `serve`'s own environment that one server needs:
+
+```json
+{"servers": [
+  {"name": "tracker", "command": "/usr/bin/tracker-mcp", "secrets": ["TRACKER_TOKEN"]}
+]}
+```
+
+- Each is read when `serve` starts. One that is not set, or has no line of 8
+  bytes or more, stops its server alone: the server is still declared, starting
+  it fails with an error that names the variable, and `serve` says so once on
+  standard error (with `--serve-servers`, in the place statement too, among the
+  servers left out). What is wrong in the file ends `serve`: a name that is no
+  variable's, one named twice, one in `env` too, one `--pass-env` names.
+- That server is given it. The tools' commands, the process methods and the
+  other servers are not, whatever the name looks like, so `--pass-env` may not
+  name it; nor may the entry's `env`.
+- What the server writes, on standard output and standard error, has each value
+  replaced by `[REDACTED NAME]`. This is a backstop: a value it encodes
+  otherwise passes.
+- The digest covers the names, and no value.
+
+A client that can run commands here runs them as the same user as the servers, so
+a command that looks for a value can still find it, in `/proc` for one. `secrets`
+keeps it from being handed out and from the record, and promises no more.
 
 #### Their tools for any client
 
@@ -333,6 +362,61 @@ starts the servers with `serve` and offers their tools beside the others, each a
 - The servers end with `serve`, and what they started with them, but for a process
   that left its server's process group (`setsid`), which is left running. A `serve`
   that is killed (`SIGKILL`) ends none of them.
+
+#### A server reached by URL
+
+`workspace-mcp bridge URL` is an MCP server over standard input and output that
+is the streamable HTTP server at URL. Declared with `--servers`, it makes that
+server one of the workspace's: the requests leave from the workspace, over its
+network, and the token is read there.
+
+```json
+{"servers": [
+  {"name": "tracker", "command": "workspace-mcp",
+   "args": ["bridge", "--token-env", "TRACKER_TOKEN", "https://mcp.example.com/mcp"],
+   "secrets": ["TRACKER_TOKEN"]}
+]}
+```
+
+The bridge passes the messages on as they are, both ways: calls, progress,
+cancels, the server's questions, list changes and what it does not know. It is
+not a client of its own, so the program that starts it is what the server
+speaks to.
+
+- The token is read at each start, as a rule from `--token-env NAME`, a variable
+  of the workspace's environment, and else from `--token-file F`. A `--servers`
+  entry gets the variable as one of its [`secrets`](#a-servers-secrets). One
+  newline at the token's end is cut, and sent as `Authorization: Bearer`. It is at
+  least 8 bytes, with no control character. Without either flag none is sent.
+- The token goes to the URL's scheme, host and port only. A redirect to another
+  origin is refused, and nothing is sent there.
+- The token is replaced by `[REDACTED token]` in what the bridge writes, should
+  the server quote it. A value the server writes in another encoding passes.
+- The bridge's errors name the URL's origin, never its path or query, which may
+  hold keys. The URL is a plain argument of the entry, so a key in it is in the
+  declaration and in the process list: give a secret as the token.
+- `http` and `https` are both taken. Over `http` the token travels in the
+  clear, to a proxy too. The proxy variables of the environment
+  (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) hold, which in a box are the network.
+- On a 401 the bridge ends, and a client that is still connecting is given the
+  reason as the answer to its `initialize`. What reads a new token depends on
+  where the old one came from: a `--token-file` is read by the next start, but a
+  variable is what the bridge was started with, so a new value takes effect only
+  when what serves the workspace is started again with it.
+- The bridge also ends when the server no longer has the session, when the
+  stream of a call is cut and cannot be resumed, and when standard input ends, after ending the session. Calls still open then are
+  dropped, unanswered.
+- The bridge sends nothing a second time; a server's own 307 or 308 to its own
+  origin has the POST sent again. A tool call that failed says which it was: not
+  sent to the server, refused by it (so it did not run), or possibly run, when
+  its answer was lost on the way.
+- Calls are sent beside one another, so they may reach the server in another
+  order than they were made.
+- What the server says with no call open comes on a stream of its own, opened
+  before the server is told that the session is initialized. A server that
+  offers none (405) is left alone; another refusal is logged once. An event too
+  long to take is logged and skipped.
+- It does no sign-in (OAuth) and speaks no HTTP+SSE of before 2025-03-26.
 
 The one-call form is a toolbundle program (package `bundle`). It acts in the
 current directory, and each call is its own process, so `background` is left
@@ -1351,6 +1435,22 @@ the flag, and `PassEnv` does not go with it.
 credentials, `SSH_CLIENT` and `SSH2_CLIENT`: with either, a command's bash reads
 `~/.bashrc` again, and with it what the file exports above its test for an
 interactive shell. The server has that already from its own start.
+
+**A token for a server on the remote.** The plain way is a file of mode 0600 on
+the remote, which a `bridge` entry of that `servers.json` names with
+`--token-file`. It needs no variable, and a new token is read at the bridge's
+next start. A variable has to be set where a login that is not interactive
+reads it, the entry naming it in its `secrets`, and the connection made anew
+after a change. With sshd's defaults:
+
+| Where it is set, on the remote | The server there has it |
+| --- | --- |
+| `/etc/environment` (root) | yes |
+| `~/.zshenv`, for a zsh user | yes |
+| `~/.bashrc`, above its test for an interactive shell, for a bash user | yes |
+| lower in `~/.bashrc`, `~/.profile`, `~/.zshrc`, `~/.zprofile` | no |
+| `~/.ssh/environment` (`PermitUserEnvironment` is off) | no |
+| this machine, sent by `SSHOptions.Env` or `SendEnv` | only what sshd's `AcceptEnv` takes, such as `LANG` and `LC_*` |
 
 **How it ends.** Closing the connection closes the server's standard input,
 which ends it and the processes it started (but for those of a hold, which stay

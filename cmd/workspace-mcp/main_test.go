@@ -154,6 +154,13 @@ func TestServeCommandIsNamedServe(t *testing.T) {
 	}
 }
 
+// TestBridgeCommandIsNamedBridge: the bundle's command that relays is named bridge.
+func TestBridgeCommandIsNamedBridge(t *testing.T) {
+	if got := bridgeCommand().Name; got != "bridge" {
+		t.Errorf("command named %q, want bridge", got)
+	}
+}
+
 // TestBoxCommandIsNamedBox: the bundle's command that serves a box is named box.
 func TestBoxCommandIsNamedBox(t *testing.T) {
 	if got := boxCommand().Name; got != "box" {
