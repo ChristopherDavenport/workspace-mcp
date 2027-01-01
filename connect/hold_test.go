@@ -449,6 +449,10 @@ func TestARefusedJoinIsFinal(t *testing.T) {
 		"no reason, as an ssh script's": {func(*testing.T) (sdk.Transport, error) {
 			return nil, refusedStart(errors.New("there is no directory to serve"))
 		}, "", agenttool.ErrTaskDetached},
+		// As Dialer documents for one of a caller's own.
+		"a Dialer's own": {func(*testing.T) (sdk.Transport, error) {
+			return nil, fmt.Errorf("the workspace is another's now: %w", ErrRefused)
+		}, "", agenttool.ErrTaskDetached},
 		"too many holds": {func(*testing.T) (sdk.Transport, error) { return there.dial(context.Background()) }, handshake.HoldCap, agenttool.ErrTaskLost},
 		"one not known":  {func(t *testing.T) (sdk.Transport, error) { return refusing(t, "hold-unheard-of"), nil }, "hold-unheard-of", agenttool.ErrTaskDetached},
 	} {

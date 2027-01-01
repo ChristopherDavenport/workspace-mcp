@@ -196,6 +196,14 @@ func (o ConnectOptions) questions() mcpclient.Option {
 // Remote makes: the first, and each one after the last was lost. A
 // command's is a new process started as the first was; a URL's is a
 // new client of the same endpoint.
+//
+// A Dialer that finds there is to be no further connection, as when the
+// workspace has been given to another, returns an error that is ErrRefused
+// (errors.Is). A Remote with a hold then stops: it does not dial again, each
+// later request is that refusal, and its open tasks end detached. Another
+// error of a Dialer is taken for a workspace not reached, which is tried
+// again (ErrUnreachable). A Remote with no hold dials again at its next
+// request, whatever the error was.
 type Dialer func(ctx context.Context) (sdk.Transport, error)
 
 // Connect dials and connects, which makes a Dialer a transport: one that dials
