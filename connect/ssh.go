@@ -33,9 +33,10 @@ import (
 //
 // with --processes, --kind=local and --host=t.Host. The connection's end
 // closes the server's standard input, which ends it and the processes it
-// started, and, if ssh does not then exit, ssh is terminated and then
-// killed. A network that drops is noticed within ServerAlive's bound at this
-// end, and the server on the remote ends when its sshd notices.
+// started (but for those of a hold, with o.Holds), and, if ssh does not then
+// exit, ssh is terminated and then killed. A network that drops is noticed
+// within ServerAlive's bound at this end, and the server on the remote ends
+// when its sshd notices.
 //
 // The first connection probes the remote and chooses the program p says it
 // runs, copying p.File there when the remote's cache does not hold it. Later
@@ -63,6 +64,9 @@ func (d *sshDialer) check() error {
 	}
 	if err := checkShellValue("project", d.o.Project); err != nil {
 		return err
+	}
+	if d.o.Holds && len(d.o.PassEnv) > 0 {
+		return errors.New("pass-env does not go with holds: held work outlives the connection and has no variable of it")
 	}
 	for _, name := range d.o.PassEnv {
 		if name == "" || strings.ContainsFunc(name, func(r rune) bool { return r == '=' || r == ',' || unicode.IsSpace(r) }) {
@@ -150,6 +154,10 @@ const languageUnsupported = 67
 // whose serve lacks --ecosystem-checks or --checks, when one is asked for.
 const checksUnsupported = 68
 
+// holdsUnsupported is the serve script's exit status for a remote program
+// whose serve has no --holds flag, when holds are asked for.
+const holdsUnsupported = 69
+
 // readyLine is what the serve script says just before it becomes the server.
 const readyLine = "ws-ready"
 
@@ -183,6 +191,9 @@ func (d *sshDialer) serveScript(c *sshChosen) (string, error) {
 	if d.o.Checks != "" {
 		words += " " + q.quote("checks file", "--checks="+d.o.Checks)
 	}
+	if d.o.Holds {
+		words += " --holds"
+	}
 	s := []string{
 		"set -f",
 		"p=" + q.quote("program", c.program),
@@ -196,7 +207,7 @@ func (d *sshDialer) serveScript(c *sshChosen) (string, error) {
 		s = append(s, "s=$("+c.hasher+` < "$p")`,
 			`[ "${s%% *}" = `+q.quote("checksum", c.sum)+` ] || { echo "$p: the cached copy has changed" >&2; exit 127; }`)
 	}
-	if len(d.o.LanguageServers) > 0 || len(d.o.EcosystemChecks) > 0 || d.o.Checks != "" {
+	if len(d.o.LanguageServers) > 0 || len(d.o.EcosystemChecks) > 0 || d.o.Checks != "" || d.o.Holds {
 		// A program too old to know a flag is found out before anything runs: its
 		// serve -h, which prints the flags and serves nothing, does not name it.
 		probe := `"$p"`
@@ -212,6 +223,9 @@ func (d *sshDialer) serveScript(c *sshChosen) (string, error) {
 		}
 		if d.o.Checks != "" {
 			s = append(s, `case "$h" in *" -checks"*) ;; *) echo "$p: this program does not serve a checks file (its serve has no --checks flag)" >&2; exit `+strconv.Itoa(checksUnsupported)+`;; esac`)
+		}
+		if d.o.Holds {
+			s = append(s, `case "$h" in *" -holds"*) ;; *) echo "$p: this program keeps no work beyond a connection (its serve has no --holds flag)" >&2; exit `+strconv.Itoa(holdsUnsupported)+`;; esac`)
 		}
 	}
 	s = append(s,
@@ -437,6 +451,8 @@ func (s *sshStream) ended() error {
 		return refusedStart(s.d.errorf(stderr, "the remote program does not serve language tools: %w", exit))
 	case checksUnsupported:
 		return refusedStart(s.d.errorf(stderr, "the remote program does not serve the checks flags asked for: %w", exit))
+	case holdsUnsupported:
+		return refusedStart(s.d.errorf(stderr, "the remote program keeps no work beyond a connection: %w", exit))
 	}
 	return s.d.failure("the server ended before it answered", exit, stderr)
 }

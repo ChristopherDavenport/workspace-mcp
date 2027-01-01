@@ -444,6 +444,7 @@ func TestARefusedJoinIsFinal(t *testing.T) {
 		reason string
 		end    error
 	}{
+		"a holder's":  {func(t *testing.T) (sdk.Transport, error) { return refusing(t, handshake.HoldServer), nil }, handshake.HoldServer, agenttool.ErrTaskDetached},
 		"other terms": {func(t *testing.T) (sdk.Transport, error) { return refusing(t, handshake.HoldTerms), nil }, handshake.HoldTerms, agenttool.ErrTaskDetached},
 		"no reason, as an ssh script's": {func(*testing.T) (sdk.Transport, error) {
 			return nil, refusedStart(errors.New("there is no directory to serve"))
@@ -641,6 +642,40 @@ func TestACancelDoesNotWaitForAWorkspaceNotReached(t *testing.T) {
 			t.Errorf("%v", err)
 		}
 	})
+}
+
+// A server that answers that it did not reach what holds the work has not been
+// reached for the work: the bound of an unreachable one runs, and its tasks
+// then end lost.
+func TestAHolderNotReachedForTheBoundLosesTheTasks(t *testing.T) {
+	t.Parallel()
+	const bound = 500 * time.Millisecond
+	h := newHolding(t, &offer.HoldOptions{Idle: 50 * time.Millisecond, Working: bound})
+	box := &pipeBox{t: t, srvs: []connector{h.srv}}
+	var dials atomic.Int64
+	r, err := Dial(context.Background(), func(ctx context.Context) (sdk.Transport, error) {
+		if dials.Add(1) == 1 {
+			return box.dial(ctx)
+		}
+		return refusing(t, handshake.HoldUnreachable), nil
+	}, ConnectOptions{Name: "test", Version: "test", Hold: "h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	task, _ := h.start(r, "one")
+	from := time.Now()
+	box.cut(0)
+	st := finished(t, task)
+	if !errors.Is(st.Err, agenttool.ErrTaskLost) || !errors.Is(st.Err, ErrUnreachable) || errors.Is(st.Err, ErrRefused) {
+		t.Fatalf("the task: %s %v, want lost, unreachable", st.Status, st.Err)
+	}
+	if took := time.Since(from); took < bound {
+		t.Errorf("given up after %v", took)
+	}
+	if _, err := r.Facts(context.Background(), Call{Tool: "ls", Call: agenttool.Call{Args: []byte(`{}`)}}); !errors.Is(err, ErrUnreachable) {
+		t.Errorf("the next request: %v", err)
+	}
 }
 
 // The bound of an unreachable workspace is counted from when it was last
@@ -1037,7 +1072,8 @@ func TestAHoldFoundWithAnotherReadLimitIsSaid(t *testing.T) {
 	}
 }
 
-// A first connection tells a refusal from an executor not reached.
+// A first connection tells a refusal from an executor not reached, and a redial
+// goes on trying where the server says it did not reach what holds the work.
 func TestRefusedAndUnreachableAreToldApart(t *testing.T) {
 	t.Parallel()
 	o := ConnectOptions{Name: "test", Version: "test", Hold: "h"}
@@ -1048,6 +1084,9 @@ func TestRefusedAndUnreachableAreToldApart(t *testing.T) {
 		"refused": {func(t *testing.T) Dialer {
 			return func(context.Context) (sdk.Transport, error) { return refusing(t, handshake.HoldTerms), nil }
 		}, ErrRefused, ErrUnreachable},
+		"the holder not reached": {func(t *testing.T) Dialer {
+			return func(context.Context) (sdk.Transport, error) { return refusing(t, handshake.HoldUnreachable), nil }
+		}, ErrUnreachable, ErrRefused},
 		"no transport": {func(*testing.T) Dialer {
 			return func(context.Context) (sdk.Transport, error) { return nil, errors.New("no route") }
 		}, ErrUnreachable, ErrRefused},
@@ -1063,6 +1102,28 @@ func TestRefusedAndUnreachableAreToldApart(t *testing.T) {
 			}
 		})
 	}
+	t.Run("tried again", func(t *testing.T) {
+		h := newHolding(t, &offer.HoldOptions{})
+		box := &pipeBox{t: t, srvs: []connector{h.srv}}
+		var dials atomic.Int64
+		r, err := Dial(context.Background(), func(ctx context.Context) (sdk.Transport, error) {
+			if dials.Add(1) == 2 {
+				return refusing(t, handshake.HoldUnreachable), nil
+			}
+			return box.dial(ctx)
+		}, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { r.Close() })
+		task, _ := h.start(r, "one")
+		box.cut(0)
+		h.end("one")
+		succeeded(t, task, "one-ended")
+		if n := dials.Load(); n != 3 {
+			t.Errorf("dialed %d times, want 3", n)
+		}
+	})
 }
 
 // A workspace that is reached and does not hand a task over, for as long as the

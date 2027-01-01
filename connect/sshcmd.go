@@ -55,6 +55,23 @@ type SSHOptions struct {
 	// Not passed, on purpose: --project-file (a project's file needs an ask
 	// that the remote cannot make) and --servers; that is decided later.
 	Checks string
+	// Holds has the remote keep a session's work beyond its connection (serve
+	// --holds), for a Remote that asks for a hold (ConnectOptions.Hold): a
+	// dropped ssh connection, or this program's end, leaves the work running in
+	// a holder process on the remote, and the next dial with the same hold finds
+	// it. The holder's commands have the remote's environment as the first
+	// connection's serve had it, less credentials and what is one connection's
+	// (SSH_*, DISPLAY and the like), so Holds does not go with PassEnv. This
+	// package sends the remote no variable; the user's ssh configuration may
+	// send some (SendEnv, by default LANG and LC_* on many systems; SetEnv), and
+	// those stay with the held work. The remote's program must have the flag.
+	// Every dial for a directory asks with the same options while its holder has
+	// a connection or work running, Target.Host among them: a holder of other
+	// options, or of another version of the program, refuses (Reason is
+	// hold-server). The holds' bounds are offer's defaults. A remote whose
+	// systemd kills a user's processes at logout (KillUserProcesses=yes, without
+	// linger) ends the holder with the connection.
+	Holds bool
 	// Env is added to the local ssh's environment, each NAME=value, for a
 	// ProxyCommand or a cloud profile. ssh otherwise gets HOME, PATH,
 	// SSH_AUTH_SOCK, USER and the locale, and nothing else of this

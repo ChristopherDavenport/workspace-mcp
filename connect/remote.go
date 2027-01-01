@@ -860,7 +860,7 @@ func (r *Remote) redial(a *attempt, old *conn) {
 	case errors.Is(err, ErrTaken):
 		err = finalError{said(ErrTaken.Error(), ErrTaken, ErrRefused, err)}
 		r.refused = err
-	case asked != nil && (errors.Is(err, ErrRefused) || Reason(err) != ""):
+	case asked != nil && (errors.Is(err, ErrRefused) || Reason(err) != "" && Reason(err) != handshake.HoldUnreachable):
 		err = finalError{said("the workspace refused to take this program back: "+words(err), ErrRefused, err)}
 		r.refused = err
 	case answered(err):
@@ -972,10 +972,11 @@ func unreached(ctx context.Context, err error) error {
 
 // answered says err has an answer of the executor's, which it was therefore
 // reached for: a JSON-RPC error that is not one the SDK makes of the connection
-// (client closing, server closing, rejected by the transport).
+// (client closing, server closing, rejected by the transport), nor the server's
+// saying that it did not reach what holds the work (handshake.HoldUnreachable).
 func answered(err error) bool {
 	var j *jsonrpc.Error
-	return errors.As(err, &j) && j.Code != -32003 && j.Code != -32004 && j.Code != -32005
+	return !errors.Is(err, ErrUnreachable) && errors.As(err, &j) && j.Code != -32003 && j.Code != -32004 && j.Code != -32005
 }
 
 // saidError is one sentence for a person or a model to read, with what

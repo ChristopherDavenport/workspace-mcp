@@ -95,6 +95,7 @@ time from a shell, for a host that gives a model a shell but no MCP.
 workspace-mcp serve [--dir D] [--processes] [--max-read N] [--place F | --place-json J] [--observe]
                     [--kind K] [--ref R] [--host H] [--instance I] [--project P]
                     [--pass-env NAME]... [--servers F [--serve-servers]]
+                    [--holds]
 workspace-mcp box --config F [--dir D] [--max-read N] [--allow-rw] [--allow-persistent]
 workspace-mcp <tool> [flags]        read, write, edit, glob, grep, ls or bash
 workspace-mcp export-skill <dir>    write <dir>/workspace-mcp/SKILL.md
@@ -159,24 +160,84 @@ runs, so pass only what is not secret.
 
 ### Holds
 
-A connection's end ends what its session runs. A client may ask a server that
-offers holds (`offer.ServeOptions.Holds`) for a **hold** instead
-(`connect.ConnectOptions.Hold`, an id it chooses): the session's tools, the
-processes they started and their tasks then outlast the connection, and a later
-connection that asks for the same id finds them. A call in the foreground still
-ends with its connection.
+A connection's end ends what its session runs. With `--holds` a client may ask
+for a **hold** instead (`connect.ConnectOptions.Hold`, an id it chooses): the
+session's tools, the processes they started and their tasks then outlast the
+connection, and a later connection that asks for the same id finds them. A call
+in the foreground still ends with its connection.
+
+The program a client starts is then only the connection. It passes its standard
+input and output, byte for byte, to one **holder** process for `--dir`, however
+that is spelled, which the first such `serve` starts and which ends once it has
+no connection and no hold. The holder is in a session of its own, with none of
+its starter's descriptors, and listens on a unix socket in a directory only you
+enter (`workspace-mcp/hold` under your cache directory, or
+`/tmp/workspace-mcp-hold-<uid>` where nothing can be made there, as for a
+container's user with no home, or the path is too long for a socket; beside the
+socket are its lock, with its process id, and its log). A `serve` that cannot
+reach or start a holder tells its client why (`hold-unreachable`). What to know
+of it:
+
+- **One place for each directory.** A `serve` passes to a holder that runs in
+  either of those two places before it starts one, so one whose cache directory
+  can no longer be written still finds it. Where the cache directory is goes by
+  `HOME` and `XDG_CACHE_HOME`, and a `serve` with others cannot know where it
+  was: **they are to be the same for every `serve --holds` of a directory**, or
+  there are two holders, each with its own holds. Where another user has made
+  `/tmp/workspace-mcp-hold-<uid>` first, it is not used, and a `serve` that
+  needs it fails, saying so.
+- **Environment.** Held work has the environment of the `serve` that started the
+  holder, as every `serve`'s commands have it (`tools.DefaultEnv`, without
+  credentials), less what belongs to one connection or terminal: `SSH_*`,
+  `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_SESSION_*`,
+  `XDG_RUNTIME_DIR`, `XDG_SEAT`, `XDG_VTNR`, `DBUS_SESSION_BUS_ADDRESS`,
+  `TERM`, `TMUX` and the like. A workspace's own variables, such as a
+  container's `GOFLAGS`, are there. A `serve` cannot tell them from its
+  starter's, so **whoever starts one with `--holds` passes it nothing of its
+  own**: what is passed stays with the held work, for every later connection.
+  `connect.SSH` passes none; an ssh configuration's `SendEnv` (on many systems
+  `LANG` and `LC_*`) and `SetEnv` do. `--pass-env` does not go with `--holds`.
+- **One set of options.** A `serve` of the same directory must ask with the same
+  flags, and the same contents of the files they name, as the one that started
+  the holder, and be the same program. A holder that has no connection and no
+  work running gives way to one that differs, as after an upgrade: it ends,
+  with its holds and the results they kept, ones nobody has read among them,
+  and the new one starts its own. A
+  holder in use refuses it, as a refusal of the hold a client reads
+  (`hold-server`), with what differs and the holder's process id. Files read at
+  start (`--checks`, `--servers`, `--project-file`) are as the holder read them.
+- **Bounds.** A hold with no connection is kept for an hour with nothing to keep,
+  and for 24 hours while its work runs. A result is seen once a connection that
+  has the hold sends a request after it ended, which one that is only not yet
+  known to be dead does not: a seen result is kept for an hour after the last
+  connection leaves, any other for 24 hours from its end, and none longer than
+  that under a connection that stays. At 64 holds a new one ends the one left
+  longest with no running work. A Go program sets these
+  (`offer.HoldOptions`); `serve` has no flags for them.
+- **Ending.** A client ends its hold (`connect.Remote.End`). A stop signal to
+  the holder ends every hold and its work. The holds of a directory that has
+  been removed can be ended only so: a `serve` of it does not start.
+- A container wants an init (`docker run --init`): the holder outlives the
+  `serve` that started it, and without an init nothing reaps it when it ends.
+- **The boundary is your account.** A hold's id is no secret, and the socket
+  asks for none: whoever runs as you, the commands a model runs among them, can
+  reach the holder, take or end any hold whose id it has, and start work in it.
+- A system whose systemd kills a user's processes at logout
+  (`KillUserProcesses=yes`, without linger) ends the holder with the connection.
+- The process methods' processes (`--processes`) are still the connection's.
 
 `Close` leaves the hold and `Remote.End` ends it. A `connect.Remote` that joins
-again and is refused (`connect.ErrRefused`), the hold taken (`connect.ErrTaken`)
-among them, does not try again: its open tasks end detached, since the workspace
-has them, or lost where there is no room for the hold, which is then gone. While
-the workspace cannot be reached (`connect.ErrUnreachable`) its open tasks wait,
-for `ConnectOptions.RejoinFor`, by default as long as the hold keeps running
-work (24 hours), counted from when the workspace was last reached, and then end
-as lost, saying that it was not reached. That bounds the tasks and not the
+again and is refused (`connect.ErrRefused`), the hold taken
+(`connect.ErrTaken`) or a holder that does not take it among them, does not try
+again: its open tasks end detached, since the workspace has them, or lost where
+there is no room for the hold, which is then gone. While the workspace cannot
+be reached (`connect.ErrUnreachable`) its open tasks wait, for
+`ConnectOptions.RejoinFor`, by default as long as the hold keeps running work
+(24 hours), counted from when the workspace was last reached, and then end as
+lost, saying that it was not reached. That bounds the tasks and not the
 `Remote`: its next call dials again, as the same client, so a hold another
-program has joined meanwhile is still refused (`connect.ErrTaken`), and one that
-has ended is made anew. A call or a command that was not sent because the
+program has joined meanwhile is still refused (`connect.ErrTaken`), and one
+that has ended is made anew. A call or a command that was not sent because the
 workspace is away says that it did not run.
 
 A join that finds the hold gone ends the tasks as lost, and ends what their
@@ -190,12 +251,12 @@ the hold's bound for running work passes with no connection. `ResumeTask` with
 its record finds it again; a session that takes tasks has no other way to it
 through `background`, which only starts.
 
-An executor that is alive and says nothing is noticed. The `Remote` pings a
+A holder that is alive and says nothing is noticed. The `Remote` pings a
 connection that has a hold (`ConnectOptions.KeepAlive`, every 15 seconds by
 default) and gives up on one that answers nothing for a minute, calls in flight
 or not: long, since giving up fails the calls in flight, and an executor may be
 slow under what it builds. `Close` and `End` wait on such a link no longer than
-bounds of their own. Over HTTP a silent executor is not noticed.
+bounds of their own. Over HTTP a silent holder is not noticed.
 
 A `Remote` without a hold is pinged only when `KeepAlive` is set, and then only
 over HTTP or where the protocol is older than 2026-07-28: the SDK does not
@@ -1283,6 +1344,8 @@ machine, which the remote's serve refuses inside the served directory. The probe
 looks for `ecosystem-checks` and the `-checks` flag line in `serve -h` only when the field is set (the remote's serve decides which ecosystem names it knows);
 the checks run on the remote in place and are never definitive. `--project-file`
 and `--servers` are not passed (a project's file needs an ask the remote cannot make).
+`SSHOptions.Holds` adds `--holds` ([Holds](#holds)): the remote's program must have
+the flag, and `PassEnv` does not go with it.
 
 **What a command there is not given.** Besides the variables that look like
 credentials, `SSH_CLIENT` and `SSH2_CLIENT`: with either, a command's bash reads
@@ -1290,7 +1353,8 @@ credentials, `SSH_CLIENT` and `SSH2_CLIENT`: with either, a command's bash reads
 interactive shell. The server has that already from its own start.
 
 **How it ends.** Closing the connection closes the server's standard input,
-which ends it and the processes it started; an ssh that does not then exit is
+which ends it and the processes it started (but for those of a hold, which stay
+on the remote for the next connection); an ssh that does not then exit is
 terminated and then killed. A network that drops ends ssh at this end within
 `ServerAliveInterval` times `ServerAliveCountMax` (about 45 seconds with the
 defaults), and the server on the remote ends, with the processes it started,

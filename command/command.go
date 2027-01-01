@@ -87,7 +87,9 @@ type Options struct {
 	// {"workspace-mcp"} for "dax workspace-mcp"; none for workspace-mcp
 	// itself. A box runs this binary again, as the offering in a place
 	// (<binary> Self... serve) and as its egress sidecar (<binary> Self...
-	// box egress).
+	// box egress). serve --holds runs it again too, as the holder (<binary>
+	// Self... serve, with the socket), which must reach Main or Serve with
+	// these Options.
 	Self []string
 
 	// Docker runs the box's docker commands, the maker's, the units' and the

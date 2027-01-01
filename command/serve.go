@@ -61,6 +61,7 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, vso serve
 	projectFile := fs.String("project-file", "off", "on or off (the default): read workspace.md files in --dir at start: the checks they declare (run in place as you, over files this session can write: never definitive, and the first line of each check's claim is check:project:<hash of the file>, so a harness can ask before running a changed file) and their text, which is shown with the place statement as the project's. Off by default because a served directory has no one to ask: turning it on is the consent to run the commands a workspace.md names. Services a workspace.md names are never started here. Your --checks and the shipped ecosystem checks win over a project's check of the same name")
 	ecoChecks := fs.String("ecosystem-checks", "", "the ecosystems (go, rust, typescript, python, or all; a comma list) whose checks to derive from the projects in --dir, with no config: go-test and go-vet for a Go module. They run in place, through the workspace, on this machine as you, over files the session can write: nothing is restored and a pass is not definitive. Off by default. --checks entries of the same name replace them")
 	languageMax := fs.Int("language-servers-max", 0, "the most language servers that run at once (0 is the library's default, 4): a start past it stops the one idle longest, and says so")
+	holds := fs.Bool("holds", false, "keep a session's work beyond its connection, for a client that asks for a hold: this process passes its standard input and output to one holder process for --dir, which it starts when there is none and which ends after its last hold. The holder's commands have the environment of the serve that started it, less credentials and what is one connection's (SSH_*, DISPLAY and the like), so pass it nothing of your own; not with --pass-env")
 	var passEnv []string
 	fs.Func("pass-env", "a variable to pass to the tools' processes although it looks like a credential (repeat for each); it reaches every command the model runs, so it is for what is not secret", func(v string) error {
 		if v == "" || strings.ContainsFunc(v, func(r rune) bool { return r == '=' || r == ',' || unicode.IsSpace(r) }) {
@@ -77,6 +78,10 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, vso serve
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(std.Err, "%s: unexpected argument %q\n", name, fs.Arg(0))
+		return ServeOptions{}, serveOptions{}, 2
+	}
+	if *holds && len(passEnv) > 0 {
+		fmt.Fprintf(std.Err, "%s: --pass-env does not go with --holds: held work outlives the connection that passes it\n", name)
 		return ServeOptions{}, serveOptions{}, 2
 	}
 	if *maxRead < 0 {
@@ -250,6 +255,9 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, vso serve
 		fmt.Fprintf(std.Err, "%s: %v\n", name, err)
 		return ServeOptions{}, serveOptions{}, 2
 	}
+	if *holds {
+		vso.holds = &offer.HoldOptions{}
+	}
 	return so, vso, -1
 }
 
@@ -258,9 +266,18 @@ func parseServe(args []string, std Stdio, o Options) (so ServeOptions, vso serve
 // returns the exit status: 0 for success, 1 for a failure to serve and 2
 // for a usage error.
 func Serve(ctx context.Context, args []string, std Stdio, o Options) int {
+	// Not a flag: how serve --holds starts the holder (holder.go).
+	if len(args) == 1 {
+		if sock, ok := strings.CutPrefix(args[0], holderArg); ok {
+			return runHolder(ctx, sock, std, o)
+		}
+	}
 	so, vso, code := parseServe(args, std, o)
 	if code >= 0 {
 		return code
+	}
+	if vso.holds != nil {
+		return throughHolder(ctx, so, std, o)
 	}
 	dir := so.Dir
 	// The same framing as sdk.StdioTransport, over the streams given. Its
@@ -316,12 +333,12 @@ type ServeOptions struct {
 	// Env is what the tools' processes start with, and InProcess refuses nil (a silent default
 	// is a credential road by omission): give tools.DefaultEnv(pass...) or a list built with
 	// tools.ChildEnv; an empty non-nil value starts them with nothing. serve fills it from --pass-env.
-	Env []string
+	Env []string `json:"-"` // never written: a holder (--holds) is told the rest
 	// Local are options of the local workspace (workspace.WithFollowLinks, WithReadRoots, WithHost).
 	// serve has no flag for them: parity with the command holds for what both can express.
-	Local []workspace.LocalOption
+	Local []workspace.LocalOption `json:"-"`
 	// Stderr is where what a result does not show is logged; nil is nowhere.
-	Stderr io.Writer
+	Stderr io.Writer `json:"-"`
 }
 
 // validate checks the options as serve's flags are checked, and gives them in the form the
@@ -454,6 +471,7 @@ type serveOptions struct {
 	checkKept, checkClip               int                        // the kept runs and the clip of their results; 0 is the default
 	checkState                         string                     // where the runs keep their output; "" is under the user's cache directory
 	stderr                             io.Writer                  // where what a result does not show is logged
+	holds                              *offer.HoldOptions         // --holds: the bounds of the holds offered; nil offers none
 }
 
 // hasControl reports whether v holds a control character, which nothing a
@@ -667,6 +685,7 @@ func assemble(ctx context.Context, o Options, so serveOptions) (*assembled, erro
 		Processes:    so.processes,
 		Place:        made,
 		Observe:      so.observe,
+		Holds:        so.holds,
 
 		ServersDigest: digest,
 	}, env, sets...)
