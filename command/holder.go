@@ -7,12 +7,15 @@ package command
 // enters. A holder takes a serve of its own program and options. One that
 // differs it refuses, which the serve tells its client as a refusal of the hold;
 // or, with no connection and no work running, it ends, and that serve starts its
-// own.
+// own. A serve that differs only in the values of the variables that servers
+// name as secrets is always taken, and told.
 
 import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -77,14 +80,35 @@ var connectionVars = []string{
 var connectionPrefixes = []string{"SSH_", "XDG_SESSION_"}
 
 // holderHello is a serve's first line to a holder, and holderReply the
-// holder's, after which the connection is the client's.
+// holder's, after which the connection is the client's. Values says which
+// value the serve has of each variable that Config's servers name as secrets,
+// and does not give it: its HMAC under Key, which is new for each hello.
 type holderHello struct {
 	Program, Version string
 	Config           json.RawMessage
+	Key              []byte            `json:",omitempty"`
+	Values           map[string][]byte `json:",omitempty"`
 }
 
 type holderReply struct {
 	Refused string `json:"refused,omitempty"`
+	Note    string `json:"note,omitempty"` // for the standard error of a serve that is taken
+}
+
+// serverVars are the variables the servers name as secrets, each once.
+func serverVars(servers []handshake.DeclaredServer) []string {
+	var names []string
+	for _, s := range servers {
+		names = append(names, s.Secrets...)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+func valueMAC(key []byte, value string) []byte {
+	m := hmac.New(sha256.New, key)
+	_, _ = io.WriteString(m, value)
+	return m.Sum(nil)
 }
 
 // self is the path that runs this program again, and that reads it: on Linux
@@ -253,19 +277,30 @@ func throughHolder(ctx context.Context, so ServeOptions, std Stdio, o Options) i
 	if err != nil {
 		return unreached(err)
 	}
-	hello, err := json.Marshal(holderHello{Program: program, Version: o.version(), Config: config})
-	if err != nil {
-		return unreached(err)
-	}
+	vars := serverVars(so.Servers)
 	socks, err := holderSockets(dir)
 	if err != nil {
 		return unreached(err)
 	}
 	deadline := time.Now().Add(holderWait)
 	for wait := 10 * time.Millisecond; ctx.Err() == nil; wait = min(2*wait, 500*time.Millisecond) {
-		c, r, err := greetAt(socks, hello)
+		asked := holderHello{Program: program, Version: o.version(), Config: config, Key: make([]byte, 32), Values: map[string][]byte{}}
+		_, _ = rand.Read(asked.Key) // it does not fail
+		for _, name := range vars {
+			if v, ok := os.LookupEnv(name); ok {
+				asked.Values[name] = valueMAC(asked.Key, v)
+			}
+		}
+		hello, err := json.Marshal(asked)
+		if err != nil {
+			return unreached(err)
+		}
+		c, r, note, err := greetAt(socks, hello)
 		if err == nil {
 			defer c.Close()
+			if note != "" {
+				fmt.Fprintf(std.Err, "%s serve: %s\n", o.name(), note)
+			}
 			if err := passThrough(ctx, c, r, std); err != nil {
 				return fail(err)
 			}
@@ -285,7 +320,7 @@ func throughHolder(ctx context.Context, so ServeOptions, std Stdio, o Options) i
 		if time.Now().After(deadline) {
 			return unreached(fmt.Errorf("no holder answers at %s, after %v (what one said is in %s.log, and its process id in %s.lock)", sock, holderWait, sock, sock))
 		}
-		switch err := startHolder(ctx, o, sock, config); {
+		switch err := startHolder(ctx, o, sock, config, vars); {
 		case err == nil:
 			continue
 		case !errors.Is(err, errHolderBusy):
@@ -302,27 +337,28 @@ func throughHolder(ctx context.Context, so ServeOptions, std Stdio, o Options) i
 
 // greetAt greets the holder that answers at one of socks, in a directory of
 // this user's. errNoHolder is when none does.
-func greetAt(socks []string, hello []byte) (*net.UnixConn, *bufio.Reader, error) {
+func greetAt(socks []string, hello []byte) (*net.UnixConn, *bufio.Reader, string, error) {
 	for _, sock := range socks {
 		if mine(filepath.Dir(sock)) != nil {
 			continue
 		}
-		if c, r, err := greet(sock, hello); !errors.Is(err, errNoHolder) {
-			return c, r, err
+		if c, r, note, err := greet(sock, hello); !errors.Is(err, errNoHolder) {
+			return c, r, note, err
 		}
 	}
-	return nil, nil, errNoHolder
+	return nil, nil, "", errNoHolder
 }
 
-// greet connects to the holder at sock and says hello. errNoHolder is when
-// none is there, or the one there is ending.
-func greet(sock string, hello []byte) (*net.UnixConn, *bufio.Reader, error) {
+// greet connects to the holder at sock and says hello, and returns the
+// holder's note. errNoHolder is when none is there, or the one there is ending.
+func greet(sock string, hello []byte) (*net.UnixConn, *bufio.Reader, string, error) {
 	nc, err := net.DialTimeout("unix", sock, time.Second)
 	if err != nil {
-		return nil, nil, errNoHolder
+		return nil, nil, "", errNoHolder
 	}
 	c := nc.(*net.UnixConn)
 	r := bufio.NewReader(c)
+	var reply holderReply
 	answer := func() error {
 		if err := c.SetDeadline(time.Now().Add(helloWait)); err != nil {
 			return err
@@ -337,7 +373,6 @@ func greet(sock string, hello []byte) (*net.UnixConn, *bufio.Reader, error) {
 		case err != nil:
 			return errNoHolder
 		}
-		var reply holderReply
 		if err := json.Unmarshal(line, &reply); err != nil {
 			return fmt.Errorf("what answers at %s is not a holder", sock)
 		}
@@ -348,9 +383,9 @@ func greet(sock string, hello []byte) (*net.UnixConn, *bufio.Reader, error) {
 	}
 	if err := answer(); err != nil {
 		c.Close()
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	return c, r, nil
+	return c, r, reply.Note, nil
 }
 
 // readLine reads one line of at most most bytes.
@@ -391,9 +426,11 @@ func passThrough(ctx context.Context, c *net.UnixConn, from *bufio.Reader, std S
 
 // startHolder starts a holder of what config says at sock and waits until it
 // listens. It is in a session of its own, with no descriptor of this process's
-// and holderEnv of its environment. errHolderBusy is when another has the
+// and, of its environment, holderEnv and vars, the variables the servers name as
+// secrets: the holder gives each to its server and takes them all out of what
+// its commands get, as serve does. errHolderBusy is when another has the
 // directory.
-func startHolder(ctx context.Context, o Options, sock string, config []byte) error {
+func startHolder(ctx context.Context, o Options, sock string, config []byte, vars []string) error {
 	path, err := self()
 	if err != nil {
 		return err
@@ -411,6 +448,11 @@ func startHolder(ctx context.Context, o Options, sock string, config []byte) err
 	cmd := exec.Command(path, o.words("serve", holderArg+sock)...)
 	cmd.Args[0] = os.Args[0]
 	cmd.Env, cmd.Dir = holderEnv(os.Environ()), "/"
+	for _, name := range vars {
+		if v, ok := os.LookupEnv(name); ok {
+			cmd.Env = append(cmd.Env, name+"="+v)
+		}
+	}
 	cmd.Stdin, cmd.Stderr = bytes.NewReader(config), logged
 	cmd.ExtraFiles = []*os.File{said}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -508,6 +550,7 @@ func lockHolder(path string) (*os.File, error) {
 type holder struct {
 	a     *assembled
 	hello holderHello // what it is
+	vars  []string    // the variables its servers name as secrets
 
 	mu    sync.Mutex
 	conns int
@@ -569,7 +612,7 @@ func runHolder(ctx context.Context, sock string, std Stdio, o Options) int {
 	if err != nil {
 		return fail(errors.Join(err, a.close()))
 	}
-	h := &holder{a: a, hello: holderHello{Program: program, Version: o.version(), Config: config}, wait: holderFirst}
+	h := &holder{a: a, hello: holderHello{Program: program, Version: o.version(), Config: config}, vars: serverVars(so.Servers), wait: holderFirst}
 	say(holderReady)
 	h.serve(ctx, ln)
 	if err := a.close(); err != nil {
@@ -647,7 +690,10 @@ func (h *holder) connection(ctx context.Context, c net.Conn) {
 	if err := json.Unmarshal(line, &asked); err != nil {
 		return
 	}
-	refused := h.refuses(asked)
+	refused, note := h.refuses(asked), ""
+	if refused == "" {
+		note = h.otherValues(asked)
+	}
 	h.mu.Lock()
 	switch {
 	case h.closing:
@@ -668,7 +714,7 @@ func (h *holder) connection(ctx context.Context, c net.Conn) {
 		return
 	}
 	h.mu.Unlock()
-	reply, err := json.Marshal(holderReply{Refused: refused})
+	reply, err := json.Marshal(holderReply{Refused: refused, Note: note})
 	if err != nil {
 		return
 	}
@@ -709,6 +755,26 @@ func (h *holder) refuses(asked holderHello) string {
 	}
 	slices.Sort(differ)
 	return fmt.Sprintf("%s, which was started with other options (%s): ask for the same; %s", at, strings.Join(differ, ", "), end)
+}
+
+// otherValues is what a serve that says asked, and is taken, is told of the
+// variables the servers name as secrets that it has and the holder has not, or
+// has another value of; "" of none. One the serve lacks, as another login
+// often does, is no difference. It names them and no value.
+func (h *holder) otherValues(asked holderHello) string {
+	var said []string
+	for _, name := range h.vars {
+		sum, there := asked.Values[name]
+		v, here := os.LookupEnv(name)
+		switch {
+		case !there:
+		case !here:
+			said = append(said, fmt.Sprintf("the holder of this workspace (process %d) was started without %s, so the server that names it does not start until the holder ends", os.Getpid(), name))
+		case !hmac.Equal(sum, valueMAC(asked.Key, v)):
+			said = append(said, fmt.Sprintf("%s differs from what the holder of this workspace (process %d) was started with; its server keeps the old value until the holder ends", name, os.Getpid()))
+		}
+	}
+	return strings.Join(said, ". ")
 }
 
 // readerClosing is a reader with the close of what it reads.
