@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.37 - 2027-01-01
 
 - Security: on a machine reached over ssh, each command's bash read `~/.bashrc` again, so a credential exported there above the file's test for an interactive shell reached the commands, past the filter that removes credential variables. `tools.ChildEnv`, and `DefaultEnv` with it, now leaves out `SSH_CLIENT` and `SSH2_CLIENT`, by which bash knows to read the file; `--pass-env` keeps one. What the file exports otherwise is in the server's environment already. A function or alias the file defines above that test is no longer there in a command.
 
