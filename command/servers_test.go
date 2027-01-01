@@ -28,6 +28,8 @@ const asServerEnv = "WORKSPACE_MCP_TEST_SERVER"
 func TestMain(m *testing.M) {
 	switch os.Getenv(asServerEnv) {
 	case "":
+	case "bridge":
+		os.Exit(Bridge(context.Background(), os.Args[1:], Stdio{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}, Options{}))
 	case "proxied":
 		os.Exit(proxiedServer())
 	case "many":

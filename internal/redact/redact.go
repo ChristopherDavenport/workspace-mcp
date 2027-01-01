@@ -118,6 +118,11 @@ func valuesOf(s workspace.OfferedServer) map[string]string {
 	return values
 }
 
+// New replaces every part (parts) of each of values, by the secrets' names, as
+// an offered server's output is redacted: for a program that holds a secret
+// itself.
+func New(values map[string]string) *secrets.Redactor { return redactor(values) }
+
 // redactor replaces every part (parts) of each of values.
 func redactor(values map[string]string) *secrets.Redactor {
 	named := map[string]string{}

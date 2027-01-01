@@ -1,7 +1,8 @@
 // Package command is the workspace-mcp command as a library: serve, which
 // serves a directory's tool sets over MCP on standard input and output, and
 // box, which serves a box (package box) the same way, with box egress, the
-// egress proxy its places' sidecar runs, and box export-skill. A program
+// egress proxy its places' sidecar runs, and box export-skill; and bridge,
+// which relays MCP to a server reached by URL. A program
 // that links it (cmd/workspace-mcp, or a harness under a subcommand of its
 // own) behaves as workspace-mcp does, with its own name, version and tool
 // sets (Options).
@@ -132,7 +133,7 @@ func (o Options) words(args ...string) []string {
 }
 
 // Main runs the command args names, the arguments after the program's name:
-// serve, box, version or help. It returns the exit status.
+// serve, box, bridge, version or help. It returns the exit status.
 func Main(ctx context.Context, args []string, std Stdio, o Options) int {
 	if len(args) == 0 {
 		usage(std.Err, o)
@@ -143,6 +144,8 @@ func Main(ctx context.Context, args []string, std Stdio, o Options) int {
 		return Serve(ctx, args[1:], std, o)
 	case "box":
 		return Box(ctx, args[1:], std, o)
+	case "bridge":
+		return Bridge(ctx, args[1:], std, o)
 	case "version":
 		if len(args) > 1 {
 			fmt.Fprintf(std.Err, "%s version: unexpected argument %q\n", o.name(), args[1])
@@ -165,6 +168,7 @@ func usage(w io.Writer, o Options) {
 
   serve    serve a directory's tools over MCP on standard input and output (serve --help lists its flags)
   box      serve a box over MCP the same way (box --help lists its flags; box export-skill DIR writes its skill)
+  bridge   relay MCP between standard input and output and a server at a URL (bridge --help lists its flags)
   version  print the version
   help     print this
 `, o.name())

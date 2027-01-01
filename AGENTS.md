@@ -235,7 +235,7 @@ until it is switched to this one.
   named `workspace-mcp`, run one call per process in the current
   directory. Nothing in it is pre-approved; keep it so.
 - `command`: the command as a package (`InProcess` takes a `ServeOptions`, which is what `serve`'s flags fill plus the child `Env` and the local workspace options only a Go caller can give, and opens what `serve` offers as a `connect.Remote` over an in-memory connection: both check the struct with `validate` and share one assembly, `assemble`, so a harness has no local mode of its own; its context and `Close` end the session, the language servers and the workspace), for a program that offers it under
-  a name of its own (`Main`, `Serve`, `Box`, with its name, version, tool
+  a name of its own (`Main`, `Serve`, `Box`, `Bridge`, with its name, version, tool
   sets and the words that reach it, in `Options`): `serve`, which serves a
   directory's sets over MCP on standard input and output, with the MCP
   servers `--servers` declares (`proxy.go` serves their tools too with `--serve-servers`, for a client that
@@ -251,7 +251,15 @@ until it is switched to this one.
   serves package `box` the same way from a JSON config, with its hidden
   `box egress`, the place's egress proxy, and `box export-skill`. Linking
   it brings in `box` and agentworkspace's `checkout` and `container`, the
-  docker code. It imports neither `bundle` nor `toolbundle`. `NewBoxServer` is the one assembly of a box server
+  docker code. `bridge` (`bridge.go`, `bridgerelay.go`) relays MCP between standard input and output and
+  a streamable HTTP server, passing JSON-RPC messages and never being a client and a server back to back:
+  the SDK's `StreamableClientTransport` sends each message and reads its answer, and the protocol version
+  header and the standing GET stream, which that connection leaves to the SDK's own client, are
+  `bridge`'s (`bridgeHTTP`, `listen`): the stream is opened before the initialized note is passed on
+  (`openStream`), a failed `tools/call` says whether it may have run (`pendingCall`, `fate`), and a
+  connect the server refuses stays long enough to answer `initialize` with why (`refuse`). The token leaves for the URL's origin alone
+  (`bridgeHTTP.RoundTrip`), what goes to the client is redacted of it (`redact.New`), and no error prints
+  a URL past its origin (`originsOnly`). It imports neither `bundle` nor `toolbundle`. `NewBoxServer` is the one assembly of a box server
   (`boxserver.go`): from a `BoxConfig` value and what only a Go caller can give (`BoxServerOptions`). A config
   file is `boxFile`: the value, and the members a file alone has, held to its own checks by `loadBox`. A harness
   maps its own config to the value and builds no `box.Options` itself.
