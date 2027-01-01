@@ -5,6 +5,10 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: holds. With `offer.ServeOptions.Holds`, a session that asks for a hold by an id it chooses (`handshake.Asked.Hold`) keeps its tools, the processes they started and their tasks when its connection ends. A later session that asks for the same id finds the tasks under their own ids, and the offering says whether the hold was found or is new (`Offering.Hold`). The connection's own calls still end with it. A new connection takes a hold over from one still open; one that says it joins again (`AskedHold.Again`) is refused instead when another client has joined the hold last (`hold-taken`, `handshake.Refusal`). `workspace/hold/end` ends a hold and its work. A hold with no connection ends after an hour with nothing to keep, and work left running after 24 hours. A result is kept for an hour after the last connection leaves when a connection sent a request after it ended (a ping is none), and for 24 hours from its end when none did. At most 64 holds are kept: a new one ends the one left longest with no running work, and is refused when there is none. All are `offer.HoldOptions`. A hold's id is no secret: whoever may connect may take or end any hold. A refusal names no hold. `offer.Server.Holds` counts the holds, and `HoldsRunning` says whether work of one runs. Without both an offer and an ask, nothing changes.
+
 ## v0.0.37 - 2027-01-01
 
 - Security: on a machine reached over ssh, each command's bash read `~/.bashrc` again, so a credential exported there above the file's test for an interactive shell reached the commands, past the filter that removes credential variables. `tools.ChildEnv`, and `DefaultEnv` with it, now leaves out `SSH_CLIENT` and `SSH2_CLIENT`, by which bash knows to read the file; `--pass-env` keeps one. What the file exports otherwise is in the server's environment already. A function or alias the file defines above that test is no longer there in a command.
