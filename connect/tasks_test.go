@@ -539,7 +539,7 @@ func TestAWrappedTaskKeepsTheOptionalInterfacesOfItsTask(t *testing.T) {
 			r.ctx, r.cancel = context.WithCancel(context.Background())
 			t.Cleanup(r.cancel)
 			inner := taskOf(plainTask{id: "t"}, answers, out, notifies)
-			got := r.track(&conn{ended: make(chan struct{})}, inner)
+			got := r.track(&conn{gone: make(chan struct{})}, inner)
 			_, a := got.(agenttool.TaskAnswerer)
 			_, o := got.(agenttool.TaskOutput)
 			_, n := got.(agenttool.TaskNotifier)

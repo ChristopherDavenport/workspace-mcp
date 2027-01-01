@@ -157,6 +157,39 @@ A control character in `--ref`, `--instance` or `--project` is refused.
 it looks like a credential. A passed variable reaches every command the model
 runs, so pass only what is not secret.
 
+### Holds
+
+A connection's end ends what its session runs. A client may ask a server that
+offers holds (`offer.ServeOptions.Holds`) for a **hold** instead
+(`connect.ConnectOptions.Hold`, an id it chooses): the session's tools, the
+processes they started and their tasks then outlast the connection, and a later
+connection that asks for the same id finds them. A call in the foreground still
+ends with its connection.
+
+`Close` leaves the hold and `Remote.End` ends it. A `connect.Remote` that joins
+again and is refused (`connect.ErrRefused`), the hold taken (`connect.ErrTaken`)
+among them, does not try again: its open tasks end detached, since the workspace
+has them, or lost where there is no room for the hold, which is then gone. While
+the workspace cannot be reached (`connect.ErrUnreachable`) its open tasks wait,
+for `ConnectOptions.RejoinFor`, by default as long as the hold keeps running
+work (24 hours), counted from when the workspace was last reached, and then end
+as lost, saying that it was not reached. That bounds the tasks and not the
+`Remote`: its next call dials again, as the same client, so a hold another
+program has joined meanwhile is still refused (`connect.ErrTaken`), and one that
+has ended is made anew. A call or a command that was not sent because the
+workspace is away says that it did not run.
+
+A join that finds the hold gone ends the tasks as lost, and ends what their
+records name as still running. Cancelling a task, or answering its question,
+waits no longer than `ConnectOptions.RedialTimeout` (30 seconds) for the
+workspace, and then says that it was not done, or may not have been.
+
+Work called lost that way may still be running. It stays in the hold with
+nothing following it, until it ends by itself, `Remote.End` ends the hold, or
+the hold's bound for running work passes with no connection. `ResumeTask` with
+its record finds it again; a session that takes tasks has no other way to it
+through `background`, which only starts.
+
 ### Declared MCP servers
 
 `--servers F` declares MCP servers that a client may start in the workspace and

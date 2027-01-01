@@ -418,6 +418,10 @@ func (s *sshStream) awaitReady() error {
 	}
 }
 
+// refusedStart is err, of a server that will not serve what was asked, as
+// ErrRefused: trying again gets the same.
+func refusedStart(err error) error { return said(err.Error(), err, ErrRefused) }
+
 // ended is the error of a server that ended before it answered.
 func (s *sshStream) ended() error {
 	code, exit := s.proc.status()
@@ -428,11 +432,11 @@ func (s *sshStream) ended() error {
 		s.d.remember(nil)
 		return fmt.Errorf("%w: %w", errProgramGone, s.d.errorf(stderr, "the server's program could not be run: %w", exit))
 	case notADirectory:
-		return s.d.errorf(stderr, "there is no directory to serve: %w", exit)
+		return refusedStart(s.d.errorf(stderr, "there is no directory to serve: %w", exit))
 	case languageUnsupported:
-		return s.d.errorf(stderr, "the remote program does not serve language tools: %w", exit)
+		return refusedStart(s.d.errorf(stderr, "the remote program does not serve language tools: %w", exit))
 	case checksUnsupported:
-		return s.d.errorf(stderr, "the remote program does not serve the checks flags asked for: %w", exit)
+		return refusedStart(s.d.errorf(stderr, "the remote program does not serve the checks flags asked for: %w", exit))
 	}
 	return s.d.failure("the server ended before it answered", exit, stderr)
 }

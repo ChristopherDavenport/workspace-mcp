@@ -60,7 +60,7 @@ func (r *Remote) Start(ctx context.Context, cmd workspace.Command) (workspace.Pr
 	}
 	cn, err := r.conn(ctx)
 	if err != nil {
-		return nil, err
+		return nil, unsent(err)
 	}
 	if cn.start == nil {
 		return nil, fmt.Errorf("executor (%s %s) cannot start a process: the server offers no processes; start it with processes enabled, or update it if it is older: %w", cn.server.Name, cn.server.Version, errors.ErrUnsupported)
@@ -392,7 +392,7 @@ func (r *Remote) StartServer(ctx context.Context, name string, stderr io.Writer)
 	}
 	cn, err := r.conn(ctx)
 	if err != nil {
-		return nil, err
+		return nil, unsent(err)
 	}
 	if cn.start == nil {
 		return nil, fmt.Errorf("executor (%s %s) cannot start a process: the server offers no processes; start it with processes enabled, or update it if it is older: %w", cn.server.Name, cn.server.Version, errors.ErrUnsupported)

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -85,6 +86,27 @@ type ConnectOptions struct {
 	// trust, as box is to the program in its place, names none, and so passes
 	// no record of that server's on.
 	Sets []string
+	// Hold, when set, asks the executor to hold what the session keeps, its
+	// tools, their processes and their tasks, under this id, so that it
+	// outlasts the connection (handshake.Asked.Hold). The first connection
+	// takes the hold over from whoever has it; a Remote that Dial made joins it
+	// again after a connection is lost, and its open tasks go on under their
+	// ids, unless another has joined since (ErrTaken). A join again that the
+	// executor refuses is not tried again: the open tasks end detached, or lost
+	// where the refusal says the hold is gone. While the workspace cannot be
+	// reached, open tasks wait for RejoinFor. Remote.Hold says whether the
+	// executor gave one. Close leaves the hold and End ends it. The id is no
+	// secret: whoever may connect to the executor may take or end it.
+	Hold string
+	// RejoinFor is how long a Remote that has a hold, and has lost its
+	// connection, tries to reach the workspace again for its open tasks,
+	// counted from when it was last reached. Then they end lost
+	// (agenttool.ErrTaskLost), whether or not the workspace still runs their
+	// work. It bounds the tasks and not the Remote: nothing dials by itself
+	// after, and the next request dials again, as on a Remote with no hold.
+	// Zero is as long as the hold keeps running work with nobody connected,
+	// and a day for one that keeps it for as long as it runs.
+	RejoinFor time.Duration
 	// NoTasks has the session take no MCP Tasks, which it does not declare: no
 	// call comes back as a task, whatever its context takes, and the executor's
 	// background tool offers its own list, output, wait and stop
@@ -92,7 +114,9 @@ type ConnectOptions struct {
 	// relay whose own client does not. Over HTTP a session takes none either way.
 	NoTasks bool
 	// RedialTimeout bounds one reconnection a Remote that Dial made
-	// makes: the Dialer's transport, the initialize and the listing. Zero
+	// makes: the Dialer's transport, the initialize and the listing. It is
+	// also how long the Cancel and Answer of a task of a Remote with a hold
+	// wait, for the connection to be joined again and for the answer. Zero
 	// is 30 seconds. A Dialer that may have much to do, as SSH's has when
 	// it must copy its program again, needs longer.
 	RedialTimeout time.Duration
@@ -207,11 +231,22 @@ type Remote struct {
 	mu sync.Mutex
 	// tasks are the tasks handed out whose end the Remote has not seen
 	// (connTask); Close ends them.
-	tasks   map[*connTask]struct{}
+	tasks map[*connTask]struct{}
+	// hold is what the latest connection's offering said of the hold, nil
+	// without one, and asked what the next connection asks it with, nil when
+	// none is asked.
+	hold  *handshake.Hold
+	asked *handshake.AskedHold
+	// leaving says Close leaves the hold, so its tasks are not cancelled.
+	leaving bool
+	// since is when the connection was found lost, or when the executor last
+	// answered a redial that failed, which RejoinFor is counted from; zero
+	// while there is a connection.
+	since   time.Time
 	cur     *conn              // nil before a redial, or after one failed
 	server  sdk.Implementation // the latest connection's
 	attempt *attempt           // the redial in flight, which every request waits on
-	refused error              // set when a redial found another executor
+	refused error              // set when a redial was refused for good
 	closed  bool
 
 	once     sync.Once
@@ -249,13 +284,20 @@ type conn struct {
 	// offering says so, or a box host in front of it answers for its
 	// units.
 	servers bool
+	// hold is what the offering says of the session's hold; nil without one.
+	hold *handshake.Hold
 	// procs is the context of every request about a process that
 	// waits on it (a read, a wait), ended before the connection
 	// closes, which would otherwise wait for them; its cause says why.
 	procs    context.Context
 	endProcs context.CancelCauseFunc
-	ended    chan struct{} // closed when the session ends
-	lost     atomic.Bool   // a probe found it gone
+	// gone is closed once the connection is lost: its session ended, or a
+	// request of a Remote with a hold gave up on it.
+	gone     chan struct{}
+	goneOnce sync.Once
+	// lost says a probe found the connection gone, whose session has still to
+	// end.
+	lost atomic.Bool
 
 	closeOnce sync.Once
 	closeErr  error
@@ -272,9 +314,15 @@ var _ Executor = (*Remote)(nil)
 
 // The errors of a Remote whose connection is lost and not made again.
 var (
-	// ErrUnreachable is a request's when the connection was lost and
+	// ErrUnreachable is in the error of Connect and Dial when the executor
+	// could not be reached, and of a request when the connection was lost and
 	// dialing again failed; the next request dials again.
 	ErrUnreachable = errors.New("executor unreachable")
+	// ErrRefused is in the error of a connection, or a request, that was
+	// refused, its hold or what was to be served, so that it is not
+	// ErrUnreachable's: trying again gets the same answer, and a Remote that is
+	// joining its hold again stops at it.
+	ErrRefused = errors.New("the executor refused")
 	// ErrChanged is every request's once a redial reached an executor
 	// that is not the one the session started with.
 	ErrChanged = errors.New("the executor changed")
@@ -283,6 +331,9 @@ var (
 	errProcessLost = errors.New("the connection the process was started over was lost, and the process ended with it; it is not started again")
 	// errRemoteClosed is a request's after Close.
 	errRemoteClosed = errors.New("executor: closed")
+	// errNotRejoined is in the error of a request whose redial the executor
+	// answered with an error, which is tried again.
+	errNotRejoined = errors.New("executor: not joined again")
 )
 
 // Connect connects to the executor at the other end of t and checks
@@ -310,30 +361,50 @@ func Dial(ctx context.Context, dial Dialer, o ConnectOptions) (*Remote, error) {
 	}
 	t, err := dial(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("executor: %w", err)
+		return nil, unreached(ctx, fmt.Errorf("executor: %w", err))
 	}
 	return connectWith(ctx, dial, t, o)
 }
 
 func connectWith(ctx context.Context, dial Dialer, t sdk.Transport, o ConnectOptions) (*Remote, error) {
-	cn, sh, err := connect(ctx, t, o)
+	asked := o.askedHold()
+	cn, sh, err := connect(ctx, t, o, asked)
 	if err != nil {
 		return nil, err
 	}
-	if line := readLimitWarning(o.MaxReadBytes, sh.maxRead, cn.server); line != "" && o.Warn != nil {
+	line := readLimitWarning(o.MaxReadBytes, sh.maxRead, cn.server)
+	if want := cmp.Or(o.MaxReadBytes, int64(tools.DefaultMaxRead)); cn.hold != nil && cn.hold.Found && sh.maxRead != want {
+		// A hold found keeps the limit its tools were built with.
+		line = fmt.Sprintf("the session asks to read up to %d bytes of a file, but the hold %q it joined was made with %d, which its tools keep", want, cn.hold.ID, sh.maxRead)
+	}
+	if line != "" && o.Warn != nil {
 		o.Warn(line)
 	}
 	r := &Remote{dial: dial, opts: o, first: sh, cur: cn, server: cn.server}
+	r.joined(asked, cn.hold)
 	if init := cn.c.Session().InitializeResult(); init != nil {
 		r.instructions = init.Instructions
 	}
 	cn.r = r
 	r.ctx, r.cancel = context.WithCancel(context.Background())
+	go r.watchConn(cn)
 	return r, nil
 }
 
-// connect makes one connection over t and checks it (remoteOf).
-func connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*conn, shape, error) {
+// joined records the hold a connection was given, which the next one joins
+// again. r.mu is held, or r is not yet shared.
+func (r *Remote) joined(asked *handshake.AskedHold, hold *handshake.Hold) {
+	r.hold, r.asked = hold, asked
+	if asked != nil && hold != nil {
+		next := *asked
+		next.Again = true
+		r.asked = &next
+	}
+}
+
+// connect makes one connection over t and checks it (remoteOf). asked is the
+// hold the session asks for, nil for none.
+func connect(ctx context.Context, t sdk.Transport, o ConnectOptions, asked *handshake.AskedHold) (*conn, shape, error) {
 	opts := []mcpclient.Option{
 		mcpclient.WithClaims(),
 		o.questions(),
@@ -345,7 +416,7 @@ func connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*conn, sha
 			// client's but the elicitation mcpclient adds (by form and URL,
 			// or by form alone with QuestionsAsResults).
 			Capabilities: &sdk.ClientCapabilities{Experimental: handshake.WithAsked(nil,
-				handshake.Asked{MaxReadBytes: o.MaxReadBytes, Box: o.Box, Sets: o.Sets})},
+				handshake.Asked{MaxReadBytes: o.MaxReadBytes, Box: o.Box, Sets: o.Sets, Hold: asked})},
 		}),
 		// The executor says its tool list never changes; a call does
 		// not wait for a notification after it.
@@ -353,6 +424,11 @@ func connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*conn, sha
 		// The process methods (mcpworkspace's), which only the
 		// session sends.
 		mcpclient.WithClientSetup(mcpworkspace.RegisterClient),
+	}
+	if asked != nil {
+		opts = append(opts, mcpclient.WithClientSetup(func(c *sdk.Client) error {
+			return sdk.AddSendingCustomMethod[*holdEndParams, *holdEnded](c, handshake.HoldEndMethod)
+		}))
 	}
 	// MCP Tasks (agenttool RFC 0002): a call the session takes as a task
 	// may come back as one from the executor, and its end is read over
@@ -376,18 +452,22 @@ func connect(ctx context.Context, t sdk.Transport, o ConnectOptions) (*conn, sha
 		err = cmp.Or(st.s.lost(), err)
 	}
 	if err != nil {
-		return nil, shape{}, fmt.Errorf("executor: %w", err)
+		return nil, shape{}, unreached(ctx, fmt.Errorf("executor: %w", refusedAs(err)))
 	}
 	cn, sh, err := remoteOf(c, o.QuestionsAsResults)
 	if err != nil {
 		c.Close()
 		return nil, shape{}, err
 	}
+	// A hold is believed only where one was asked for, by its id.
+	if h := cn.hold; h != nil && (asked == nil || h.ID != asked.ID) {
+		cn.hold = nil
+	}
 	cn.procs, cn.endProcs = context.WithCancelCause(context.Background())
-	cn.ended = make(chan struct{})
+	cn.gone = make(chan struct{})
 	go func() {
 		c.Session().Wait()
-		close(cn.ended)
+		cn.drop()
 		// Whatever still waits on a process of the session is done.
 		cn.endProcs(errProcessLost)
 	}()
@@ -460,7 +540,7 @@ func remoteOf(c *mcpclient.Remote, questions bool) (*conn, shape, error) {
 	for _, t := range c.Tools() {
 		listed[t.Name()] = t
 	}
-	cn := &conn{c: c, server: server, byName: map[string]agenttool.Tool{}, start: cp.Start, servers: cp.Servers || len(cp.Box) > 0}
+	cn := &conn{c: c, server: server, byName: map[string]agenttool.Tool{}, start: cp.Start, servers: cp.Servers || len(cp.Box) > 0, hold: cp.Hold}
 	sh := shape{
 		desc:    workspace.Descriptor{Kind: cp.Descriptor.Kind, Ref: cp.Descriptor.Ref, Host: cp.Descriptor.Host, Instance: cp.Descriptor.Instance, Root: cp.Descriptor.Root},
 		project: cp.Project,
@@ -591,18 +671,21 @@ func describe(d workspace.Descriptor) string {
 	return where + " " + d.Root
 }
 
-// isLost says whether cn's session has ended or a probe found it gone.
+// isLost says whether cn's session has ended or it was found not to answer.
 func (cn *conn) isLost() bool {
 	if cn.lost.Load() {
 		return true
 	}
 	select {
-	case <-cn.ended:
+	case <-cn.gone:
 		return true
 	default:
 		return false
 	}
 }
+
+// drop marks cn as lost.
+func (cn *conn) drop() { cn.goneOnce.Do(func() { close(cn.gone) }) }
 
 // close ends cn's process requests, with cause, and then the
 // connection, once.
@@ -614,12 +697,23 @@ func (cn *conn) close(cause error) error {
 	return cn.closeErr
 }
 
+// unsent is err, why there was no connection to send a call or a command on,
+// saying, where the workspace is away, that it was not sent: the same error of
+// a request that was sent and is tried again says no such thing.
+func unsent(err error) error {
+	if !errors.Is(err, ErrUnreachable) && !errors.Is(err, errNotRejoined) {
+		return err
+	}
+	return fmt.Errorf("%w; it was not sent, so it did not run", err)
+}
+
 // conn is the connection a request is sent on: the current one, or,
 // when it is lost, a new one, dialed before anything is sent. Requests
 // that find it lost together wait on one redial. A redial that fails is
 // ErrUnreachable for the requests that waited on it, and the next
 // request dials again; one that reaches another executor is ErrChanged
-// for every request from then on.
+// for every request from then on, and one of a hold that the executor
+// refuses with a reason is that for every request from then on.
 func (r *Remote) conn(ctx context.Context) (*conn, error) {
 	r.mu.Lock()
 	switch {
@@ -668,6 +762,7 @@ func (r *Remote) redial(a *attempt, old *conn) {
 		}
 	}()
 	defer func() { <-closed }()
+	r.note()
 
 	timeout := r.opts.RedialTimeout
 	if timeout <= 0 {
@@ -676,10 +771,18 @@ func (r *Remote) redial(a *attempt, old *conn) {
 	ctx, cancel := context.WithTimeout(r.ctx, timeout)
 	defer cancel()
 	var cn *conn
+	r.mu.Lock()
+	asked, opts := r.asked, r.opts
+	// A hold made anew, after the one there was ran out, is to have the read
+	// limit the session's tools had.
+	if r.hold != nil && r.first.maxRead != 0 {
+		opts.MaxReadBytes = r.first.maxRead
+	}
+	r.mu.Unlock()
 	t, err := r.dial(ctx)
 	if err == nil {
 		var sh shape
-		cn, sh, err = connect(ctx, t, r.opts)
+		cn, sh, err = connect(ctx, t, opts, asked)
 		switch {
 		case errors.Is(err, errNotExecutor):
 			err = fmt.Errorf("%w: %w", ErrChanged, err)
@@ -701,23 +804,41 @@ func (r *Remote) redial(a *attempt, old *conn) {
 		}
 		cn, err = nil, errRemoteClosed
 	case errors.Is(err, ErrChanged):
-		err = fmt.Errorf("executor: the connection was lost, and the executor that answered is not the one this session started with: %w; start the session again to resume it", err)
+		err = finalError{fmt.Errorf("executor: the connection was lost, and the executor that answered is not the one this session started with: %w; start the session again to resume it", err)}
 		r.refused = err
+	case errors.Is(err, ErrTaken):
+		err = finalError{said(ErrTaken.Error(), ErrTaken, ErrRefused, err)}
+		r.refused = err
+	case asked != nil && (errors.Is(err, ErrRefused) || Reason(err) != ""):
+		err = finalError{said("the workspace refused to take this program back: "+words(err), ErrRefused, err)}
+		r.refused = err
+	case answered(err):
+		// It was reached, so the time it has not been is counted from here.
+		r.since = time.Now()
+		err = said(fmt.Sprintf("executor: the connection was lost, and reconnecting failed (%v); the next call will try again", err), errNotRejoined, err)
 	case err != nil:
 		err = fmt.Errorf("executor: the connection was lost, and reconnecting failed (%v); the next call will try again: %w", err, ErrUnreachable)
 	default:
 		cn.r = r
 		r.cur, r.server = cn, cn.server
+		r.joined(asked, cn.hold)
+		go r.watchConn(cn)
 	}
 	r.mu.Unlock()
+	r.note()
 
 	// Warned before the requests waiting on the attempt go on, so the
 	// warning comes before anything they print.
+	var final finalError
 	switch {
 	case r.opts.Warn == nil:
 	case cn != nil:
-		r.opts.Warn(fmt.Sprintf("executor connection lost; reconnected to %s %s · %s", cn.server.Name, cn.server.Version, describe(r.first.desc)))
-	case errors.Is(err, ErrChanged):
+		line := fmt.Sprintf("executor connection lost; reconnected to %s %s · %s", cn.server.Name, cn.server.Version, describe(r.first.desc))
+		if cn.hold != nil && !cn.hold.Found {
+			line += " · the hold had ended: what it held is gone"
+		}
+		r.opts.Warn(line)
+	case errors.As(err, &final):
 		r.opts.Warn(err.Error())
 	}
 	a.cn, a.err = cn, err
@@ -756,6 +877,7 @@ func (r *Remote) lostUnder(cn *conn, err error) bool {
 		r.bg.Add(1)
 		go func() {
 			defer r.bg.Done()
+			r.note()
 			cn.close(errProcessLost)
 		}()
 	}
@@ -763,10 +885,71 @@ func (r *Remote) lostUnder(cn *conn, err error) bool {
 	return true
 }
 
+// note keeps since when the Remote has had no connection.
+func (r *Remote) note() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case r.cur != nil && !r.cur.isLost():
+		r.since = time.Time{}
+	case r.since.IsZero():
+		r.since = time.Now()
+	}
+}
+
+// watchConn notes cn's loss, once it is found.
+func (r *Remote) watchConn(cn *conn) {
+	select {
+	case <-cn.gone:
+		r.note()
+	case <-r.ctx.Done():
+	}
+}
+
+// unreached is err, a first connection's, marked ErrUnreachable unless the
+// executor refused or answered, or the caller gave up.
+func unreached(ctx context.Context, err error) error {
+	if errors.Is(err, ErrRefused) || errors.Is(err, ErrUnreachable) || answered(err) || errors.Is(ctx.Err(), context.Canceled) {
+		return err
+	}
+	return said(err.Error(), err, ErrUnreachable)
+}
+
+// answered says err has an answer of the executor's, which it was therefore
+// reached for: a JSON-RPC error that is not one the SDK makes of the connection
+// (client closing, server closing, rejected by the transport).
+func answered(err error) bool {
+	var j *jsonrpc.Error
+	return errors.As(err, &j) && j.Code != -32003 && j.Code != -32004 && j.Code != -32005
+}
+
+// saidError is one sentence for a person or a model to read, with what
+// errors.Is and errors.As find in it.
+type saidError struct {
+	text string
+	is   []error
+}
+
+func (e *saidError) Error() string   { return e.text }
+func (e *saidError) Unwrap() []error { return e.is }
+
+func said(text string, is ...error) error { return &saidError{text, is} }
+
+// words is what the server said in err, or err's text when it is not the
+// server's.
+func words(err error) string {
+	var j *jsonrpc.Error
+	if !errors.As(err, &j) {
+		return err.Error()
+	}
+	return strings.TrimPrefix(j.Message, "executor: ")
+}
+
 // connErr says whether err is conn's own: the Remote closed, or its
 // connection lost and not made again, which already says "executor".
 func connErr(err error) bool {
-	return errors.Is(err, errRemoteClosed) || errors.Is(err, ErrUnreachable) || errors.Is(err, ErrChanged)
+	var final finalError
+	return errors.Is(err, errRemoteClosed) || errors.Is(err, ErrUnreachable) || errors.Is(err, errNotRejoined) || errors.Is(err, ErrChanged) || errors.Is(err, ErrTaken) || errors.As(err, &final)
 }
 
 // read sends a request that has no effect (a reading of facts or
@@ -781,7 +964,7 @@ func (r *Remote) read(ctx context.Context, f func(*conn) error) error {
 		}
 		err = f(cn)
 		if err == nil || try > 0 || ctx.Err() != nil || !r.lostUnder(cn, err) {
-			return err
+			return refusedAs(err)
 		}
 	}
 }
@@ -951,7 +1134,7 @@ func (r *Remote) Call(ctx context.Context, c Call) (agenttool.Result, error) {
 	}
 	cn, err := r.conn(ctx)
 	if err != nil {
-		return agenttool.Result{}, err
+		return agenttool.Result{}, unsent(err)
 	}
 	t, err := cn.tool(c.Tool)
 	if err != nil {
@@ -959,6 +1142,11 @@ func (r *Remote) Call(ctx context.Context, c Call) (agenttool.Result, error) {
 	}
 	res, err := t.Execute(ctx, c.Call)
 	if err != nil {
+		// A session whose hold was taken is refused, and its connection closed
+		// behind it: the refusal is the answer, not a lost connection.
+		if got := refusedAs(err); errors.Is(got, ErrTaken) {
+			return res, got
+		}
 		err = withReason(res.Details, err)
 	}
 	// A tool's own error comes with its result's details; the
@@ -971,7 +1159,7 @@ func (r *Remote) Call(ctx context.Context, c Call) (agenttool.Result, error) {
 		return res, fmt.Errorf("executor: the connection was lost while the call was in flight, so it may or may not have run; it is not sent again, and the next call reconnects: %w", err)
 	}
 	if err == nil && res.Task != nil {
-		res.Task = r.track(cn, res.Task)
+		res.Task = r.trackAs(cn, c.Tool, res.Task)
 	}
 	return res, err
 }
@@ -991,11 +1179,11 @@ func (r *Remote) readFiles(ctx context.Context, f func(*sdk.ClientSession) error
 }
 
 // ResumeTask is the task of tool that started names, found again on the
-// current connection with tasks/get (TaskResumer). The executor keeps a
-// task only while the session that started it lasts: a session on
-// another connection finds it lost (agenttool.ErrTaskLost), as the
-// in-process background tool finds its process lost once the session
-// that started it has ended. The started record's ref goes with the question,
+// current connection with tasks/get (TaskResumer). Without a hold
+// (ConnectOptions.Hold) the executor keeps a task only while the session that
+// started it lasts: a session on another connection finds it lost
+// (agenttool.ErrTaskLost), as the in-process background tool finds its process
+// lost once the session that started it has ended. The started record's ref goes with the question,
 // and the executor ends the process it names, one that a harness left running
 // when it was killed with the executor it ran, and says so in the error. A read, so a connection lost under it is
 // dialed again once.
@@ -1007,10 +1195,13 @@ func (r *Remote) ResumeTask(ctx context.Context, tool string, started agenttool.
 			return fmt.Errorf("%w: %w", agenttool.ErrTaskLost, err)
 		}
 		got, err := agenttool.ResumeTaskOf(ctx, t, started)
+		if cn.hold != nil && !r.opts.NoTasks && errors.Is(err, agenttool.ErrTaskLost) {
+			return taskGone(err)
+		}
 		if err != nil {
 			return err
 		}
-		task = r.track(cn, got)
+		task = r.trackAs(cn, tool, got)
 		return nil
 	})
 	if err != nil {
@@ -1043,17 +1234,31 @@ func (r *Remote) ServersDigest() string { return r.first.serversDigest }
 // a redial; nothing is dialed after it. The tasks still running are
 // cancelled and end as cancelled: session closed, as in process, and the
 // executor ends the processes it started for the session.
-func (r *Remote) Close() error {
+//
+// On a Remote that has a hold, Close leaves the hold instead: no task is
+// cancelled, each open one ends detached (agenttool.ErrTaskDetached), so that a
+// harness keeps its record open and finds it again over another Remote with the
+// same hold, and the work goes on. A hold is asked for so that work outlasts the
+// program's connection, and Close is what a program calls on its way out, on
+// each path that fails among them; ending the work is End, which says so. A hold
+// left is ended by the executor in time.
+func (r *Remote) Close() error { return r.close(r.holds()) }
+
+// close is Close, leaving the hold or not.
+func (r *Remote) close(leaving bool) error {
 	r.once.Do(func() {
 		r.mu.Lock()
-		r.closed = true
+		r.closed, r.leaving = true, leaving
 		cn := r.cur
 		r.cur = nil
 		open := slices.Collect(maps.Keys(r.tasks))
 		r.mu.Unlock()
+		// At once: over a dead link each waits out its timeout.
+		var ending sync.WaitGroup
 		for _, w := range open {
-			w.closeEnd()
+			ending.Go(w.closeEnd)
 		}
+		ending.Wait()
 		r.cancel()
 		if cn != nil {
 			r.closeErr = cn.close(errRemoteClosed)
@@ -1068,6 +1273,8 @@ func (r *Remote) Close() error {
 func (cn *conn) lostErr(err error) error {
 	switch cause := context.Cause(cn.procs); {
 	case errors.Is(cause, errRemoteClosed):
+	case errors.Is(refusedAs(err), ErrTaken):
+		return refusedAs(err)
 	case errors.Is(cause, errProcessLost) || (cn.r != nil && cn.r.lostUnder(cn, err)):
 		return fmt.Errorf("executor: %w: %w", errProcessLost, err)
 	}
