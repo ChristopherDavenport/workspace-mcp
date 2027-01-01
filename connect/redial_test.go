@@ -50,7 +50,7 @@ func waitLost(t *testing.T, r *Remote) {
 	t.Helper()
 	cn := currentOf(t, r)
 	select {
-	case <-cn.ended:
+	case <-cn.gone:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the connection is not known lost")
 	}

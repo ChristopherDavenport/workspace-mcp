@@ -114,7 +114,15 @@ until it is switched to this one.
   no `!` or backslash, so fish and csh read it too, and every value in it
   goes through `shellQuote`. `Remote.Workspace` (`workspace.go`) is the
   connection as a `workspace.Workspace`, read-only, whose commands and
-  servers start in the executor.
+  servers start in the executor. `hold.go` is the client's side of a hold
+  (`ConnectOptions.Hold`): `Close`, which leaves it, and `End`, a task that follows its handle onto
+  the next connection (`connTask.rejoin`), and which failures of joining again
+  are final (`finalError`: its tasks end detached, or lost where the hold is
+  gone) and which are tried again, for the open tasks until `RejoinFor` has
+  passed, which loses them and leaves the Remote. `link.go` is how a connection
+  with a hold is given up on when nothing comes back: the SDK closes a session
+  only once its calls are answered, so the transport is wrapped, and the Remote
+  pings it. A Remote with no hold is neither cut nor pinged by it.
 - `servers`: the one start of an MCP server that is a command in a workspace:
   `Transport` (one, anew at each connect) and `Offer` (several, by name), over
   a `workspace.Starter`, which is this machine's or a `connect.Workspace`. A
