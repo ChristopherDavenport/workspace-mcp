@@ -198,6 +198,18 @@ of it:
   own**: what is passed stays with the held work, for every later connection.
   `connect.SSH` passes none; an ssh configuration's `SendEnv` (on many systems
   `LANG` and `LC_*`) and `SetEnv` do. `--pass-env` does not go with `--holds`.
+- **A server's secrets.** Of credentials, the holder has only the variables its
+  `--servers` file names as [secrets](#a-servers-secrets), from the environment
+  of the `serve` that starts it, and each goes to its server alone. A value is
+  in the environment of the holder, a process of your user, so a command can
+  find it there, as without a hold. A later `serve` is taken whatever its
+  values. It says on standard error, by name, a variable with another value,
+  whose server keeps the old one until the holder ends, and one the holder was
+  started without, whose server does not start until then; one the later `serve`
+  lacks is no difference. The holder ends after its last hold, which a client
+  that left keeps for an hour or longer, or when you stop it, with its work. No
+  value is sent to compare: an HMAC of it under a key new each time. That a
+  server cannot be given its secrets is said in the holder's log.
 - **One set of options.** A `serve` of the same directory must ask with the same
   flags, and the same contents of the files they name, as the one that started
   the holder, and be the same program. A holder that has no connection and no
@@ -323,6 +335,8 @@ up another by name, as a `#!/usr/bin/env` script does, searches the whole
   replaced by `[REDACTED NAME]`. This is a backstop: a value it encodes
   otherwise passes.
 - The digest covers the names, and no value.
+- With `--holds` the variables go to the holder, and a renewed value waits for
+  the holder to end ([Holds](#holds)).
 
 A client that can run commands here runs them as the same user as the servers, so
 a command that looks for a value can still find it, in `/proc` for one. `secrets`

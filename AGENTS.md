@@ -248,7 +248,8 @@ until it is switched to this one.
   client starts only passes its standard streams, byte for byte, over a unix socket to one holder process for the
   directory, which it looks for at both places its socket may be (`holderSockets`) and starts
   (`serve --holder=SOCKET`, no flag) when there is none: a flock makes it one, it keeps
-  of its starter's environment `holderEnv` and no descriptor, and ends when it has no connection and no hold. A serve
+  of its starter's environment `holderEnv` and the variables its servers name as secrets, and no descriptor, and
+  ends when it has no connection and no hold. A serve
   of other options or another program it refuses, which that serve tells its client as a `handshake.Refusal`
   (`refuse`), or, with no connection and no work running, gives way to. A serve that cannot reach or start a
   holder answers its client with why too (`hold-unreachable`, which is tried again). And `box`, which

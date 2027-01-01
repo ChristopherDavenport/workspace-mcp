@@ -1,12 +1,21 @@
 package command
 
 import (
+	"bufio"
+	"bytes"
+	"crypto/hmac"
+	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/ChristopherDavenport/workspace-mcp/handshake"
 )
 
 // A holder takes a serve of its own program and options and no other, and says
@@ -43,6 +52,118 @@ func TestHolderRefuses(t *testing.T) {
 		if strings.Contains(got, "secret-name") {
 			t.Errorf("%s repeats a value: %q", tc.name, got)
 		}
+	}
+}
+
+// A serve is told of a variable the servers name that has another value there,
+// or that the holder was started without, and of none that the serve lacks; by
+// name, with no value.
+func TestHolderSaysWhichValuesDiffer(t *testing.T) {
+	const name, other = "WSMCP_HELD_TOKEN", "WSMCP_HELD"
+	h := &holder{vars: []string{other, name}}
+	pid := strconv.Itoa(os.Getpid())
+	differs := func(name string) string {
+		return name + " differs from what the holder of this workspace (process " + pid + ") was started with; its server keeps the old value until the holder ends"
+	}
+	without := func(name string) string {
+		return "the holder of this workspace (process " + pid + ") was started without " + name + ", so the server that names it does not start until the holder ends"
+	}
+	type values struct{ here, there *string } // the holder's, and the serve's
+	same := values{new("value-one"), new("value-one")}
+	for _, tc := range []struct {
+		about       string
+		name, other values
+		want        string
+	}{
+		{"the same", same, same, ""},
+		{"another", values{new("value-one"), new("value-two")}, same, differs(name)},
+		{"the serve's alone", values{nil, new("value-one")}, same, without(name)},
+		{"the holder's alone", values{new("value-one"), nil}, same, ""},
+		{"set on neither", values{}, same, ""},
+		{"both kinds", values{new("value-one"), new("value-two")}, values{nil, new("value-one")}, without(other) + ". " + differs(name)},
+	} {
+		t.Run(tc.about, func(t *testing.T) {
+			asked := holderHello{Key: []byte("a key"), Values: map[string][]byte{}}
+			for name, v := range map[string]values{name: tc.name, other: tc.other} {
+				t.Setenv(name, "")
+				if v.here == nil {
+					if err := os.Unsetenv(name); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					t.Setenv(name, *v.here)
+				}
+				if v.there != nil {
+					asked.Values[name] = valueMAC(asked.Key, *v.there)
+				}
+			}
+			if got := h.otherValues(asked); got != tc.want {
+				t.Errorf("%q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A serve's hello gives no value of a variable, and what stands for one is new
+// for each hello.
+func TestAHelloGivesNoValue(t *testing.T) {
+	const name, value = "WSMCP_HELD_TOKEN", "value-0123456789"
+	cache, err := os.MkdirTemp("", "wsh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(cache) })
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv(name, value)
+	dir := t.TempDir()
+	socks, err := holderSockets(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock, err := holderSocket(socks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	lines := make(chan []byte, 2)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(c).ReadBytes('\n')
+			lines <- line
+			_, _ = io.WriteString(c, `{"refused":"not this one"}`+"\n")
+			c.Close()
+		}
+	}()
+	so := ServeOptions{Dir: dir, Processes: true, Servers: []handshake.DeclaredServer{{Name: "n", Command: "/bin/true", Secrets: []string{name}}}}
+	var said []holderHello
+	for range 2 {
+		std := Stdio{In: strings.NewReader(""), Out: io.Discard, Err: io.Discard}
+		if code := throughHolder(t.Context(), so, std, Options{}); code != 1 {
+			t.Fatalf("exit %d, want the refusal", code)
+		}
+		line := <-lines
+		if bytes.Contains(line, []byte(value)) || bytes.Contains(line, []byte(base64.StdEncoding.EncodeToString([]byte(value)))) {
+			t.Errorf("the hello gives the value: %s", line)
+		}
+		var hello holderHello
+		if err := json.Unmarshal(line, &hello); err != nil {
+			t.Fatal(err)
+		}
+		if len(hello.Key) != 32 || !hmac.Equal(hello.Values[name], valueMAC(hello.Key, value)) {
+			t.Errorf("the hello: %s", line)
+		}
+		said = append(said, hello)
+	}
+	if bytes.Equal(said[0].Key, said[1].Key) || bytes.Equal(said[0].Values[name], said[1].Values[name]) {
+		t.Error("two hellos say the same of the value")
 	}
 }
 
